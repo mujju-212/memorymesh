@@ -1,0 +1,33 @@
+# Canonical entity aliases (PRD §4.5 - alias-only resolution, no embedding auto-merge)
+entities:
+  Server A:
+    type: Server
+    aliases:
+      - server-a
+      - srv_a
+      - server a
+      - server_a
+  Server A2:
+    type: Server
+    aliases:
+      - server-a2
+      - srv_a2
+      - server a2
+  Server B:
+    type: Server
+    aliases:
+      - server-b
+      - srv_b
+      - server b
+      - server_b
+  db-1:
+    type: Database
+    aliases:
+      - db1
+      - db_1
+      - database-1
+  api-gateway:
+    type: Service
+    aliases:
+      - api
+      - gateway

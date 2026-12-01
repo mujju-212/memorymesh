@@ -1,0 +1,38 @@
+# Predicate registry (PRD §4.4)
+predicates:
+  python_version:
+    cardinality: single
+    type: semver
+    aliases:
+      - python
+      - py_version
+      - python version
+  db_port:
+    cardinality: single
+    type: int
+    aliases:
+      - port
+      - database port
+  api_latency:
+    cardinality: single
+    type: quantity
+    unit: s
+    aliases:
+      - latency
+  owner:
+    cardinality: single
+    type: string
+    aliases:
+      - team_owner
+      - maintainer
+  read_only:
+    cardinality: single
+    type: bool
+    aliases:
+      - is_read_only
+  supports_plugin:
+    cardinality: multi
+    type: string
+    aliases:
+      - supports
+      - plugin

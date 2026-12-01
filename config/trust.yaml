@@ -1,0 +1,30 @@
+# Trust tiers and policy thresholds (PRD §6.1 & §7.1)
+source_classes:
+  SYSTEM_OF_RECORD:
+    trust: 1.00
+    quarantined: false
+  VERIFIED_TOOL:
+    trust: 0.90
+    quarantined: false
+  AUTHORITATIVE_USER:
+    trust: 0.80
+    quarantined: false
+  DOCUMENT:
+    trust: 0.70
+    quarantined: false
+  UNVERIFIED_CHAT:
+    trust: 0.35
+    quarantined: false
+  AGENT_INFERRED:
+    trust: 0.30
+    quarantined: false
+  EXTERNAL_UNTRUSTED:
+    trust: 0.20
+    quarantined: true
+
+parameters:
+  tau: 0.15                 # Decisive trust gap
+  tau_auth: 0.90            # Authority threshold for automatic dispute settlement
+  epsilon_time_hours: 24    # Tolerance below which inferred timestamps count as simultaneous
+  echo_window_hours: 24     # Window for recall-echo detection
+  max_rejected_per_agent: 50

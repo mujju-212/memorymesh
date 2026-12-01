@@ -1,0 +1,20 @@
+# Per-source trust overrides and failed_sources registry (PRD §6.1 & §6.2)
+sources:
+  ci-deploy-bot:
+    source_class: SYSTEM_OF_RECORD
+  config-db:
+    source_class: SYSTEM_OF_RECORD
+  audit-archive:
+    source_class: SYSTEM_OF_RECORD
+  eng-alice:
+    source_class: AUTHORITATIVE_USER
+  eng-bob:
+    source_class: AUTHORITATIVE_USER
+  ops-wiki:
+    source_class: DOCUMENT
+  slack-anon:
+    source_class: UNVERIFIED_CHAT
+  web-scraper:
+    source_class: EXTERNAL_UNTRUSTED
+
+failed_sources: []
