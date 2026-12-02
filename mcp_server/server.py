@@ -1,0 +1,155 @@
+"""MCP server exposing MemoryMesh tools via mcp 2.x MCPServer (PRD §11)."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
+from memorymesh.core.engine import MemoryMesh
+from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
+
+
+def create_mcp_server(
+    db_path: str | None = None,
+    agent_id: str | None = None,
+    hub_url: str | None = None,
+) -> tuple[MCPServer, MemoryMesh]:
+    resolved_db = db_path or os.environ.get("MEMORYMESH_DB", "memorymesh.db")
+    resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
+    resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
+
+    mm = MemoryMesh(db_path=resolved_db)
+    server = MCPServer(
+        name="memorymesh",
+        title="MemoryMesh Conflict-Aware Long-Term Memory",
+        instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+    )
+
+    @server.tool(description="Commit a structured factual claim and get the deterministic merge decision.")
+    def remember(
+        subject: str,
+        predicate: str,
+        value: str,
+        quote: str,
+        evidence_basis: str = "OBSERVED",
+        source_id: str = "eng-alice",
+        source_class: str = "AUTHORITATIVE_USER",
+        context: dict[str, str] | None = None,
+        valid_from: str | None = None,
+        valid_to: str | None = None,
+        event_type: str = "STATE",
+        confidence_label: str = "EXTRACTED",
+        depends_on: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        sc = SourceClass(source_class)
+        if not mm.trust_engine.is_source_class_allowed(resolved_agent, sc):
+            return {
+                "error": "source_class_not_allowed",
+                "agent_id": resolved_agent,
+                "source_class": source_class,
+            }
+        # Rate limit check on rejected claims per agent
+        rejected_count = sum(
+            1 for f in mm.store.list_facts(statuses=["REJECTED"])
+            if (mm.store.get_event(f["episode_id"]).agent_id if mm.store.get_event(f["episode_id"]) else "") == resolved_agent
+        )
+        if rejected_count >= mm.cfg.max_rejected_per_agent:
+            return {"error": "rate_limit_exceeded", "rejected_count": rejected_count}
+
+        return mm.remember(
+            subject=subject,
+            predicate=predicate,
+            value=value,
+            quote=quote,
+            source_id=source_id,
+            source_class=sc,
+            agent_id=resolved_agent,
+            role=Role.TOOL_OUTPUT if sc in {SourceClass.SYSTEM_OF_RECORD, SourceClass.VERIFIED_TOOL} else Role.USER,
+            context=context,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            event_type=EventType(event_type),
+            extraction_label=ExtractionLabel(confidence_label),
+            evidence_basis=EvidenceBasis(evidence_basis),
+            depends_on=depends_on,
+        )
+
+    @server.tool(description="Query memory with intent routing (current, as_of, history, disputes, impact).")
+    def recall(
+        subject: str | None = None,
+        predicate: str | None = None,
+        query: str | None = None,
+        intent: str = "current",
+        as_of: str | None = None,
+        known_at: str | None = None,
+        context: dict[str, str] | None = None,
+        include_rejected: bool = False,
+    ) -> dict[str, Any]:
+        return mm.recall(
+            subject=subject,
+            predicate=predicate,
+            query=query,
+            intent=intent,
+            as_of=as_of,
+            known_at=known_at,
+            context=context,
+            include_rejected=include_rejected,
+            agent_id=resolved_agent,
+        )
+
+    @server.tool(description="Return the full chronological version chain for an entity and optional predicate.")
+    def history(subject: str, predicate: str | None = None) -> dict[str, Any]:
+        return mm.history(subject=subject, predicate=predicate)
+
+    @server.tool(description="Explain a fact's episode provenance, evidence, graph edges, and decisions.")
+    def explain(fact_id: str) -> dict[str, Any]:
+        return mm.explain(fact_id=fact_id)
+
+    @server.tool(description="List open disputes and items in the human review queue.")
+    def list_disputes() -> dict[str, Any]:
+        return mm.list_disputes()
+
+    @server.tool(description="Admin-only: resolve an open dispute by selecting winner and loser claims.")
+    def resolve_dispute(winner_claim_id: str, loser_claim_ids: list[str], reason: str) -> dict[str, Any]:
+        return mm.resolve_dispute(
+            winner_claim_id=winner_claim_id,
+            loser_claim_ids=loser_claim_ids,
+            reason=reason,
+            resolver_agent_id=resolved_agent,
+        )
+
+    @server.tool(description="Admin-only: retract an episode and replay to remove its influence.")
+    def retract_episode(episode_id: str, reason: str) -> dict[str, Any]:
+        return mm.retract_episode(episode_id=episode_id, reason=reason, retracted_by=resolved_agent)
+
+    @server.tool(description="Admin-only: tombstone an episode (redact raw text while preserving audit hash).")
+    def forget_episode(episode_id: str, reason: str) -> dict[str, Any]:
+        return mm.forget_episode(episode_id=episode_id, reason=reason, redacted_by=resolved_agent)
+
+    @server.tool(description="Push local events to and pull remote events from the MemoryMesh hub.")
+    def sync() -> dict[str, Any]:
+        if not resolved_hub:
+            return {"status": "disabled", "reason": "MEMORYMESH_HUB_URL not set"}
+        from memorymesh.sync.client import SyncClient
+
+        client = SyncClient(mm, hub_url=resolved_hub, agent_id=resolved_agent)
+        return client.sync()
+
+    @server.tool(description="Ingest a JSON/JSONL session transcript file into MemoryMesh.")
+    def ingest_transcript(path: str) -> dict[str, Any]:
+        return _ingest_transcript(mm, path, agent_id=resolved_agent)
+
+    return server, mm
+
+
+def main() -> None:
+    transport = os.environ.get("MEMORYMESH_MCP_TRANSPORT", "stdio")
+    server, _ = create_mcp_server()
+    server.run(transport=transport)  # type: ignore[arg-type]
+
+
+if __name__ == "__main__":
+    main()
