@@ -8,6 +8,7 @@ import httpx
 
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventKind, iso_utc
+from memorymesh.sync.hub import redact_tombstoned
 
 
 class SyncClient:
@@ -128,8 +129,19 @@ class SyncClient:
         data = resp.json()
 
         policy_mismatch = data.get("policy_version") != self.mm.cfg.policy_version
+        if policy_mismatch:
+            # Do not ingest events under a different policy: never append or
+            # replay, and leave the sync cursor untouched.
+            return {
+                "pulled_total": 0,
+                "new_events": 0,
+                "latest_seq": since,
+                "policy_mismatch": True,
+                "policy_version": data.get("policy_version"),
+            }
+
         new_count = 0
-        for raw_ev in data.get("events", []):
+        for raw_ev in redact_tombstoned(data.get("events", [])):
             _, is_dup = self.mm.store.append_event(
                 kind=EventKind(raw_ev["kind"]),
                 payload=raw_ev["payload"],

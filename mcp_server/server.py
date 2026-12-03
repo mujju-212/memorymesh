@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 from typing import Any
 
@@ -12,6 +13,19 @@ from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
 
 
+def _structured_errors(fn: Any) -> Any:
+    """Convert invalid-argument ValueErrors from tool bodies into structured error dicts."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except ValueError as exc:
+            return {"error": "invalid_argument", "detail": str(exc)}
+
+    return wrapper
+
+
 def create_mcp_server(
     db_path: str | None = None,
     agent_id: str | None = None,
@@ -20,6 +34,7 @@ def create_mcp_server(
     resolved_db = db_path or os.environ.get("MEMORYMESH_DB", "memorymesh.db")
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
+    resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
 
     mm = MemoryMesh(db_path=resolved_db)
     server = MCPServer(
@@ -29,6 +44,7 @@ def create_mcp_server(
     )
 
     @server.tool(description="Commit a structured factual claim and get the deterministic merge decision.")
+    @_structured_errors
     def remember(
         subject: str,
         predicate: str,
@@ -78,6 +94,7 @@ def create_mcp_server(
         )
 
     @server.tool(description="Query memory with intent routing (current, as_of, history, disputes, impact).")
+    @_structured_errors
     def recall(
         subject: str | None = None,
         predicate: str | None = None,
@@ -101,10 +118,12 @@ def create_mcp_server(
         )
 
     @server.tool(description="Return the full chronological version chain for an entity and optional predicate.")
+    @_structured_errors
     def history(subject: str, predicate: str | None = None) -> dict[str, Any]:
         return mm.history(subject=subject, predicate=predicate)
 
     @server.tool(description="Explain a fact's episode provenance, evidence, graph edges, and decisions.")
+    @_structured_errors
     def explain(fact_id: str) -> dict[str, Any]:
         return mm.explain(fact_id=fact_id)
 
@@ -135,11 +154,21 @@ def create_mcp_server(
             return {"status": "disabled", "reason": "MEMORYMESH_HUB_URL not set"}
         from memorymesh.sync.client import SyncClient
 
-        client = SyncClient(mm, hub_url=resolved_hub, agent_id=resolved_agent)
-        return client.sync()
+        client = SyncClient(mm, hub_url=resolved_hub, agent_id=resolved_agent, token=resolved_hub_token)
+        try:
+            return client.sync()
+        finally:
+            client.close()
 
     @server.tool(description="Ingest a JSON/JSONL session transcript file into MemoryMesh.")
+    @_structured_errors
     def ingest_transcript(path: str) -> dict[str, Any]:
+        if not mm.trust_engine.is_source_class_allowed(resolved_agent, SourceClass.AUTHORITATIVE_USER):
+            return {
+                "error": "source_class_not_allowed",
+                "agent_id": resolved_agent,
+                "source_class": SourceClass.AUTHORITATIVE_USER.value,
+            }
         return _ingest_transcript(mm, path, agent_id=resolved_agent)
 
     return server, mm

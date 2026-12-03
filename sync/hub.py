@@ -9,8 +9,60 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from memorymesh.core.engine import MemoryMesh
-from memorymesh.core.events import EventKind, SourceClass, iso_utc
+from memorymesh.core.events import (
+    ClaimPayload,
+    EpisodePayload,
+    EventKind,
+    ResolutionPayload,
+    RetractionPayload,
+    SourceClass,
+    TombstonePayload,
+    VerdictPayload,
+    iso_utc,
+)
 from memorymesh.core.hashing import compute_event_id
+
+# Pydantic payload schema per event kind (PRD §4). Push validation rejects
+# events whose payload does not satisfy the schema for its kind.
+PAYLOAD_MODELS: dict[EventKind, type[BaseModel]] = {
+    EventKind.EPISODE: EpisodePayload,
+    EventKind.CLAIM: ClaimPayload,
+    EventKind.RESOLUTION: ResolutionPayload,
+    EventKind.RETRACTION: RetractionPayload,
+    EventKind.TOMBSTONE: TombstonePayload,
+    EventKind.VERDICT: VerdictPayload,
+}
+
+REDACTED = "[REDACTED BY TOMBSTONE]"
+
+
+def redact_tombstoned(serialized: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Redact tombstoned content at the wire/serialization layer only.
+
+    Never mutates stored events: returns copies with EPISODE.raw_text and
+    CLAIM.quote replaced for episodes covered by a TOMBSTONE event.
+    """
+    tombed: set[str] = set()
+    for ev in serialized:
+        if ev.get("kind") == EventKind.TOMBSTONE.value:
+            ep = (ev.get("payload") or {}).get("episode_id")
+            if ep:
+                tombed.add(str(ep))
+    if not tombed:
+        return serialized
+    out: list[dict[str, Any]] = []
+    for ev in serialized:
+        payload = dict(ev.get("payload") or {})
+        kind = ev.get("kind")
+        ep_id = payload.get("episode_id")
+        if kind == EventKind.EPISODE.value and (
+            ev.get("event_id") in tombed or (ep_id is not None and str(ep_id) in tombed)
+        ):
+            payload["raw_text"] = REDACTED
+        elif kind == EventKind.CLAIM.value and ep_id is not None and str(ep_id) in tombed:
+            payload["quote"] = REDACTED
+        out.append({**ev, "payload": payload})
+    return out
 
 
 class PushRequest(BaseModel):
@@ -78,9 +130,27 @@ def create_hub_app(
                 rejected.append({"event_id": ev_id, "reason": "hash_mismatch"})
                 continue
 
-            # Authenticate writer & check permissions
-            if ev_agent != authed_agent and tokens:
-                rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+            # Validate payload against the Pydantic schema for its kind so a
+            # well-hashed but schema-invalid event can never brick replay.
+            model = PAYLOAD_MODELS.get(kind)
+            if model is not None:
+                try:
+                    model.model_validate(payload)
+                except Exception as exc:
+                    rejected.append({"event_id": ev_id, "reason": f"invalid_payload:{exc}"})
+                    continue
+
+            # Authenticate writer & check permissions. With tokens configured,
+            # both the envelope agent and the payload's embedded agent_id must
+            # match the authenticated agent (replay trusts payload.agent_id).
+            if tokens:
+                if ev_agent != authed_agent or str(payload.get("agent_id", ev_agent)) != authed_agent:
+                    rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                    continue
+
+            # VERDICT mutates derived trust state; requires a resolving admin.
+            if kind == EventKind.VERDICT and not mm.trust_engine.can_resolve(authed_agent):
+                rejected.append({"event_id": ev_id, "reason": "admin_required"})
                 continue
 
             if kind in {EventKind.EPISODE, EventKind.CLAIM}:
@@ -130,18 +200,20 @@ def create_hub_app(
     ) -> dict[str, Any]:
         _authenticate(authorization, x_agent_id)
         events = mm.store.get_events(since_seq=since)
-        serialized = [
-            {
-                "event_id": ev.event_id,
-                "kind": ev.kind.value,
-                "payload": ev.payload,
-                "agent_id": ev.agent_id,
-                "recorded_at": iso_utc(ev.recorded_at),
-                "seq": ev.seq,
-                "origin": ev.origin,
-            }
-            for ev in events
-        ]
+        serialized = redact_tombstoned(
+            [
+                {
+                    "event_id": ev.event_id,
+                    "kind": ev.kind.value,
+                    "payload": ev.payload,
+                    "agent_id": ev.agent_id,
+                    "recorded_at": iso_utc(ev.recorded_at),
+                    "seq": ev.seq,
+                    "origin": ev.origin,
+                }
+                for ev in events
+            ]
+        )
         latest_seq = max((ev.seq or 0) for ev in events) if events else since
         return {
             "events": serialized,
