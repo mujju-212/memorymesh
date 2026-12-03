@@ -22,9 +22,13 @@ def ensure_utc(dt: datetime | str) -> datetime:
 
 
 def iso_utc(dt: datetime | str) -> str:
-    """Format a datetime deterministically in UTC ISO-8601."""
+    """Format a datetime deterministically in UTC ISO-8601 with fixed 6-digit microseconds.
+
+    Always emitting microseconds keeps lexicographic string comparison consistent
+    in SQLite ('.' < 'Z' would otherwise misorder e.g. "...00Z" vs "...00.000000Z").
+    """
     norm = ensure_utc(dt)
-    return norm.isoformat().replace("+00:00", "Z")
+    return norm.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
 class EventKind(str, Enum):

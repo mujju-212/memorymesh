@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -110,11 +111,20 @@ class MemoryStore:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # isolation_level=None (autocommit): implicit transactions would make the
+        # explicit BEGIN IMMEDIATE in append_event/replay fail with "cannot start a
+        # transaction within a transaction". All multi-statement writes use explicit
+        # BEGIN IMMEDIATE ... COMMIT instead.
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL;")
+        self.conn.execute("PRAGMA busy_timeout = 5000;")
+        self.conn.execute("PRAGMA foreign_keys = ON;")
         self.conn.executescript(_SCHEMA_SQL)
         self.conn.commit()
+        # Serializes check-and-insert sequences across threads sharing this
+        # connection (check_same_thread=False).
+        self._write_lock = threading.Lock()
 
     def close(self) -> None:
         self.conn.close()
@@ -152,44 +162,53 @@ class MemoryStore:
         if kind_enum == EventKind.CLAIM and "recorded_at" not in clean_payload:
             clean_payload["recorded_at"] = rec_iso
 
-        existing = self.conn.execute(
-            "SELECT event_id, kind, payload, agent_id, recorded_at, seq, origin FROM events WHERE event_id = ?",
-            (event_id,),
-        ).fetchone()
-        if existing is not None:
-            existing_rec = ensure_utc(existing["recorded_at"])
-            if rec_dt < existing_rec:
+        with self._write_lock:
+            existing = self.conn.execute(
+                "SELECT event_id, kind, payload, agent_id, recorded_at, seq, origin FROM events WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+            if existing is not None:
+                existing_rec = ensure_utc(existing["recorded_at"])
+                if rec_dt < existing_rec:
+                    self.conn.execute(
+                        "UPDATE events SET recorded_at = ? WHERE event_id = ?",
+                        (rec_iso, event_id),
+                    )
+                    self.conn.commit()
+                    final_rec = rec_dt
+                else:
+                    final_rec = existing_rec
+                return (
+                    EventEnvelope(
+                        event_id=event_id,
+                        kind=EventKind(existing["kind"]),
+                        payload=json.loads(existing["payload"]),
+                        agent_id=existing["agent_id"],
+                        recorded_at=final_rec,
+                        seq=int(existing["seq"]),
+                        origin=existing["origin"],
+                    ),
+                    True,
+                )
+
+            # Atomic check-and-insert: the lock serializes threads sharing this
+            # connection; BEGIN IMMEDIATE takes the SQLite write lock up front so
+            # next_seq() + INSERT commit as one unit even across processes.
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                assigned_seq = seq if seq is not None else self.next_seq()
+                payload_json = json.dumps(clean_payload, sort_keys=True, ensure_ascii=False, default=str)
                 self.conn.execute(
-                    "UPDATE events SET recorded_at = ? WHERE event_id = ?",
-                    (rec_iso, event_id),
+                    """
+                    INSERT INTO events(event_id, kind, payload, agent_id, recorded_at, seq, origin)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (event_id, kind_enum.value, payload_json, agent_id, rec_iso, assigned_seq, origin),
                 )
                 self.conn.commit()
-                final_rec = rec_dt
-            else:
-                final_rec = existing_rec
-            return (
-                EventEnvelope(
-                    event_id=event_id,
-                    kind=EventKind(existing["kind"]),
-                    payload=json.loads(existing["payload"]),
-                    agent_id=existing["agent_id"],
-                    recorded_at=final_rec,
-                    seq=int(existing["seq"]),
-                    origin=existing["origin"],
-                ),
-                True,
-            )
-
-        assigned_seq = seq if seq is not None else self.next_seq()
-        payload_json = json.dumps(clean_payload, sort_keys=True, ensure_ascii=False, default=str)
-        self.conn.execute(
-            """
-            INSERT INTO events(event_id, kind, payload, agent_id, recorded_at, seq, origin)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (event_id, kind_enum.value, payload_json, agent_id, rec_iso, assigned_seq, origin),
-        )
-        self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
         return (
             EventEnvelope(
                 event_id=event_id,
@@ -257,10 +276,14 @@ class MemoryStore:
             origin=r["origin"],
         )
 
-    def clear_derived_tables(self) -> None:
-        """Delete all derived rows while preserving immutable events and recall_log."""
+    def _clear_derived_tables(self) -> None:
+        """Delete all derived rows without committing (caller owns the transaction)."""
         for tbl in ("facts", "fact_evidence", "edges", "decisions", "review_queue"):
             self.conn.execute(f"DELETE FROM {tbl}")
+
+    def clear_derived_tables(self) -> None:
+        """Delete all derived rows while preserving immutable events and recall_log."""
+        self._clear_derived_tables()
         self.conn.commit()
 
     def clear_partition(self, entity_id: str, predicate: str) -> None:
