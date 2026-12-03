@@ -23,6 +23,14 @@ def _context_matches_query(fact_ctx: dict[str, str], query_ctx: dict[str, str]) 
     return True
 
 
+def _context_matches_query_filter(fact_ctx: dict[str, str], query_ctx: dict[str, str]) -> bool:
+    """Filter mode: every query dimension must match the fact; extra fact dims are allowed."""
+    for k, v in query_ctx.items():
+        if k not in fact_ctx or fact_ctx[k] != v:
+            return False
+    return True
+
+
 def _interval_contains(vf: datetime, vt: datetime | None, t: datetime) -> bool:
     return vf <= t and (vt is None or t < vt)
 
@@ -151,11 +159,18 @@ def execute_recall(
     now: datetime | str | None = None,
     agent_id: str = "caller",
     log_recall: bool = True,
+    context_mode: str = "applicable",
 ) -> dict[str, Any]:
-    """Execute intent-routed retrieval and return the 4-block assembly bundle (PRD §10.3)."""
+    """Execute intent-routed retrieval and return the 4-block assembly bundle (PRD §10.3).
+
+    context_mode: "applicable" (default) keeps a fact only when all its context dims are
+    covered by the query; "filter" keeps facts whose dims include every query dim
+    (extra fact dims allowed).
+    """
     now_dt = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     as_of_dt = ensure_utc(as_of) if as_of is not None else now_dt
     query_ctx = {k.strip().lower(): str(v).strip() for k, v in (context or {}).items() if v is not None}
+    ctx_match = _context_matches_query_filter if context_mode == "filter" else _context_matches_query
 
     entity_resolver = EntityResolver(cfg.aliases)
     predicate_registry = PredicateRegistry(cfg.predicates)
@@ -187,8 +202,9 @@ def execute_recall(
             continue
         if target_pred is not None and f["predicate"] != target_pred:
             continue
-        if q_tokens and target_entity is None and target_pred is None:
-            hay = f"{f['entity_id']} {f['predicate']} {f['value']}".lower()
+        if q_tokens:
+            ctx_str = " ".join(f"{k} {v}" for k, v in (f.get("context") or {}).items())
+            hay = f"{f['entity_id']} {f['predicate']} {f['value']} {ctx_str}".lower()
             if not any(tok in hay for tok in q_tokens):
                 continue
         matched.append(f)
@@ -200,12 +216,19 @@ def execute_recall(
 
     if intent == "impact":
         # Reverse dependency lookup (1 hop): facts with DEPENDS_ON pointing to matched facts
-        target_ids = {f["fact_id"] for f in matched}
+        impact_sources = (
+            [f for f in matched if _context_matches_query(f["context"], query_ctx)]
+            if query_ctx
+            else matched
+        )
+        target_ids = {f["fact_id"] for f in impact_sources}
         facts_map = {f["fact_id"]: f for f in all_facts}
+        seen_impact: set[str] = set()
         for e in all_edges:
             if e["type"] == "DEPENDS_ON" and e["to_id"] in target_ids:
                 dep = facts_map.get(e["from_id"])
-                if dep is not None:
+                if dep is not None and dep["fact_id"] not in seen_impact:
+                    seen_impact.add(dep["fact_id"])
                     primary.append(dep)
     elif intent == "history":
         for f in matched:

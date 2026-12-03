@@ -137,6 +137,18 @@ def evaluate_dependencies(
                 if intervals_overlap(f.valid_from, f.valid_to, pf.valid_from, pf.valid_to)
             ]
             if not overlapping_prem:
+                # Check if a premise collapsed via cascade before/at f.valid_from (e.g. 2-hop cascade)
+                collapsed_prem = [
+                    pf
+                    for pf in non_retracted
+                    if pf.status == FactStatus.INVALIDATED_BY_CASCADE
+                    and pf.valid_from <= f.valid_from
+                    and (f.valid_to is None or pf.valid_from < f.valid_to)
+                ]
+                if collapsed_prem:
+                    cascade_end = f.valid_from
+                    cascade_cause = collapsed_prem[0].fact_id
+                    break
                 missing_premise = True
                 continue
 
@@ -174,6 +186,8 @@ def evaluate_dependencies(
                 elif _condition_holds_on_fact(pf, cond, vtype):
                     satisfied_at_start = True
                     premise_confs.append(pf.confidence)
+                    if pf.status == FactStatus.SUSPECT:
+                        has_suspect = True
                 else:
                     violated_at = max(f.valid_from, pf.valid_from)
                     violating_id = pf.fact_id

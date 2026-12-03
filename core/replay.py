@@ -23,6 +23,7 @@ from memorymesh.core.events import (
     iso_utc,
 )
 from memorymesh.core.hashing import sha256_hex
+from memorymesh.core.normalize import normalize_value
 from memorymesh.core.policy import (
     DerivedFact,
     apply_claim_to_partition,
@@ -260,12 +261,16 @@ def replay_store(
         )
         part_facts: list[DerivedFact] = []
         for cl, ev, ent_id, spec, eff_trust, src_id, w_agent in raw_items:  # type: ignore[misc]
-            # Echo detection: check if any existing equivalent fact in partition was recalled to w_agent
+            # Echo detection: only mark echo when a recently-recalled fact is the same belief,
+            # i.e. it matches the claim's context (exact dict equality) and normalized value.
             is_echo = False
             if cl.evidence_basis.value == "FROM_MEMORY_RECALL":
                 is_echo = True
             elif cl.evidence_basis.value not in {"OBSERVED", "USER_STATED"}:
+                claim_value_norm = normalize_value(cl.value, spec.value_type)
                 for cand in part_facts:
+                    if cand.context != cl.context or cand.value_norm != claim_value_norm:
+                        continue
                     if store.was_recently_recalled(w_agent, cand.fact_id, ev.recorded_at, cfg.echo_window_hours):
                         is_echo = True
                         break
@@ -321,7 +326,28 @@ def _persist_derived_state(
     decisions: list[dict[str, Any]],
     review_queue: list[dict[str, Any]],
 ) -> None:
-    store.clear_derived_tables()
+    # Persist atomically: derived tables are cleared and rewritten inside a single
+    # transaction so readers never observe them half-written. The store write lock
+    # serializes this against append_event on the shared connection.
+    with store._write_lock:
+        store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            _persist_derived_state_locked(store, facts_by_id, edges, decisions, review_queue)
+            store.conn.commit()
+        except Exception:
+            store.conn.rollback()
+            raise
+
+
+def _persist_derived_state_locked(
+    store: MemoryStore,
+    facts_by_id: dict[str, DerivedFact],
+    edges: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+    review_queue: list[dict[str, Any]],
+) -> None:
+    """Transaction body of _persist_derived_state; caller must hold an open transaction."""
+    store._clear_derived_tables()
     cur = store.conn.cursor()
 
     for f in sorted(facts_by_id.values(), key=lambda x: (iso_utc(x.valid_from), x.fact_id)):
@@ -405,8 +431,6 @@ def _persist_derived_state(
             "INSERT OR IGNORE INTO review_queue(item_id, kind, claim_id, detail) VALUES (?, ?, ?, ?)",
             (item["item_id"], item["kind"], item["claim_id"], json.dumps(item["detail"], sort_keys=True)),
         )
-
-    store.conn.commit()
 
 
 def state_hash_from_replay(replayed: dict[str, Any]) -> str:

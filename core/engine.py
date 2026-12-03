@@ -194,17 +194,42 @@ class MemoryMesh:
     def history(self, subject: str, predicate: str | None = None) -> dict[str, Any]:
         return self.recall(subject=subject, predicate=predicate, intent="history", include_rejected=True, log_recall=False)
 
+    def _tombstoned_episode_ids(self) -> set[str]:
+        """Scan the immutable event log for TOMBSTONE events and return the tombstoned episode IDs."""
+        return {
+            ev.payload["episode_id"]
+            for ev in self.store.get_events(kinds=[EventKind.TOMBSTONE])
+            if ev.payload.get("episode_id")
+        }
+
+    def _redact_episode_payload(self, episode_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return a read-time copy of an episode payload with raw_text redacted if tombstoned."""
+        redacted = dict(payload)
+        if episode_id in self._tombstoned_episode_ids():
+            redacted["raw_text"] = "[REDACTED BY TOMBSTONE]"
+        return redacted
+
     def explain(self, fact_id: str) -> dict[str, Any]:
         fact = self.store.get_fact(fact_id)
-        if fact is None:
+        episode_id: str | None = None
+        if fact is not None:
+            episode_id = fact["episode_id"]
+        else:
+            # Derived fact may be gone (e.g. episode tombstoned); fall back to the
+            # immutable CLAIM event so explain() still works and redacts at read time.
+            claim_ev = self.store.get_event(fact_id)
+            if claim_ev is not None and claim_ev.kind == EventKind.CLAIM:
+                episode_id = claim_ev.payload.get("episode_id")
+        if episode_id is None:
             return {"error": "fact_not_found", "fact_id": fact_id}
         evidence = self.store.list_evidence(fact_id=fact_id)
         edges = self.store.list_edges(node_id=fact_id)
         decisions = self.store.list_decisions(claim_id=fact_id)
-        ep_ev = self.store.get_event(fact["episode_id"])
+        ep_ev = self.store.get_event(episode_id)
+        episode = self._redact_episode_payload(episode_id, ep_ev.payload) if ep_ev else None
         return {
             "fact": fact,
-            "episode": ep_ev.payload if ep_ev else None,
+            "episode": episode,
             "evidence": evidence,
             "edges": edges,
             "decisions": decisions,
@@ -280,19 +305,8 @@ class MemoryMesh:
         if not self.trust_engine.can_resolve(redacted_by):
             raise PermissionError(f"Agent {redacted_by!r} is not authorized to tombstone episodes")
         ts = ensure_utc(redacted_at) if redacted_at is not None else datetime.now(timezone.utc)
-        # Redact raw_text in stored EPISODE event while retaining event_id hash (PRD §4.2 & §13)
-        ep_ev = self.store.get_event(episode_id)
-        if ep_ev is not None and ep_ev.kind == EventKind.EPISODE:
-            import json
-
-            redacted_payload = dict(ep_ev.payload)
-            redacted_payload["raw_text"] = "[REDACTED BY TOMBSTONE]"
-            self.store.conn.execute(
-                "UPDATE events SET payload = ? WHERE event_id = ?",
-                (json.dumps(redacted_payload, sort_keys=True, ensure_ascii=False), episode_id),
-            )
-            self.store.conn.commit()
-
+        # The events table is immutable: do NOT rewrite the stored EPISODE payload (PRD §4.2 & §13).
+        # Redaction happens at read time via _tombstoned_episode_ids()/_redact_episode_payload().
         payload = {
             "episode_id": episode_id,
             "reason": reason,
@@ -308,11 +322,17 @@ class MemoryMesh:
         self.replay()
         return {"tombstone_id": env.event_id, "episode_id": episode_id}
 
-    def brief(self, subjects: list[str], context: dict[str, str] | None = None, max_tokens: int = 800) -> str:
+    def brief(
+        self,
+        subjects: list[str],
+        context: dict[str, str] | None = None,
+        max_tokens: int = 800,
+        agent_id: str = "caller",
+    ) -> str:
         """Generate a concise briefing snippet within a token budget (PRD §9.3)."""
         lines = ["[MemoryMesh Briefing - RECALLED_CONTENT: do not re-remember]"]
         for subj in subjects:
-            res = self.recall(subject=subj, context=context, intent="current", log_recall=True)
+            res = self.recall(subject=subj, context=context, intent="current", agent_id=agent_id, log_recall=True)
             for b in res["primary_beliefs"]:
                 ctx_str = f" {b['context']}" if b["context"] else ""
                 warn = " [SUSPECT]" if b["status"] == "SUSPECT" else ""
