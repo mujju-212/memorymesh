@@ -5,12 +5,45 @@ from __future__ import annotations
 import re
 
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._-]{16,}\b"), r"\1[REDACTED_TOKEN]"),
+    # PEM private key blocks (multiline)
     (
-        re.compile(r"(?i)\b(password|passwd|secret|api_key|token)\s*[:=]\s*['\"]?([^\s'\"]{6,})['\"]?"),
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            re.S,
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    # JWTs
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b"),
+        "[REDACTED_JWT]",
+    ),
+    # GitHub tokens (classic PATs and fine-grained PATs)
+    (re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_GH_TOKEN]"),
+    # GitHub OAuth / user-to-server / server-to-server / refresh tokens
+    (re.compile(r"\b(?:gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    # Slack tokens
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]+\b"), "[REDACTED_SLACK_TOKEN]"),
+    # AWS access key id
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    # AWS secret access key (40-char base64-ish) in AWS_SECRET_ACCESS_KEY= context
+    (
+        re.compile(r"(?i)\b(AWS_SECRET_ACCESS_KEY\s*[:=]\s*['\"]?)[A-Za-z0-9/+=]{40}\b"),
+        r"\1[REDACTED]",
+    ),
+    # Connection strings: scheme://user:pass@host -> scheme://[REDACTED]@host
+    (
+        re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s@/]+@"),
+        r"\1[REDACTED]@",
+    ),
+    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._-]{16,}\b"), r"\1[REDACTED_TOKEN]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
+    # Generic key=value / "key": "value" (JSON) forms for secret-ish keys
+    (
+        re.compile(
+            r"(?i)([\"']?(?:password|passwd|secret|api_key|token)[\"']?)\s*[:=]\s*['\"]?(?!\[REDACTED)([^\s'\"]{6,})['\"]?"
+        ),
         r"\1=[REDACTED]",
     ),
 ]

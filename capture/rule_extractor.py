@@ -9,6 +9,12 @@ from typing import Any
 from memorymesh.core.events import EventType, ExtractionLabel, Role, ensure_utc, iso_utc
 
 _HYPOTHETICAL_RE = re.compile(r"\b(maybe|perhaps|might|could|what if|suppose|if we|hypothetically)\b", re.I)
+_NEGATION_RE = re.compile(
+    r"\b(does not|do not|don't|doesn't|did not|no longer|not supported|not use|is not|are not|"
+    r"was not|were not|deprecated|without|never|cannot|can't)\b",
+    re.I,
+)
+_FUTURE_RE = re.compile(r"\b(will|would|plan to|might|maybe|perhaps|if we)\b", re.I)
 _CORRECTION_RE = re.compile(r"\b(correction|actually|was always|mistakenly|in fact)\b", re.I)
 _UPDATE_RE = re.compile(r"\b(migrated to|upgraded to|changed to|moved to|switched to|now uses|now runs)\b", re.I)
 _EXPLICIT_DATE_RE = re.compile(r"\bon\s+(\d{4}-\d{2}-\d{2})\b", re.I)
@@ -116,13 +122,21 @@ def extract_claims_rule_based(
     if role == Role.ASSISTANT:
         return []
 
-    occ = ensure_utc(occurred_at)
+    try:
+        occ = ensure_utc(occurred_at)
+    except (ValueError, TypeError):
+        occ = datetime.now(tz=None).astimezone()
     results: list[dict[str, Any]] = []
     sentences = [s.strip() for s in re.split(r"(?<=[.!?\n])\s+", text.strip()) if s.strip()]
 
     for sent in sentences:
-        # Drop questions and hypotheticals (PRD §9.4)
-        if sent.endswith("?") or _HYPOTHETICAL_RE.search(sent):
+        # Drop questions, hypotheticals, negations, and conditionals/future (PRD §9.4)
+        if (
+            sent.endswith("?")
+            or _HYPOTHETICAL_RE.search(sent)
+            or _NEGATION_RE.search(sent)
+            or _FUTURE_RE.search(sent)
+        ):
             continue
 
         ev_type = EventType.STATE
@@ -131,7 +145,11 @@ def extract_claims_rule_based(
         elif _UPDATE_RE.search(sent):
             ev_type = EventType.UPDATE
 
-        vf, vf_explicit, vt = _resolve_time_phrase(sent, occ)
+        try:
+            vf, vf_explicit, vt = _resolve_time_phrase(sent, occ)
+        except (ValueError, TypeError, OverflowError):
+            # Invalid/unparseable date phrase: fall back to occurred_at, not explicit
+            vf, vf_explicit, vt = occ, False, None
         ctx = _extract_context(sent)
 
         for pat, pred, label in _PATTERNS:
@@ -155,6 +173,5 @@ def extract_claims_rule_based(
                         "extractor_version": "rule-v1",
                     }
                 )
-                break
 
     return results

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -52,9 +53,14 @@ def extract_claims(
         + text
     )
     raw_resp = llm_fn(prompt)
-    parsed = json.loads(raw_resp)
+    # Strip markdown code fences (```json ... ```) before parsing
+    stripped = re.sub(r"```(?:json)?\s*([\s\S]*?)```", r"\1", raw_resp).strip()
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return []
     if not isinstance(parsed, list):
-        parsed = parsed.get("claims", [])
+        parsed = parsed.get("claims", []) if isinstance(parsed, dict) else []
 
     cleaned: list[dict[str, Any]] = []
     norm_source = _ws_norm(text)
