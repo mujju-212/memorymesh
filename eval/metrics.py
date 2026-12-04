@@ -27,9 +27,19 @@ def wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> tuple
 
 
 def _score_case(case: EvalCase, vals: set[str], abstain: bool, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    correct = (abstain == case.expected_abstain) and (vals == case.expected_values)
+    ex = extra or {}
+    polarities_ok = ex.get("polarities_ok", True)
+    review_ok = ex.get("review_ok", True)
+    confidence_ok = ex.get("confidence_ok", True)
+    correct = (
+        (abstain == case.expected_abstain)
+        and (vals == case.expected_values)
+        and polarities_ok
+        and review_ok
+        and confidence_ok
+    )
     stale_leaked = bool(vals & case.expected_stale_values)
-    minimal_ok = (extra or {}).get("unrelated_ok", True)
+    minimal_ok = ex.get("unrelated_ok", True)
     return {
         "correct": correct,
         "stale_leaked": stale_leaked,
@@ -37,6 +47,15 @@ def _score_case(case: EvalCase, vals: set[str], abstain: bool, extra: dict[str, 
         "abstain_pred": abstain,
         "abstain_gold": case.expected_abstain,
     }
+
+
+def _baseline_extra(case: EvalCase, vals: set[str]) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if case.expected_polarities is not None:
+        extra["polarities_ok"] = {v: True for v in vals} == case.expected_polarities
+    if case.expected_review_kinds or case.expected_ambiguous:
+        extra["review_ok"] = False
+    return extra
 
 
 def evaluate_system(cases: list[EvalCase], system_name: str, ablation: str | None = None) -> dict[str, Any]:
@@ -47,13 +66,13 @@ def evaluate_system(cases: list[EvalCase], system_name: str, ablation: str | Non
         t0 = time.perf_counter()
         if system_name == "B1_append_only":
             vals, abst = run_b1_append_only(case)
-            extra = {}
+            extra = _baseline_extra(case, vals)
         elif system_name == "B2_last_write_wins":
             vals, abst = run_b2_last_write_wins(case)
-            extra = {}
+            extra = _baseline_extra(case, vals)
         elif system_name == "B3_max_timestamp":
             vals, abst = run_b3_max_timestamp(case)
-            extra = {}
+            extra = _baseline_extra(case, vals)
         else:
             vals, abst, extra = run_memorymesh(case, ablation=ablation)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)

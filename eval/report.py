@@ -16,8 +16,19 @@ def run_tau_sensitivity(cases: list[EvalCase], taus: tuple[float, ...] = (0.05, 
         for case in cases:
             mm = MemoryMesh(":memory:")
             mm.cfg.trust["parameters"]["tau"] = tau_val
+            last_ep_id: str | None = None
             for cl in case.claims:
-                mm.remember(
+                if cl.recall_before:
+                    mm.replay()
+                    mm.recall(
+                        subject=cl.subject,
+                        predicate=cl.predicate,
+                        context=cl.context,
+                        now=cl.recorded_at or cl.valid_from,
+                        agent_id=cl.agent_id,
+                        log_recall=True,
+                    )
+                rem_res = mm.remember(
                     subject=cl.subject,
                     predicate=cl.predicate,
                     value=cl.value,
@@ -32,9 +43,17 @@ def run_tau_sensitivity(cases: list[EvalCase], taus: tuple[float, ...] = (0.05, 
                     context=cl.context,
                     recorded_at=cl.recorded_at,
                     depends_on=cl.depends_on,
+                    polarity=cl.polarity,
+                    evidence_basis=cl.evidence_basis,
                     auto_replay=False,
                 )
+                last_ep_id = rem_res["episode_id"]
             mm.replay()
+            for action in case.post_actions:
+                if action == "retract_last_episode" and last_ep_id is not None:
+                    mm.retract_episode(last_ep_id, reason="eval retraction", retracted_by="admin@local")
+                elif action == "forget_last_episode" and last_ep_id is not None:
+                    mm.forget_episode(last_ep_id, reason="eval tombstone", redacted_by="admin@local")
             res = mm.recall(
                 subject=case.query_subject,
                 predicate=case.query_predicate,
@@ -46,7 +65,13 @@ def run_tau_sensitivity(cases: list[EvalCase], taus: tuple[float, ...] = (0.05, 
                 log_recall=False,
             )
             vals = {b["value"] for b in res["primary_beliefs"]}
-            if (bool(res["abstain"]) == case.expected_abstain) and (vals == case.expected_values):
+            pol_ok = True
+            if case.expected_polarities is not None:
+                pol_ok = {b["value"]: bool(b["polarity"]) for b in res["primary_beliefs"]} == case.expected_polarities
+            conf_ok = True
+            if case.expected_max_confidence is not None:
+                conf_ok = all(float(b["confidence"]) <= case.expected_max_confidence + 1e-9 for b in res["primary_beliefs"])
+            if (bool(res["abstain"]) == case.expected_abstain) and (vals == case.expected_values) and pol_ok and conf_ok:
                 hits += 1
             mm.close()
         p, lo, hi = wilson_ci(hits, len(cases))
@@ -65,6 +90,9 @@ def run_full_evaluation(n_generated: int = 320, n_held_out: int = 64) -> dict[st
         evaluate_system(gen_cases, "MemoryMesh", ablation="no_trust_gate"),
         evaluate_system(gen_cases, "MemoryMesh", ablation="no_cascade"),
         evaluate_system(gen_cases, "MemoryMesh", ablation="no_disputed_state"),
+        evaluate_system(gen_cases, "MemoryMesh", ablation="no_update_revision_split"),
+        evaluate_system(gen_cases, "MemoryMesh", ablation="no_bitemporal"),
+        evaluate_system(gen_cases, "MemoryMesh", ablation="no_echo_defense"),
         evaluate_system(gen_cases, "MemoryMesh"),
     ]
     held_results = [
@@ -73,7 +101,9 @@ def run_full_evaluation(n_generated: int = 320, n_held_out: int = 64) -> dict[st
         evaluate_system(held_out, "B3_max_timestamp"),
         evaluate_system(held_out, "MemoryMesh"),
     ]
-    tau_sweep = run_tau_sensitivity(gen_cases[:90])
+    # Pass ALL generated cases (not a [:90] slice) so the near-threshold
+    # categories are always included and the tau sweep is non-vacuous.
+    tau_sweep = run_tau_sensitivity(gen_cases)
 
     return {
         "generated_benchmark": gen_results,
@@ -83,7 +113,9 @@ def run_full_evaluation(n_generated: int = 320, n_held_out: int = 64) -> dict[st
 
 
 def format_markdown_report(report: dict[str, Any]) -> str:
-    lines = ["# MemoryMesh Evaluation Report", "", "## Generated Conflict Suite (320 cases)", ""]
+    n_gen = report["generated_benchmark"][0]["total"] if report.get("generated_benchmark") else 0
+    n_held = report["held_out_benchmark"][0]["total"] if report.get("held_out_benchmark") else 0
+    lines = ["# MemoryMesh Evaluation Report", "", f"## Generated Conflict Suite ({n_gen} cases)", ""]
     lines.append("| System | Accuracy (95% Wilson CI) | Stale Leakage | Dispute P/R | p95 (ms) |")
     lines.append("|---|---|---|---|---|")
     for row in report["generated_benchmark"]:
@@ -94,7 +126,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"| {row['dispute_precision']:.2f} / {row['dispute_recall']:.2f} | {row['p95_ms']} |"
         )
 
-    lines.extend(["", "## Held-Out Suite (64 cases, separate)", ""])
+    lines.extend(["", f"## Held-Out Suite ({n_held} cases, separate)", ""])
     lines.append("| System | Accuracy (95% Wilson CI) | Stale Leakage |")
     lines.append("|---|---|---|")
     for row in report["held_out_benchmark"]:

@@ -7,7 +7,9 @@ from typing import Any
 from memorymesh.core.config_loader import load_policy_config
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.entities import EntityResolver
+from memorymesh.core.events import EventType, EvidenceBasis
 from memorymesh.core.predicates import PredicateRegistry
+from memorymesh.core.trust import TrustEngine
 from memorymesh.eval.generator import EvalCase
 
 
@@ -79,14 +81,53 @@ def run_memorymesh(case: EvalCase, ablation: str | None = None) -> tuple[set[str
     mm = MemoryMesh(":memory:")
 
     if ablation == "no_trust_gate":
-        # Disable trust threshold rejection by raising tau artificially
-        mm.cfg.trust["parameters"]["tau"] = 999.0
+        # Truly disable trust-based gating: flatten every trust source to a
+        # uniform 0.80 (class trusts, per-source overrides, agent ceilings)
+        # while keeping tau at its normal 0.15. With equal trust everywhere
+        # delta == 0.0, so R8 FORWARD + delta >= 0 -> REPLACE_UPDATE lets
+        # low-trust poisoning overwrite SYSTEM_OF_RECORD, while SAME/correction
+        # conflicts still DISPUTE (dispute cases keep abstaining).
+        for sc_entry in mm.cfg.trust.get("source_classes", {}).values():
+            if isinstance(sc_entry, dict):
+                sc_entry["trust"] = 0.80
+                sc_entry["quarantined"] = False
+        mm.cfg.sources["sources"] = {}
+        mm.cfg.sources["failed_sources"] = []
+        for agent_entry in mm.cfg.agents.get("agents", {}).values():
+            if isinstance(agent_entry, dict):
+                agent_entry["max_trust"] = 0.80
+        # Rebuild the engine so mm.remember uses the ablated config too;
+        # replay constructs a fresh TrustEngine from the same mutated cfg.
+        mm.trust_engine = TrustEngine(mm.cfg)
     elif ablation == "no_disputed_state":
         mm.cfg.trust["parameters"]["tau"] = 0.0
+    elif ablation == "no_echo_defense":
+        mm.cfg.trust["parameters"]["echo_window_hours"] = 0
 
+    last_episode_id: str | None = None
     for cl in case.claims:
+        if cl.recall_before and ablation != "no_echo_defense":
+            mm.replay()
+            mm.recall(
+                subject=cl.subject,
+                predicate=cl.predicate,
+                context=cl.context,
+                now=cl.recorded_at or cl.valid_from,
+                agent_id=cl.agent_id,
+                log_recall=True,
+            )
         depends = [] if ablation == "no_cascade" else cl.depends_on
-        mm.remember(
+        ev_type = (
+            EventType.UPDATE
+            if (ablation == "no_update_revision_split" and cl.event_type == EventType.CORRECTION)
+            else cl.event_type
+        )
+        ev_basis = (
+            EvidenceBasis.OBSERVED
+            if (ablation == "no_echo_defense" and cl.evidence_basis == EvidenceBasis.FROM_MEMORY_RECALL)
+            else cl.evidence_basis
+        )
+        rem_res = mm.remember(
             subject=cl.subject,
             predicate=cl.predicate,
             value=cl.value,
@@ -97,21 +138,34 @@ def run_memorymesh(case: EvalCase, ablation: str | None = None) -> tuple[set[str
             valid_from=cl.valid_from,
             valid_to=cl.valid_to,
             valid_from_explicit=cl.valid_from_explicit,
-            event_type=cl.event_type,
+            event_type=ev_type,
             context=cl.context,
             recorded_at=cl.recorded_at,
             depends_on=depends,
+            polarity=cl.polarity,
+            evidence_basis=ev_basis,
             auto_replay=False,
         )
+        last_episode_id = rem_res["episode_id"]
     mm.replay()
+
+    for action in case.post_actions:
+        if action == "retract_last_episode" and last_episode_id is not None:
+            mm.retract_episode(last_episode_id, reason="eval retraction", retracted_by="admin@local")
+        elif action == "forget_last_episode" and last_episode_id is not None:
+            mm.forget_episode(last_episode_id, reason="eval tombstone", redacted_by="admin@local")
+
+    recall_intent = "current" if ablation == "no_bitemporal" else case.query_intent
+    recall_as_of = None if ablation == "no_bitemporal" else (case.query_time if case.query_intent == "as_of" else None)
+    recall_known_at = None if ablation == "no_bitemporal" else case.known_at
 
     res = mm.recall(
         subject=case.query_subject,
         predicate=case.query_predicate,
         context=case.query_context,
-        intent=case.query_intent,
-        as_of=case.query_time if case.query_intent == "as_of" else None,
-        known_at=case.known_at,
+        intent=recall_intent,
+        as_of=recall_as_of,
+        known_at=recall_known_at,
         now=case.query_time,
         log_recall=False,
     )
@@ -122,5 +176,31 @@ def run_memorymesh(case: EvalCase, ablation: str | None = None) -> tuple[set[str
         u_res = mm.recall(subject=u_subj, predicate=u_pred, now=case.query_time, log_recall=False)
         unrelated_ok = {b["value"] for b in u_res["primary_beliefs"]} == {u_exp}
 
+    polarities_ok = True
+    if case.expected_polarities is not None:
+        got_pol = {b["value"]: bool(b["polarity"]) for b in res["primary_beliefs"]}
+        polarities_ok = got_pol == case.expected_polarities
+
+    review_ok = True
+    if case.expected_review_kinds or case.expected_ambiguous:
+        rq = mm.store.list_review_queue()
+        rq_kinds = {item["kind"] for item in rq}
+        if case.expected_review_kinds and not case.expected_review_kinds.issubset(rq_kinds):
+            review_ok = False
+        if case.expected_ambiguous and not any(bool(item.get("detail", {}).get("ambiguous_candidates")) for item in rq):
+            review_ok = False
+
+    confidence_ok = True
+    if case.expected_max_confidence is not None:
+        confidence_ok = all(
+            float(b["confidence"]) <= case.expected_max_confidence + 1e-9
+            for b in res["primary_beliefs"]
+        )
+
     mm.close()
-    return vals, bool(res["abstain"]), {"unrelated_ok": unrelated_ok}
+    return vals, bool(res["abstain"]), {
+        "unrelated_ok": unrelated_ok,
+        "polarities_ok": polarities_ok,
+        "review_ok": review_ok,
+        "confidence_ok": confidence_ok,
+    }
