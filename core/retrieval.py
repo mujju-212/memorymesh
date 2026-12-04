@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 from memorymesh.core.config_loader import PolicyConfig
 from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import EpisodePayload, EventKind, FactStatus, ensure_utc, iso_utc
-from memorymesh.core.policy import DerivedFact
+from memorymesh.core.policy import DerivedFact, scope_relation
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_store
 from memorymesh.core.store import MemoryStore
@@ -39,7 +40,14 @@ def _norm_ws(s: str) -> str:
     return " ".join(s.split())
 
 
-def _build_derived_view(store: MemoryStore, cfg: PolicyConfig, known_at: datetime | str | None) -> dict[str, Any]:
+def _build_derived_view(
+    store: MemoryStore,
+    cfg: PolicyConfig,
+    known_at: datetime | str | None,
+    entity_id: str | None = None,
+    predicate: str | None = None,
+    intent: str = "current",
+) -> dict[str, Any]:
     """Use persisted state when known_at is None, or non-destructive replay prefix when known_at is set."""
     if known_at is not None:
         replayed = replay_store(store, cfg, known_at=known_at, persist=False)
@@ -82,14 +90,50 @@ def _build_derived_view(store: MemoryStore, cfg: PolicyConfig, known_at: datetim
         ev.payload.get("episode_id")
         for ev in store.get_events(kinds=[EventKind.TOMBSTONE])
     }
+    if intent != "impact" and (entity_id is not None or predicate is not None):
+        facts = store.list_facts(entity_id=entity_id, predicate=predicate)
+        fact_ids = [f["fact_id"] for f in facts]
+        evidence = (
+            store.list_evidence_for_facts(fact_ids)
+            if hasattr(store, "list_evidence_for_facts")
+            else store.list_evidence()
+        )
+        edges: list[dict[str, Any]] = []
+    else:
+        facts = store.list_facts()
+        evidence = store.list_evidence()
+        edges = store.list_edges(edge_type="DEPENDS_ON") if intent == "impact" else store.list_edges()
     return {
-        "facts": store.list_facts(),
-        "evidence": store.list_evidence(),
-        "edges": store.list_edges(),
-        "decisions": store.list_decisions(),
-        "review_queue": store.list_review_queue(),
+        "facts": facts,
+        "evidence": evidence,
+        "edges": edges,
+        "decisions": [],
+        "review_queue": [],
         "tombstoned_episodes": tombstoned,
     }
+
+
+def _resolve_episode_text(store: MemoryStore, ep: EpisodePayload | None) -> str | None:
+    if ep is None:
+        return None
+    if ep.raw_text is not None:
+        return ep.raw_text
+    sha = getattr(ep, "content_sha256", None)
+    if sha and hasattr(store, "get_blob"):
+        return store.get_blob(sha)
+    return None
+
+
+def _resolve_claim_quote(store: MemoryStore, cl: dict[str, Any]) -> str:
+    q = cl.get("quote")
+    if q is not None:
+        return str(q)
+    sha = cl.get("quote_sha256")
+    if sha and hasattr(store, "get_blob"):
+        blob = store.get_blob(sha)
+        if blob is not None:
+            return blob
+    return ""
 
 
 def _provenance_for_fact(
@@ -98,11 +142,12 @@ def _provenance_for_fact(
     claims_by_id: dict[str, dict[str, Any]],
     evidence_rows: list[dict[str, Any]],
     tombstoned_episodes: set[str],
+    store: MemoryStore | None = None,
 ) -> dict[str, Any]:
     ep_id = fact["episode_id"]
     ep = episodes_by_id.get(ep_id)
     cl = claims_by_id.get(fact["fact_id"], {})
-    quote = cl.get("quote", "")
+    quote = _resolve_claim_quote(store, cl) if store is not None else (cl.get("quote") or "")
 
     if ep_id in tombstoned_episodes or ep is None:
         source_display = "source redacted"
@@ -113,7 +158,8 @@ def _provenance_for_fact(
         source_display = ep.source_id
         occurred_at = iso_utc(ep.occurred_at)
         source_class = ep.source_class.value
-        quote_verified = bool(quote and _norm_ws(quote) in _norm_ws(ep.raw_text))
+        ep_text = _resolve_episode_text(store, ep) if store is not None else ep.raw_text
+        quote_verified = bool(quote and ep_text and _norm_ws(quote) in _norm_ws(ep_text))
 
     also_seen = []
     contradicted_by = []
@@ -167,6 +213,9 @@ def execute_recall(
     covered by the query; "filter" keeps facts whose dims include every query dim
     (extra fact dims allowed).
     """
+    if context_mode not in {"applicable", "filter"}:
+        raise ValueError(f"Invalid context_mode: {context_mode!r}; expected 'applicable' or 'filter'")
+
     now_dt = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     as_of_dt = ensure_utc(as_of) if as_of is not None else now_dt
     query_ctx = {k.strip().lower(): str(v).strip() for k, v in (context or {}).items() if v is not None}
@@ -178,34 +227,103 @@ def execute_recall(
     target_entity: str | None = entity_resolver.resolve(subject).entity_id if subject else None
     target_pred: str | None = predicate_registry.resolve(predicate).name if predicate else None
 
-    view = _build_derived_view(store, cfg, known_at=known_at)
+    view = _build_derived_view(
+        store,
+        cfg,
+        known_at=known_at,
+        entity_id=target_entity,
+        predicate=target_pred,
+        intent=intent,
+    )
     all_facts: list[dict[str, Any]] = view["facts"]
     all_edges: list[dict[str, Any]] = view["edges"]
     evidence_rows: list[dict[str, Any]] = view["evidence"]
-    tombstoned: set[str] = view["tombstoned_episodes"]
-
-    # Load episodes & claims for provenance inspection
-    episodes_by_id: dict[str, EpisodePayload] = {}
-    claims_by_id: dict[str, dict[str, Any]] = {}
-    for ev in store.get_events(known_at=known_at, kinds=[EventKind.EPISODE, EventKind.CLAIM]):
-        if ev.kind == EventKind.EPISODE:
-            ep = EpisodePayload.model_validate(ev.payload)
-            episodes_by_id[ep.episode_id] = ep
-        elif ev.kind == EventKind.CLAIM:
-            claims_by_id[ev.event_id] = ev.payload
+    tombstoned: set[str] = set(view["tombstoned_episodes"])
+    # Tombstones are permanent GDPR/privacy deletions: even bi-temporal known_at
+    # queries must never surface facts or shared blobs from tombstoned episodes.
+    if known_at is not None:
+        all_tombstoned = {
+            ev.payload.get("episode_id")
+            for ev in store.get_events(kinds=[EventKind.TOMBSTONE])
+            if ev.payload.get("episode_id")
+        }
+        if all_tombstoned:
+            tombstoned.update(all_tombstoned)
+            all_facts = [f for f in all_facts if f["episode_id"] not in all_tombstoned]
 
     # Filter facts by subject / predicate / keyword query
     matched: list[dict[str, Any]] = []
-    q_tokens = [tok for tok in (query or "").lower().split() if tok]
-    for f in all_facts:
+    q_tokens = re.findall(r"[a-z0-9_]+(?:[.-][a-z0-9_]+)*", (query or "").lower())
+    query_has_no_tokens = bool(query is not None and query.strip() and not q_tokens)
+    fts_ids: set[str] | None = None
+    if q_tokens and target_entity is None and target_pred is None and known_at is None and hasattr(store, "search_fts"):
+        raw_fts = store.search_fts(query or "", limit=50)
+        if raw_fts:
+            fts_ids = set(raw_fts)
+
+    episodes_by_id: dict[str, EpisodePayload] = {}
+    claims_by_id: dict[str, dict[str, Any]] = {}
+
+    def _ensure_events_loaded(facts_subset: list[dict[str, Any]]) -> None:
+        if not facts_subset:
+            return
+        needed_ids: list[str] = []
+        for f in facts_subset:
+            if f["fact_id"] not in claims_by_id:
+                needed_ids.append(f["fact_id"])
+            if f["episode_id"] not in episodes_by_id:
+                needed_ids.append(f["episode_id"])
+        if not needed_ids:
+            return
+        if hasattr(store, "get_events_by_ids"):
+            fetched = store.get_events_by_ids(needed_ids)
+            for ev in fetched.values():
+                if ev.kind == EventKind.EPISODE:
+                    ep = EpisodePayload.model_validate(ev.payload)
+                    episodes_by_id[ep.episode_id] = ep
+                elif ev.kind == EventKind.CLAIM:
+                    claims_by_id[ev.event_id] = ev.payload
+        else:
+            for ev in store.get_events(known_at=known_at, kinds=[EventKind.EPISODE, EventKind.CLAIM]):
+                if ev.kind == EventKind.EPISODE:
+                    ep = EpisodePayload.model_validate(ev.payload)
+                    episodes_by_id[ep.episode_id] = ep
+                elif ev.kind == EventKind.CLAIM:
+                    claims_by_id[ev.event_id] = ev.payload
+
+    if q_tokens:
+        pre_q = [
+            f
+            for f in all_facts
+            if (target_entity is None or f["entity_id"] == target_entity)
+            and (target_pred is None or f["predicate"] == target_pred)
+            and (fts_ids is None or f["fact_id"] in fts_ids)
+        ]
+        _ensure_events_loaded(pre_q)
+
+    entities_cfg = cfg.aliases.get("entities", {}) or {}
+    for f in ([] if query_has_no_tokens else all_facts):
         if target_entity is not None and f["entity_id"] != target_entity:
             continue
         if target_pred is not None and f["predicate"] != target_pred:
             continue
+        if fts_ids is not None and f["fact_id"] not in fts_ids:
+            continue
         if q_tokens:
+            ent_meta = entities_cfg.get(f["entity_id"], {}) or {}
+            ent_aliases = " ".join(str(a) for a in (ent_meta.get("aliases") or []))
+            pred_spec = predicate_registry.get(f["predicate"])
+            pred_aliases = " ".join(getattr(pred_spec, "aliases", ()) or ())
             ctx_str = " ".join(f"{k} {v}" for k, v in (f.get("context") or {}).items())
-            hay = f"{f['entity_id']} {f['predicate']} {f['value']} {ctx_str}".lower()
-            if not any(tok in hay for tok in q_tokens):
+            quote_str = ""
+            if f["episode_id"] not in tombstoned:
+                cl = claims_by_id.get(f["fact_id"], {})
+                quote_str = _resolve_claim_quote(store, cl)
+            hay = (
+                f"{f['entity_id']} {ent_aliases} {f['predicate']} {pred_aliases} "
+                f"{f['value']} {ctx_str} {quote_str}"
+            ).lower()
+            if not all(tok in hay for tok in q_tokens):
                 continue
         matched.append(f)
 
@@ -217,7 +335,7 @@ def execute_recall(
     if intent == "impact":
         # Reverse dependency lookup (1 hop): facts with DEPENDS_ON pointing to matched facts
         impact_sources = (
-            [f for f in matched if _context_matches_query(f["context"], query_ctx)]
+            [f for f in matched if ctx_match(f["context"], query_ctx)]
             if query_ctx
             else matched
         )
@@ -232,12 +350,19 @@ def execute_recall(
                     primary.append(dep)
     elif intent == "history":
         for f in matched:
-            if not include_rejected and f["status"] == FactStatus.QUARANTINED.value:
+            if query_ctx and not ctx_match(f["context"], query_ctx):
+                continue
+            if not include_rejected and f["status"] in {FactStatus.QUARANTINED.value, FactStatus.REJECTED.value}:
                 continue
             primary.append(f)
         primary.sort(key=lambda x: (x["valid_from"], x["fact_id"]))
     elif intent == "disputes":
-        disputed_facts = [f for f in matched if f["status"] == FactStatus.DISPUTED.value]
+        disputed_facts = [
+            f
+            for f in matched
+            if f["status"] == FactStatus.DISPUTED.value
+            and (not query_ctx or ctx_match(f["context"], query_ctx))
+        ]
     else:
         # "current" or "as_of"
         ref_t = as_of_dt if intent == "as_of" else now_dt
@@ -257,26 +382,37 @@ def execute_recall(
             if _interval_contains(ensure_utc(f["valid_from"]), ensure_utc(f["valid_to"]) if f["valid_to"] else None, ref_t)
         ]
 
-        # Collect cascade warnings for matched facts that were recently invalidated by cascade
+        # Collect cascade warnings for matched facts invalidated by cascade at/before ref_t
         for f in matched:
-            if f["status"] == FactStatus.INVALIDATED_BY_CASCADE.value:
-                reason = f.get("status_reason", "")
-                caused_by = reason.split(":", 1)[1] if ":" in reason else None
-                cascade_warnings.append(
-                    {
-                        "fact_id": f["fact_id"],
-                        "entity": f["entity_id"],
-                        "predicate": f["predicate"],
-                        "value": f["value"],
-                        "reason": reason,
-                        "caused_by_fact_id": caused_by,
-                        "invalid_since": f["valid_to"],
-                    }
-                )
+            if f["status"] != FactStatus.INVALIDATED_BY_CASCADE.value:
+                continue
+            if query_ctx and not ctx_match(f["context"], query_ctx):
+                continue
+            vf_dt = ensure_utc(f["valid_from"])
+            if vf_dt > ref_t:
+                continue
+            vt_dt = ensure_utc(f["valid_to"]) if f["valid_to"] else None
+            if intent == "as_of":
+                if vt_dt is None or vt_dt > ref_t:
+                    continue
+            reason = f.get("status_reason", "")
+            caused_by = reason.split(":", 1)[1] if ":" in reason else None
+            cascade_warnings.append(
+                {
+                    "fact_id": f["fact_id"],
+                    "entity": f["entity_id"],
+                    "predicate": f["predicate"],
+                    "value": f["value"],
+                    "polarity": bool(f["polarity"]),
+                    "reason": reason,
+                    "caused_by_fact_id": caused_by,
+                    "invalid_since": f["valid_to"],
+                }
+            )
 
         # Context filtering
         if query_ctx:
-            ctx_candidates = [f for f in time_filtered if _context_matches_query(f["context"], query_ctx)]
+            ctx_candidates = [f for f in time_filtered if ctx_match(f["context"], query_ctx)]
         else:
             ctx_candidates = list(time_filtered)
 
@@ -289,12 +425,66 @@ def execute_recall(
             by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for f in cand_primary:
                 by_key.setdefault((f["entity_id"], f["predicate"]), []).append(f)
+            disputed_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for df in disputed_facts:
+                disputed_by_key.setdefault((df["entity_id"], df["predicate"]), []).append(df)
             for key, group in by_key.items():
+                spec = predicate_registry.resolve(key[1])
                 max_spec = max(x["scope_specificity"] for x in group)
                 selected = [x for x in group if x["scope_specificity"] == max_spec]
-                if max_spec < len(query_ctx) and any(x["scope_specificity"] == 0 for x in selected):
-                    notes.append("a broader claim exists that may apply")
-                primary.extend(selected)
+                key_disputes = disputed_by_key.get(key, [])
+
+                if spec.cardinality == "multi":
+                    # Only suppress items whose (value_norm, context) matches a DISPUTED fact
+                    # at scope_specificity >= max_spec.
+                    disputed_val_ctx = {
+                        (d["value_norm"], json.dumps(d["context"], sort_keys=True))
+                        for d in key_disputes
+                        if d["scope_specificity"] >= max_spec
+                    }
+                    kept = [
+                        x
+                        for x in selected
+                        if (x["value_norm"], json.dumps(x["context"], sort_keys=True)) not in disputed_val_ctx
+                    ]
+                    if len(kept) < len(selected) and "most-specific scope is disputed" not in notes:
+                        notes.append("most-specific scope is disputed")
+                    if kept and max_spec < len(query_ctx) and any(x["scope_specificity"] == 0 for x in kept):
+                        notes.append("a broader claim exists that may apply")
+                    primary.extend(kept)
+                else:
+                    if context_mode == "filter":
+                        # Compare disputed scopes per overlapping/covering scope so disjoint
+                        # scopes of equal specificity do not suppress each other.
+                        kept = []
+                        suppressed_any = False
+                        for x in selected:
+                            overlapping_disputes = [
+                                d
+                                for d in key_disputes
+                                if scope_relation(d["context"], x["context"]) in {"EQUAL", "NEW_NARROWER", "NEW_BROADER"}
+                                and d["scope_specificity"] >= x["scope_specificity"]
+                            ]
+                            if overlapping_disputes:
+                                suppressed_any = True
+                            else:
+                                kept.append(x)
+                        if suppressed_any and "most-specific scope is disputed" not in notes:
+                            notes.append("most-specific scope is disputed")
+                        if kept and max_spec < len(query_ctx) and any(x["scope_specificity"] == 0 for x in kept):
+                            notes.append("a broader claim exists that may apply")
+                        primary.extend(kept)
+                    else:
+                        # If the most-specific matching scope is DISPUTED, do not silently
+                        # fall back to a broader ACTIVE fact for this key.
+                        disputed_specs = [d["scope_specificity"] for d in key_disputes]
+                        if disputed_specs and max(disputed_specs) >= max_spec:
+                            if "most-specific scope is disputed" not in notes:
+                                notes.append("most-specific scope is disputed")
+                            continue
+                        if max_spec < len(query_ctx) and any(x["scope_specificity"] == 0 for x in selected):
+                            notes.append("a broader claim exists that may apply")
+                        primary.extend(selected)
         else:
             # No context supplied: return all scoped answers (sorted deterministically by context)
             primary = sorted(
@@ -304,8 +494,20 @@ def execute_recall(
 
         if include_rejected:
             for f in matched:
-                if f["status"] == FactStatus.REJECTED.value:
-                    primary.append(f)
+                if f["status"] != FactStatus.REJECTED.value:
+                    continue
+                if query_ctx and not ctx_match(f["context"], query_ctx):
+                    continue
+                if not _interval_contains(
+                    ensure_utc(f["valid_from"]),
+                    ensure_utc(f["valid_to"]) if f["valid_to"] else None,
+                    ref_t,
+                ):
+                    continue
+                primary.append(f)
+
+    # Load episodes & claims only for the facts actually returned in primary/disputes
+    _ensure_events_loaded(primary + disputed_facts)
 
     # Format disputes grouped by (entity_id, predicate, context)
     dispute_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -313,18 +515,24 @@ def execute_recall(
         gkey = (df["entity_id"], df["predicate"], json.dumps(df["context"], sort_keys=True))
         ep = episodes_by_id.get(df["episode_id"])
         cl = claims_by_id.get(df["fact_id"], {})
+        if df["episode_id"] in tombstoned or ep is None:
+            quote_val = "source redacted"
+        else:
+            resolved_q = _resolve_claim_quote(store, cl)
+            quote_val = resolved_q if resolved_q else "source redacted"
         dispute_groups.setdefault(gkey, []).append(
             {
                 "fact_id": df["fact_id"],
                 "entity": df["entity_id"],
                 "predicate": df["predicate"],
                 "value": df["value"],
+                "polarity": bool(df["polarity"]),
                 "context": df["context"],
                 "source": "source redacted" if df["episode_id"] in tombstoned or ep is None else ep.source_id,
                 "agent": cl.get("agent_id") or (ep.agent_id if ep else None),
                 "trust": df["trust"],
                 "confidence": df["confidence"],
-                "quote": cl.get("quote", ""),
+                "quote": quote_val,
             }
         )
     disputes_out = [{"claims": grp} for grp in dispute_groups.values()]
@@ -342,6 +550,7 @@ def execute_recall(
                 "entity": f["entity_id"],
                 "predicate": f["predicate"],
                 "value": f["value"],
+                "polarity": bool(f["polarity"]),
                 "context": f["context"],
                 "valid_from": f["valid_from"],
                 "valid_to": f["valid_to"],
@@ -354,14 +563,14 @@ def execute_recall(
         if f["fact_id"] not in seen_prov:
             seen_prov.add(f["fact_id"])
             provenance_out.append(
-                _provenance_for_fact(f, episodes_by_id, claims_by_id, evidence_rows, tombstoned)
+                _provenance_for_fact(f, episodes_by_id, claims_by_id, evidence_rows, tombstoned, store=store)
             )
 
     for df in disputed_facts:
         if df["fact_id"] not in seen_prov:
             seen_prov.add(df["fact_id"])
             provenance_out.append(
-                _provenance_for_fact(df, episodes_by_id, claims_by_id, evidence_rows, tombstoned)
+                _provenance_for_fact(df, episodes_by_id, claims_by_id, evidence_rows, tombstoned, store=store)
             )
 
     abstain = len(primary_out) == 0 and len(disputes_out) > 0
