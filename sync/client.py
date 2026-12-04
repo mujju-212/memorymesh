@@ -84,19 +84,41 @@ class SyncClient:
         ).fetchall()
         already_pushed = {r["event_id"] for r in pushed_rows}
 
+        all_events = self.mm.store.get_events()
+        tombstoned_episodes = {
+            str(ev.payload["episode_id"])
+            for ev in all_events
+            if ev.kind == EventKind.TOMBSTONE and ev.payload.get("episode_id")
+        }
+
         to_send = []
-        for ev in self.mm.store.get_events():
+        for ev in all_events:
             if ev.event_id in already_pushed:
                 continue
-            to_send.append(
-                {
-                    "event_id": ev.event_id,
-                    "kind": ev.kind.value,
-                    "payload": ev.payload,
-                    "agent_id": ev.agent_id,
-                    "recorded_at": iso_utc(ev.recorded_at),
-                }
-            )
+            ev_blobs: dict[str, str] = {}
+            if ev.kind == EventKind.EPISODE and ev.event_id not in tombstoned_episodes:
+                c_sha = ev.payload.get("content_sha256")
+                if c_sha:
+                    content = self.mm.store.get_blob(c_sha)
+                    if content is not None:
+                        ev_blobs[c_sha] = content
+            elif ev.kind == EventKind.CLAIM and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
+                q_sha = ev.payload.get("quote_sha256")
+                if q_sha:
+                    content = self.mm.store.get_blob(q_sha)
+                    if content is not None:
+                        ev_blobs[q_sha] = content
+
+            item: dict[str, Any] = {
+                "event_id": ev.event_id,
+                "kind": ev.kind.value,
+                "payload": ev.payload,
+                "agent_id": ev.agent_id,
+                "recorded_at": iso_utc(ev.recorded_at),
+            }
+            if ev_blobs:
+                item["blobs"] = ev_blobs
+            to_send.append(item)
 
         if not to_send:
             return {"accepted_ids": [], "duplicate_ids": [], "rejected": []}
@@ -140,14 +162,83 @@ class SyncClient:
                 "policy_version": data.get("policy_version"),
             }
 
+        pulled_events = redact_tombstoned(data.get("events", []))
+        pulled_blobs = data.get("blobs") or {}
+
+        tombstoned_episodes: set[str] = {
+            str(ev.payload["episode_id"])
+            for ev in self.mm.store.get_events(kinds=[EventKind.TOMBSTONE])
+            if ev.payload.get("episode_id")
+        }
+        pulled_tombstones: set[str] = set()
+        for raw_ev in pulled_events:
+            if raw_ev.get("kind") == EventKind.TOMBSTONE.value:
+                ep_id = (raw_ev.get("payload") or {}).get("episode_id")
+                if ep_id:
+                    ep_str = str(ep_id)
+                    tombstoned_episodes.add(ep_str)
+                    pulled_tombstones.add(ep_str)
+
+        tombstoned_hashes: set[str] = set()
+        live_hashes: set[str] = set()
+        for raw_ev in pulled_events:
+            kind_str = raw_ev.get("kind")
+            payload = raw_ev.get("payload") or {}
+            if kind_str == EventKind.EPISODE.value:
+                h = payload.get("content_sha256")
+                if h:
+                    if raw_ev.get("event_id") in tombstoned_episodes:
+                        tombstoned_hashes.add(h)
+                    else:
+                        live_hashes.add(h)
+            elif kind_str == EventKind.CLAIM.value:
+                h = payload.get("quote_sha256")
+                if h:
+                    if str(payload.get("episode_id", "")) in tombstoned_episodes:
+                        tombstoned_hashes.add(h)
+                    else:
+                        live_hashes.add(h)
+        for ev in self.mm.store.get_events(kinds=[EventKind.EPISODE, EventKind.CLAIM]):
+            if ev.kind == EventKind.EPISODE:
+                h = ev.payload.get("content_sha256")
+                if h and ev.event_id not in tombstoned_episodes:
+                    live_hashes.add(h)
+            elif ev.kind == EventKind.CLAIM:
+                h = ev.payload.get("quote_sha256")
+                if h and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
+                    live_hashes.add(h)
+
+        skip_hashes = tombstoned_hashes - live_hashes
+        safe_blobs = (
+            {k: v for k, v in pulled_blobs.items() if k not in skip_hashes}
+            if isinstance(pulled_blobs, dict)
+            else {}
+        )
+        if safe_blobs:
+            self.mm.store.put_blobs(safe_blobs)
+
         new_count = 0
-        for raw_ev in redact_tombstoned(data.get("events", [])):
+        for raw_ev in pulled_events:
+            kind_enum = EventKind(raw_ev["kind"])
+            payload = raw_ev["payload"]
+            ev_blobs: dict[str, str] = {}
+            if kind_enum == EventKind.EPISODE and raw_ev["event_id"] not in tombstoned_episodes:
+                c_sha = payload.get("content_sha256")
+                if c_sha and c_sha in safe_blobs:
+                    ev_blobs[c_sha] = safe_blobs[c_sha]
+            elif kind_enum == EventKind.CLAIM and str(payload.get("episode_id", "")) not in tombstoned_episodes:
+                q_sha = payload.get("quote_sha256")
+                if q_sha and q_sha in safe_blobs:
+                    ev_blobs[q_sha] = safe_blobs[q_sha]
+
             _, is_dup = self.mm.store.append_event(
-                kind=EventKind(raw_ev["kind"]),
-                payload=raw_ev["payload"],
+                kind=kind_enum,
+                payload=payload,
                 agent_id=raw_ev["agent_id"],
                 recorded_at=raw_ev["recorded_at"],
                 origin=f"hub:{self.hub_url}",
+                blobs=ev_blobs or None,
+                preserve_event_id=raw_ev["event_id"],
             )
             self.mm.store.conn.execute(
                 "INSERT OR IGNORE INTO pushed_events(hub_url, event_id) VALUES (?, ?)",
@@ -157,6 +248,11 @@ class SyncClient:
                 new_count += 1
 
         self.mm.store.conn.commit()
+
+        for ep_id in pulled_tombstones:
+            self.mm.store.delete_blobs_for_episode(ep_id)
+            self.mm.store.delete_fts_for_episode(ep_id)
+
         if new_count > 0:
             self.mm.replay()
 
@@ -165,7 +261,7 @@ class SyncClient:
             self._set_last_pulled_seq(latest)
 
         return {
-            "pulled_total": len(data.get("events", [])),
+            "pulled_total": len(pulled_events),
             "new_events": new_count,
             "latest_seq": latest,
             "policy_mismatch": policy_mismatch,

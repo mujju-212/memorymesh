@@ -6,6 +6,7 @@ import functools
 import os
 from typing import Any
 
+import httpx
 from mcp.server.mcpserver import MCPServer
 
 from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
@@ -14,14 +15,22 @@ from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Ro
 
 
 def _structured_errors(fn: Any) -> Any:
-    """Convert invalid-argument ValueErrors from tool bodies into structured error dicts."""
+    """Convert expected validation/runtime errors from tool bodies into structured error dicts."""
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
             return fn(*args, **kwargs)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             return {"error": "invalid_argument", "detail": str(exc)}
+        except PermissionError as exc:
+            return {"error": "permission_denied", "detail": str(exc)}
+        except FileNotFoundError as exc:
+            return {"error": "file_not_found", "detail": str(exc)}
+        except OSError as exc:
+            return {"error": "io_error", "detail": str(exc)}
+        except httpx.HTTPError as exc:
+            return {"error": "sync_error", "detail": str(exc)}
 
     return wrapper
 
@@ -104,7 +113,10 @@ def create_mcp_server(
         known_at: str | None = None,
         context: dict[str, str] | None = None,
         include_rejected: bool = False,
+        context_mode: str = "applicable",
     ) -> dict[str, Any]:
+        if context_mode not in {"applicable", "filter"}:
+            raise ValueError(f"Invalid context_mode: {context_mode!r}")
         return mm.recall(
             subject=subject,
             predicate=predicate,
@@ -115,6 +127,7 @@ def create_mcp_server(
             context=context,
             include_rejected=include_rejected,
             agent_id=resolved_agent,
+            context_mode=context_mode,
         )
 
     @server.tool(description="Return the full chronological version chain for an entity and optional predicate.")
@@ -128,10 +141,12 @@ def create_mcp_server(
         return mm.explain(fact_id=fact_id)
 
     @server.tool(description="List open disputes and items in the human review queue.")
+    @_structured_errors
     def list_disputes() -> dict[str, Any]:
         return mm.list_disputes()
 
     @server.tool(description="Admin-only: resolve an open dispute by selecting winner and loser claims.")
+    @_structured_errors
     def resolve_dispute(winner_claim_id: str, loser_claim_ids: list[str], reason: str) -> dict[str, Any]:
         return mm.resolve_dispute(
             winner_claim_id=winner_claim_id,
@@ -141,14 +156,17 @@ def create_mcp_server(
         )
 
     @server.tool(description="Admin-only: retract an episode and replay to remove its influence.")
+    @_structured_errors
     def retract_episode(episode_id: str, reason: str) -> dict[str, Any]:
         return mm.retract_episode(episode_id=episode_id, reason=reason, retracted_by=resolved_agent)
 
     @server.tool(description="Admin-only: tombstone an episode (redact raw text while preserving audit hash).")
+    @_structured_errors
     def forget_episode(episode_id: str, reason: str) -> dict[str, Any]:
         return mm.forget_episode(episode_id=episode_id, reason=reason, redacted_by=resolved_agent)
 
     @server.tool(description="Push local events to and pull remote events from the MemoryMesh hub.")
+    @_structured_errors
     def sync() -> dict[str, Any]:
         if not resolved_hub:
             return {"status": "disabled", "reason": "MEMORYMESH_HUB_URL not set"}
@@ -163,12 +181,6 @@ def create_mcp_server(
     @server.tool(description="Ingest a JSON/JSONL session transcript file into MemoryMesh.")
     @_structured_errors
     def ingest_transcript(path: str) -> dict[str, Any]:
-        if not mm.trust_engine.is_source_class_allowed(resolved_agent, SourceClass.AUTHORITATIVE_USER):
-            return {
-                "error": "source_class_not_allowed",
-                "agent_id": resolved_agent,
-                "source_class": SourceClass.AUTHORITATIVE_USER.value,
-            }
         return _ingest_transcript(mm, path, agent_id=resolved_agent)
 
     return server, mm

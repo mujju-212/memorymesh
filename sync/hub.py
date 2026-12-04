@@ -18,9 +18,10 @@ from memorymesh.core.events import (
     SourceClass,
     TombstonePayload,
     VerdictPayload,
+    ensure_utc,
     iso_utc,
 )
-from memorymesh.core.hashing import compute_event_id
+from memorymesh.core.hashing import compute_event_id, sha256_text
 
 # Pydantic payload schema per event kind (PRD §4). Push validation rejects
 # events whose payload does not satisfy the schema for its kind.
@@ -37,10 +38,12 @@ REDACTED = "[REDACTED BY TOMBSTONE]"
 
 
 def redact_tombstoned(serialized: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Redact tombstoned content at the wire/serialization layer only.
+    """Redact tombstoned inline content at the wire/serialization layer only.
 
-    Never mutates stored events: returns copies with EPISODE.raw_text and
-    CLAIM.quote replaced for episodes covered by a TOMBSTONE event.
+    Never mutates stored events: for legacy inline payloads, returns copies with
+    EPISODE.raw_text and CLAIM.quote replaced for episodes covered by a TOMBSTONE
+    event. TRD D4 hash-only payloads (content_sha256/quote_sha256) are left
+    untouched so events carry zero PII.
     """
     tombed: set[str] = set()
     for ev in serialized:
@@ -58,9 +61,11 @@ def redact_tombstoned(serialized: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if kind == EventKind.EPISODE.value and (
             ev.get("event_id") in tombed or (ep_id is not None and str(ep_id) in tombed)
         ):
-            payload["raw_text"] = REDACTED
+            if "raw_text" in payload:
+                payload["raw_text"] = REDACTED
         elif kind == EventKind.CLAIM.value and ep_id is not None and str(ep_id) in tombed:
-            payload["quote"] = REDACTED
+            if "quote" in payload:
+                payload["quote"] = REDACTED
         out.append({**ev, "payload": payload})
     return out
 
@@ -113,16 +118,88 @@ def create_hub_app(
         rejected: list[dict[str, str]] = []
         received_at = iso_utc(datetime.now(timezone.utc))
 
+        # Stage and validate all events before mutating the store so malformed
+        # payloads, bad timestamps, or invalid blob hashes never enter `events`.
+        staged: list[tuple[str, EventKind, dict[str, Any], str, str, dict[str, str] | None]] = []
+        batch_episodes: dict[str, dict[str, Any]] = {}
+
         for raw_ev in req.events:
+            if not isinstance(raw_ev, dict):
+                rejected.append({"event_id": "", "reason": "malformed:event_not_dict"})
+                continue
+
+            ev_id = str(raw_ev.get("event_id", ""))
             try:
                 kind = EventKind(raw_ev["kind"])
-                payload = dict(raw_ev["payload"])
-                ev_id = str(raw_ev["event_id"])
-                ev_agent = str(raw_ev.get("agent_id", authed_agent))
-                rec_at = raw_ev.get("recorded_at", received_at)
-            except (KeyError, ValueError) as exc:
-                rejected.append({"event_id": str(raw_ev.get("event_id", "")), "reason": f"malformed:{exc}"})
+            except (KeyError, ValueError, TypeError) as exc:
+                rejected.append({"event_id": ev_id, "reason": f"malformed:{exc}"})
                 continue
+
+            raw_payload = raw_ev.get("payload")
+            if not isinstance(raw_payload, dict):
+                rejected.append({"event_id": ev_id, "reason": "malformed:payload_not_dict"})
+                continue
+            payload = dict(raw_payload)
+
+            if "event_id" not in raw_ev or not isinstance(raw_ev["event_id"], str) or not ev_id:
+                rejected.append({"event_id": ev_id, "reason": "malformed:missing_event_id"})
+                continue
+
+            if "agent_id" in raw_ev:
+                raw_ev_agent = raw_ev["agent_id"]
+                if not isinstance(raw_ev_agent, str) or not raw_ev_agent:
+                    rejected.append({"event_id": ev_id, "reason": "malformed:invalid_agent_id"})
+                    continue
+                ev_agent = raw_ev_agent
+            else:
+                ev_agent = authed_agent
+
+            if "recorded_at" in raw_ev:
+                rec_at_raw = raw_ev["recorded_at"]
+                if rec_at_raw is None or not isinstance(rec_at_raw, (str, datetime)):
+                    rejected.append({"event_id": ev_id, "reason": "malformed:invalid_recorded_at"})
+                    continue
+                try:
+                    ensure_utc(rec_at_raw)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    rejected.append({"event_id": ev_id, "reason": f"malformed:invalid_recorded_at:{exc}"})
+                    continue
+                rec_at = rec_at_raw if isinstance(rec_at_raw, str) else iso_utc(rec_at_raw)
+            else:
+                rec_at = received_at
+
+            # Validate optional blobs dict and inline text/hash consistency (TRD D4)
+            raw_blobs = raw_ev.get("blobs")
+            ev_blobs: dict[str, str] | None = None
+            if raw_blobs is not None:
+                if not isinstance(raw_blobs, dict):
+                    rejected.append({"event_id": ev_id, "reason": "malformed:invalid_blobs"})
+                    continue
+                ev_blobs = {}
+                blob_err = False
+                for b_sha, b_content in raw_blobs.items():
+                    if not isinstance(b_sha, str) or not isinstance(b_content, str):
+                        rejected.append({"event_id": ev_id, "reason": "malformed:invalid_blobs"})
+                        blob_err = True
+                        break
+                    if sha256_text(b_content) != b_sha:
+                        rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
+                        blob_err = True
+                        break
+                    ev_blobs[b_sha] = b_content
+                if blob_err:
+                    continue
+
+            if kind == EventKind.EPISODE and "raw_text" in payload and payload["raw_text"] is not None:
+                c_sha = sha256_text(str(payload["raw_text"]))
+                if payload.get("content_sha256") and payload["content_sha256"] != c_sha:
+                    rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
+                    continue
+            elif kind == EventKind.CLAIM and "quote" in payload and payload["quote"] is not None:
+                q_sha = sha256_text(str(payload["quote"]))
+                if payload.get("quote_sha256") and payload["quote_sha256"] != q_sha:
+                    rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
+                    continue
 
             # Verify content hash
             expected_id = compute_event_id(kind, payload)
@@ -140,49 +217,126 @@ def create_hub_app(
                     rejected.append({"event_id": ev_id, "reason": f"invalid_payload:{exc}"})
                     continue
 
-            # Authenticate writer & check permissions. With tokens configured,
-            # both the envelope agent and the payload's embedded agent_id must
-            # match the authenticated agent (replay trusts payload.agent_id).
-            if tokens:
-                if ev_agent != authed_agent or str(payload.get("agent_id", ev_agent)) != authed_agent:
-                    rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
-                    continue
-
-            # VERDICT mutates derived trust state; requires a resolving admin.
-            if kind == EventKind.VERDICT and not mm.trust_engine.can_resolve(authed_agent):
-                rejected.append({"event_id": ev_id, "reason": "admin_required"})
+            # Always enforce envelope agent == authenticated agent (even without tokens).
+            if ev_agent != authed_agent:
+                rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                 continue
 
-            if kind in {EventKind.EPISODE, EventKind.CLAIM}:
+            # Kind-specific identity & trust-ceiling enforcement
+            if kind == EventKind.EPISODE:
+                if str(payload.get("agent_id", "")) != authed_agent:
+                    rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                    continue
+                try:
+                    sc = SourceClass(payload["source_class"])
+                except (KeyError, ValueError, TypeError):
+                    rejected.append({"event_id": ev_id, "reason": "invalid_source_class"})
+                    continue
+                if not mm.trust_engine.is_source_class_allowed(authed_agent, sc):
+                    rejected.append({"event_id": ev_id, "reason": "source_class_not_allowed"})
+                    continue
+                batch_episodes[ev_id] = payload
+
+            elif kind == EventKind.CLAIM:
+                ep_id = str(payload.get("episode_id", ""))
+                ep_payload: dict[str, Any] | None = batch_episodes.get(ep_id)
+                if ep_payload is None and ep_id:
+                    ep_ev = mm.store.get_event(ep_id)
+                    if ep_ev is not None and ep_ev.kind == EventKind.EPISODE:
+                        ep_payload = ep_ev.payload
+
+                claim_agent = payload.get("agent_id")
+                if claim_agent is not None:
+                    if str(claim_agent) != authed_agent:
+                        rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                        continue
+                else:
+                    if ep_payload is None:
+                        rejected.append({"event_id": ev_id, "reason": "missing_episode"})
+                        continue
+                    if str(ep_payload.get("agent_id", "")) != authed_agent:
+                        rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                        continue
+
                 sc_raw = payload.get("source_class")
-                if sc_raw:
-                    try:
-                        sc = SourceClass(sc_raw)
-                    except ValueError:
-                        rejected.append({"event_id": ev_id, "reason": "invalid_source_class"})
+                if sc_raw is None:
+                    if ep_payload is None:
+                        rejected.append({"event_id": ev_id, "reason": "missing_episode"})
                         continue
-                    if not mm.trust_engine.is_source_class_allowed(ev_agent, sc):
-                        rejected.append({"event_id": ev_id, "reason": "source_class_not_allowed"})
-                        continue
-            elif kind in {EventKind.RESOLUTION, EventKind.RETRACTION, EventKind.TOMBSTONE}:
-                if not mm.trust_engine.can_resolve(ev_agent):
+                    sc_raw = ep_payload.get("source_class")
+                try:
+                    sc = SourceClass(sc_raw)
+                except (ValueError, TypeError):
+                    rejected.append({"event_id": ev_id, "reason": "invalid_source_class"})
+                    continue
+                if not mm.trust_engine.is_source_class_allowed(authed_agent, sc):
+                    rejected.append({"event_id": ev_id, "reason": "source_class_not_allowed"})
+                    continue
+
+            elif kind == EventKind.RESOLUTION:
+                if str(payload.get("resolver", "")) != authed_agent:
+                    rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                    continue
+                if not mm.trust_engine.can_resolve(authed_agent):
                     rejected.append({"event_id": ev_id, "reason": "admin_required"})
                     continue
 
-            _, is_dup = mm.store.append_event(
-                kind=kind,
-                payload=payload,
-                agent_id=ev_agent,
-                recorded_at=rec_at,
-                origin=f"sync:{authed_agent}",
-            )
-            if is_dup:
-                duplicates.append(ev_id)
-            else:
-                accepted.append(ev_id)
+            elif kind == EventKind.RETRACTION:
+                if str(payload.get("retracted_by", "")) != authed_agent:
+                    rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                    continue
+                if not mm.trust_engine.can_resolve(authed_agent):
+                    rejected.append({"event_id": ev_id, "reason": "admin_required"})
+                    continue
 
-        if accepted:
-            mm.replay()
+            elif kind == EventKind.TOMBSTONE:
+                if str(payload.get("redacted_by", "")) != authed_agent:
+                    rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
+                    continue
+                if not mm.trust_engine.can_resolve(authed_agent):
+                    rejected.append({"event_id": ev_id, "reason": "admin_required"})
+                    continue
+
+            elif kind == EventKind.VERDICT:
+                if not mm.trust_engine.can_resolve(authed_agent):
+                    rejected.append({"event_id": ev_id, "reason": "admin_required"})
+                    continue
+
+            staged.append((ev_id, kind, payload, ev_agent, rec_at, ev_blobs))
+
+        tombstoned_in_batch: list[str] = []
+        if staged:
+            with mm.store._write_lock:
+                mm.store.conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for ev_id, kind, payload, ev_agent, rec_at, ev_blobs in staged:
+                        _, is_dup = mm.store.append_event(
+                            kind=kind,
+                            payload=payload,
+                            agent_id=ev_agent,
+                            recorded_at=rec_at,
+                            origin=f"sync:{authed_agent}",
+                            blobs=ev_blobs,
+                            preserve_event_id=ev_id,
+                        )
+                        if kind == EventKind.TOMBSTONE and payload.get("episode_id"):
+                            tombstoned_in_batch.append(str(payload["episode_id"]))
+                        if is_dup:
+                            duplicates.append(ev_id)
+                        else:
+                            accepted.append(ev_id)
+
+                    for ep_id in tombstoned_in_batch:
+                        mm.store.delete_blobs_for_episode(ep_id)
+                        mm.store.delete_fts_for_episode(ep_id)
+
+                    if accepted:
+                        mm.replay()
+                    mm.store.conn.commit()
+                except Exception as exc:
+                    if mm.store.conn.in_transaction:
+                        mm.store.conn.rollback()
+                    raise HTTPException(status_code=500, detail=f"Replay failed: {exc}") from exc
 
         return {
             "accepted_ids": accepted,
@@ -199,7 +353,32 @@ def create_hub_app(
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _authenticate(authorization, x_agent_id)
+        tombstoned_episodes = {
+            str(ev.payload["episode_id"])
+            for ev in mm.store.get_events(kinds=[EventKind.TOMBSTONE])
+            if ev.payload.get("episode_id")
+        }
         events = mm.store.get_events(since_seq=since)
+        blobs: dict[str, str] = {}
+        for ev in events:
+            if ev.kind == EventKind.EPISODE:
+                if ev.event_id in tombstoned_episodes:
+                    continue
+                c_sha = ev.payload.get("content_sha256")
+                if c_sha and c_sha not in blobs:
+                    content = mm.store.get_blob(c_sha)
+                    if content is not None:
+                        blobs[c_sha] = content
+            elif ev.kind == EventKind.CLAIM:
+                ep_id = str(ev.payload.get("episode_id", ""))
+                if ep_id in tombstoned_episodes:
+                    continue
+                q_sha = ev.payload.get("quote_sha256")
+                if q_sha and q_sha not in blobs:
+                    content = mm.store.get_blob(q_sha)
+                    if content is not None:
+                        blobs[q_sha] = content
+
         serialized = redact_tombstoned(
             [
                 {
@@ -217,6 +396,7 @@ def create_hub_app(
         latest_seq = max((ev.seq or 0) for ev in events) if events else since
         return {
             "events": serialized,
+            "blobs": blobs,
             "latest_seq": latest_seq,
             "policy_version": mm.cfg.policy_version,
             "policy_bundle": mm.cfg.raw_bundle,
