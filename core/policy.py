@@ -407,10 +407,22 @@ def apply_claim_to_partition(
         return compare_values(claim.value, cand.value, spec.value_type)
 
     # R3: EQUAL scope, value EQUIVALENT & same polarity -> CORROBORATE
+    # A HISTORICAL target is only corroborated when the incoming claim is closed
+    # and contained within the historical fact's interval; an open-ended claim
+    # (or one extending past it) falls through to R8/R1 instead of being swallowed.
+    def _r3_allowed(target: DerivedFact) -> bool:
+        if target.status != FactStatus.HISTORICAL:
+            return True
+        return (
+            claim.valid_to is not None
+            and target.valid_to is not None
+            and claim.valid_to <= target.valid_to
+        )
+
     equiv_matches = [
         f
         for f in equal_scope
-        if f.polarity == claim.polarity and _val_relation(f) == "EQUIVALENT"
+        if f.polarity == claim.polarity and _val_relation(f) == "EQUIVALENT" and _r3_allowed(f)
     ]
     if equiv_matches:
         # Pick strongest matching candidate (prefer ACTIVE/DISPUTED)
@@ -464,11 +476,82 @@ def apply_claim_to_partition(
         return
 
     # R4: NEW_NARROWER scope (when no equal-scope match exists) -> REFINE_SCOPED
-    if broader_candidates and not equal_scope:
-        c_base = sorted(
-            broader_candidates,
-            key=lambda f: (-f.independent_support_trust(), -f.scope_specificity, f.valid_from, f.fact_id),
-        )[0]
+    # Multi-valued predicates skip R4 entirely: distinct values coexist via R7 ADD
+    # rather than creating EXCEPTION_OF edges or hitting R4's trust gate.
+    if broader_candidates and not equal_scope and spec.cardinality != "multi":
+        # Prefer an equivalent-value broader candidate (when _r3_allowed holds) so a
+        # narrower corroboration of one side of a broader DISPUTED cluster finds its
+        # matching side instead of arbitrarily picking the other disputed value.
+        equiv_broader = [
+            f
+            for f in broader_candidates
+            if f.polarity == claim.polarity and _val_relation(f) == "EQUIVALENT" and _r3_allowed(f)
+        ]
+        if equiv_broader:
+            c_base = sorted(
+                equiv_broader,
+                key=lambda f: (
+                    0 if f.status in {FactStatus.ACTIVE, FactStatus.DISPUTED, FactStatus.SUSPECT} else 1,
+                    -f.independent_support_trust(),
+                    -f.scope_specificity,
+                    f.valid_from,
+                    f.fact_id,
+                ),
+            )[0]
+        else:
+            c_base = sorted(
+                broader_candidates,
+                key=lambda f: (
+                    0 if f.status in {FactStatus.ACTIVE, FactStatus.DISPUTED, FactStatus.SUSPECT} else 1,
+                    -f.independent_support_trust(),
+                    -f.scope_specificity,
+                    f.valid_from,
+                    f.fact_id,
+                ),
+            )[0]
+        # A narrower claim with the same polarity and an EQUIVALENT value corroborates
+        # the base fact instead of creating a scoped exception (when _r3_allowed holds).
+        if c_base.polarity == claim.polarity and _val_relation(c_base) == "EQUIVALENT" and _r3_allowed(c_base):
+            independent = 0 if (is_echo or source_id == c_base.source_id) else 1
+            c_base.evidence.append(
+                {
+                    "fact_id": c_base.fact_id,
+                    "claim_id": claim.claim_id,
+                    "relation": "CORROBORATES",
+                    "independent": independent,
+                    "trust": trust,
+                    "source_id": source_id,
+                }
+            )
+            _refresh_confidence(c_base)
+            outcome = "CORROBORATE_ECHO" if is_echo else "CORROBORATE"
+            _record_decision(
+                decisions,
+                claim.claim_id,
+                [c_base.fact_id],
+                outcome,
+                "R4",
+                round(trust - c_base.trust, 6),
+                "SAME",
+                "NEW_NARROWER",
+                [c_base.fact_id],
+                "Echo detected; logged without boost"
+                if is_echo
+                else f"Narrower-scope claim with equivalent value corroborates {c_base.fact_id}",
+                pver,
+            )
+            if c_base.status == FactStatus.DISPUTED:
+                disp_group = [
+                    f
+                    for f in partition_facts
+                    if f.status == FactStatus.DISPUTED
+                    and scope_relation(c_base.context, f.context) == "EQUAL"
+                    and intervals_overlap(c_base.valid_from, c_base.valid_to, f.valid_from, f.valid_to)
+                ]
+                _apply_dispute_resolution_r10(
+                    disp_group, resolutions, tau_auth, edges, decisions, claim.claim_id, pver
+                )
+            return
         delta = round(trust - c_base.independent_support_trust(), 6)
         # R4 trust gate: block untrusted/low-trust scoped exceptions while allowing
         # AUTHORITATIVE_USER (0.80) to add a non-destructive scoped exception over SoR (1.00).
@@ -507,7 +590,7 @@ def apply_claim_to_partition(
                 "OVERLAP",
                 "NEW_NARROWER",
                 [rej.fact_id],
-                f"Scoped exception rejected: trust delta {delta} <= -{tau}",
+                f"Scoped exception rejected: trust delta {delta} <= -{scoped_reject_threshold}",
                 pver,
             )
             return
@@ -665,7 +748,26 @@ def apply_claim_to_partition(
         conflict_pool = polarity_flips
         rule_prefix = "R9"
     else:
-        conflict_pool = equal_scope
+        # Single-valued R8 conflict pool:
+        # - Two negated claims (polarity=False) do NOT conflict.
+        # - A negated claim and a positive claim with different values do NOT conflict.
+        # - Exclude HISTORICAL same-value/same-polarity facts that R3 intentionally skipped
+        #   (when _r3_allowed(f) is False) so an open-ended claim does not mutate/dispute/reject
+        #   against a closed historical fact.
+        conflict_pool = [
+            f
+            for f in equal_scope
+            if (
+                (f.polarity and claim.polarity)
+                or (f.polarity != claim.polarity and _val_relation(f) == "EQUIVALENT")
+            )
+            and not (
+                f.status == FactStatus.HISTORICAL
+                and f.polarity == claim.polarity
+                and _val_relation(f) == "EQUIVALENT"
+                and not _r3_allowed(f)
+            )
+        ]
         rule_prefix = "R8"
 
     if not conflict_pool:
@@ -691,12 +793,12 @@ def apply_claim_to_partition(
         return
 
     # R8 / R9: Equal scope, EXCLUSIVE value (or polarity flip)
-    # Prefer ACTIVE/DISPUTED/SUSPECT over already-HISTORICAL if they share max trust
+    # Prefer ACTIVE/DISPUTED/SUSPECT over already-HISTORICAL
     c_star = sorted(
         conflict_pool,
         key=lambda f: (
-            -f.independent_support_trust(),
             0 if f.status in {FactStatus.ACTIVE, FactStatus.DISPUTED, FactStatus.SUSPECT} else 1,
+            -f.independent_support_trust(),
             -f.valid_from.timestamp(),
             f.fact_id,
         ),

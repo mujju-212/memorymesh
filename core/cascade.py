@@ -9,14 +9,23 @@ import networkx as nx
 
 from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import FactStatus
-from memorymesh.core.normalize import eval_condition
+from memorymesh.core.normalize import _normalize_op, compare_values, eval_condition
 from memorymesh.core.policy import DerivedFact, intervals_overlap, scope_relation
 from memorymesh.core.predicates import PredicateRegistry
 
 
 def _condition_holds_on_fact(fact: DerivedFact, cond: dict[str, Any], value_type: str) -> bool:
     try:
-        return eval_condition(fact.value, cond["op"], cond["value"], value_type)
+        op_norm = _normalize_op(cond["op"])
+        if fact.polarity:
+            return eval_condition(fact.value, cond["op"], cond["value"], value_type)
+        if value_type == "bool":
+            return not eval_condition(fact.value, cond["op"], cond["value"], value_type)
+        # Non-bool negated fact (entity.pred != fact.value) only speaks to fact.value:
+        if op_norm == "ne":
+            return compare_values(fact.value, cond["value"], value_type) == "EQUIVALENT"
+        # eq, in, lt, le, gt, ge cannot be proven from != fact.value
+        return False
     except (ValueError, KeyError):
         return False
 
@@ -64,15 +73,10 @@ def evaluate_dependencies(
             p_spec = predicate_registry.resolve(cond["predicate"])
             cond_ctx = cond.get("context", {}) or {}
             prem_facts = _matching_premise_facts(all_facts, p_ent, p_spec.name, cond_ctx)
-            # Prefer most specific scope if multiple scopes exist
-            if prem_facts:
-                max_spec = max(pf.scope_specificity for pf in prem_facts)
-                specific = [pf for pf in prem_facts if pf.scope_specificity == max_spec]
-            else:
-                specific = []
-            # Check for cycles before adding DAG edges
+            # Check for cycles before adding DAG edges (keep all matching scopes;
+            # specificity is resolved per time point during timeline evaluation).
             safe_premises: list[DerivedFact] = []
-            for pf in specific:
+            for pf in prem_facts:
                 if pf.fact_id == f.fact_id or nx.has_path(dag, f.fact_id, pf.fact_id):
                     review_queue.append(
                         {
@@ -136,62 +140,177 @@ def evaluate_dependencies(
                 for pf in non_retracted
                 if intervals_overlap(f.valid_from, f.valid_to, pf.valid_from, pf.valid_to)
             ]
+            collapsed_prem = [
+                pf
+                for pf in non_retracted
+                if pf.status == FactStatus.INVALIDATED_BY_CASCADE
+                and (pf.valid_to is not None and pf.valid_to <= pf.valid_from)
+                and pf.valid_from >= f.valid_from
+                and (f.valid_to is None or pf.valid_from < f.valid_to)
+            ]
+            # Also catch premises that collapsed at or before f.valid_from
+            collapsed_at_or_before = [
+                pf
+                for pf in non_retracted
+                if pf.status == FactStatus.INVALIDATED_BY_CASCADE
+                and (pf.valid_to is not None and pf.valid_to <= pf.valid_from)
+                and pf.valid_from <= f.valid_from
+                and (f.valid_to is None or pf.valid_from < f.valid_to)
+            ]
             if not overlapping_prem:
-                # Check if a premise collapsed via cascade before/at f.valid_from (e.g. 2-hop cascade)
-                collapsed_prem = [
-                    pf
-                    for pf in non_retracted
-                    if pf.status == FactStatus.INVALIDATED_BY_CASCADE
-                    and pf.valid_from <= f.valid_from
-                    and (f.valid_to is None or pf.valid_from < f.valid_to)
-                ]
-                if collapsed_prem:
+                if collapsed_at_or_before:
+                    # Pick most specific collapsed premise
+                    best_col = sorted(
+                        collapsed_at_or_before,
+                        key=lambda pf: (-pf.scope_specificity, pf.valid_from, pf.fact_id),
+                    )[0]
                     cascade_end = f.valid_from
-                    cascade_cause = collapsed_prem[0].fact_id
+                    cascade_cause = best_col.fact_id
                     break
                 missing_premise = True
                 continue
 
-            # Check for DISPUTED premises where candidates disagree on the condition
-            disputed_prem = [pf for pf in overlapping_prem if pf.status == FactStatus.DISPUTED]
-            if disputed_prem:
-                holds_any = any(_condition_holds_on_fact(pf, cond, vtype) for pf in disputed_prem)
-                violates_any = any(not _condition_holds_on_fact(pf, cond, vtype) for pf in disputed_prem)
-                if holds_any and violates_any:
-                    has_suspect = True
-                    premise_confs.append(min(pf.confidence for pf in disputed_prem))
-                    continue
+            # Build effective timeline over [f.valid_from, f.valid_to) preferring highest
+            # scope_specificity at each time point.
+            # Collect all boundary points within [f.valid_from, f.valid_to).
+            boundaries: set[datetime] = {f.valid_from}
+            for pf in overlapping_prem:
+                if pf.valid_from > f.valid_from and (f.valid_to is None or pf.valid_from < f.valid_to):
+                    boundaries.add(pf.valid_from)
+                if pf.valid_to is not None and pf.valid_to > f.valid_from and (f.valid_to is None or pf.valid_to < f.valid_to):
+                    boundaries.add(pf.valid_to)
+            for pf in collapsed_prem:
+                if pf.valid_from > f.valid_from and (f.valid_to is None or pf.valid_from < f.valid_to):
+                    boundaries.add(pf.valid_from)
+            sorted_pts = sorted(boundaries)
 
-            # Walk chronological premise timeline
-            ordered = sorted(overlapping_prem, key=lambda pf: (pf.valid_from, pf.fact_id))
+            def _covering_at(t: datetime) -> list[DerivedFact]:
+                cov = [
+                    pf
+                    for pf in overlapping_prem
+                    if pf.valid_from <= t and (pf.valid_to is None or t < pf.valid_to)
+                ]
+                if not cov:
+                    return []
+                max_s = max(pf.scope_specificity for pf in cov)
+                return [pf for pf in cov if pf.scope_specificity == max_s]
+
+            def _collapsed_at(t: datetime) -> list[DerivedFact]:
+                return [
+                    pf
+                    for pf in non_retracted
+                    if pf.status == FactStatus.INVALIDATED_BY_CASCADE
+                    and pf.valid_to is not None
+                    and pf.valid_to <= pf.valid_from
+                    and pf.valid_from == t
+                ]
+
+            def _coexisting_satisfier(
+                exclude: DerivedFact,
+                pool: list[DerivedFact],
+                t: datetime,
+            ) -> DerivedFact | None:
+                """Another premise in the same context covering t that satisfies the condition."""
+                for q in pool:
+                    if q is exclude:
+                        continue
+                    if q.context != exclude.context:
+                        continue
+                    if q.status not in {FactStatus.ACTIVE, FactStatus.SUSPECT, FactStatus.HISTORICAL}:
+                        continue
+                    if not (q.valid_from <= t and (q.valid_to is None or t < q.valid_to)):
+                        continue
+                    if _condition_holds_on_fact(q, cond, vtype):
+                        return q
+                return None
+
             satisfied_at_start = False
             violated_at: datetime | None = None
             violating_id: str | None = None
 
-            for pf in ordered:
-                # Check if premise itself was invalidated by cascade
-                if pf.status == FactStatus.INVALIDATED_BY_CASCADE:
-                    # Premise valid only up to pf.valid_to
-                    if _condition_holds_on_fact(pf, cond, vtype):
-                        satisfied_at_start = True
-                        premise_confs.append(pf.confidence)
-                        if pf.valid_to is not None and (f.valid_to is None or pf.valid_to < f.valid_to):
-                            violated_at = pf.valid_to
-                            violating_id = pf.fact_id
-                            break
-                    else:
-                        violated_at = max(f.valid_from, pf.valid_from)
-                        violating_id = pf.fact_id
-                        break
-                elif _condition_holds_on_fact(pf, cond, vtype):
-                    satisfied_at_start = True
-                    premise_confs.append(pf.confidence)
-                    if pf.status == FactStatus.SUSPECT:
-                        has_suspect = True
-                else:
-                    violated_at = max(f.valid_from, pf.valid_from)
-                    violating_id = pf.fact_id
+            for idx, t in enumerate(sorted_pts):
+                cov = _covering_at(t)
+                # Check if a collapsed premise at t is at least as specific as any covering premise
+                col_here = [
+                    pf
+                    for pf in (collapsed_at_or_before if t == f.valid_from else _collapsed_at(t))
+                    if not cov or pf.scope_specificity >= cov[0].scope_specificity
+                ]
+                if col_here:
+                    best_col = sorted(col_here, key=lambda pf: (-pf.scope_specificity, pf.fact_id))[0]
+                    violated_at = t
+                    violating_id = best_col.fact_id
                     break
+
+                if not cov:
+                    if idx == 0:
+                        # Uncovered prefix at f.valid_from while a later premise exists
+                        violated_at = f.valid_from
+                        first_later = sorted(overlapping_prem, key=lambda pf: (pf.valid_from, pf.fact_id))[0]
+                        violating_id = first_later.fact_id
+                        break
+                    # Gap after an earlier covering premise ended at t
+                    prev_cov = _covering_at(sorted_pts[idx - 1])
+                    prev_id = prev_cov[0].fact_id if prev_cov else overlapping_prem[0].fact_id
+                    violated_at = t
+                    violating_id = prev_id
+                    break
+
+                # Check DISPUTED cluster at time t
+                disputed_here = [pf for pf in cov if pf.status == FactStatus.DISPUTED]
+                if disputed_here:
+                    holds_any = any(_condition_holds_on_fact(pf, cond, vtype) for pf in disputed_here)
+                    violates_any = any(not _condition_holds_on_fact(pf, cond, vtype) for pf in disputed_here)
+                    if holds_any and violates_any:
+                        if idx == 0:
+                            satisfied_at_start = True
+                        has_suspect = True
+                        premise_confs.append(min(pf.confidence for pf in disputed_here))
+                        continue
+
+                # Evaluate non-disputed (or unanimous disputed) covering premises at t
+                ordered_cov = sorted(cov, key=lambda pf: (pf.valid_from, pf.fact_id))
+                step_ok = False
+                step_viol_id: str | None = None
+                for pf in ordered_cov:
+                    if _condition_holds_on_fact(pf, cond, vtype):
+                        step_ok = True
+                        premise_confs.append(pf.confidence)
+                        if pf.status == FactStatus.SUSPECT:
+                            has_suspect = True
+                        break
+                    else:
+                        satisfier = _coexisting_satisfier(pf, cov, t)
+                        if satisfier is not None:
+                            step_ok = True
+                            premise_confs.append(satisfier.confidence)
+                            if satisfier.status == FactStatus.SUSPECT:
+                                has_suspect = True
+                            break
+                        step_viol_id = pf.fact_id
+
+                if step_ok:
+                    if idx == 0:
+                        satisfied_at_start = True
+                else:
+                    violated_at = t
+                    violating_id = step_viol_id or ordered_cov[0].fact_id
+                    break
+
+            # Also check if the last covering premise ends before f.valid_to (or f.valid_to is None)
+            if violated_at is None and sorted_pts:
+                last_t = sorted_pts[-1]
+                last_cov = _covering_at(last_t)
+                if last_cov:
+                    # Find the latest valid_to among satisfying premises in last_cov
+                    sat_last = [pf for pf in last_cov if _condition_holds_on_fact(pf, cond, vtype)]
+                    if sat_last and all(pf.valid_to is not None for pf in sat_last):
+                        max_end = max(pf.valid_to for pf in sat_last if pf.valid_to is not None)
+                        if f.valid_to is None or max_end < f.valid_to:
+                            # Check if any premise covers max_end
+                            if not _covering_at(max_end):
+                                violated_at = max_end
+                                violating_id = sat_last[0].fact_id
 
             if not satisfied_at_start and violated_at is not None:
                 # Condition never held at start of derived fact
