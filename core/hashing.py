@@ -34,6 +34,11 @@ def canonical_json(data: Any) -> str:
     return json.dumps(_to_canonical_obj(data), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def sha256_text(text: str) -> str:
+    """Return 64-char hex SHA-256 of UTF-8 text."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def sha256_hex(data: Any) -> str:
     """Return 64-char hex SHA-256 of canonical representation."""
     return hashlib.sha256(canonical_json(data).encode("utf-8")).hexdigest()
@@ -57,6 +62,16 @@ def compute_event_id(kind: EventKind | str, payload: dict[str, Any]) -> str:
     ):
         if strip_key:
             semantic.pop(strip_key, None)
+
+    # Normalize inline text vs blob hash so event_id is identical either way (TRD D4)
+    if kind_val == "EPISODE" and "raw_text" in semantic:
+        raw_text = semantic.pop("raw_text")
+        if raw_text is not None and not semantic.get("content_sha256"):
+            semantic["content_sha256"] = sha256_text(str(raw_text))
+    elif kind_val == "CLAIM" and "quote" in semantic:
+        quote = semantic.pop("quote")
+        if quote is not None and not semantic.get("quote_sha256"):
+            semantic["quote_sha256"] = sha256_text(str(quote))
 
     return sha256_hex({"kind": kind_val, "payload": semantic})
 

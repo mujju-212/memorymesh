@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def ensure_utc(dt: datetime | str) -> datetime:
@@ -116,7 +116,8 @@ class Condition(BaseModel):
 
 class EpisodePayload(BaseModel):
     episode_id: str = ""
-    raw_text: str
+    raw_text: str | None = None
+    content_sha256: str | None = None
     agent_id: str
     source_id: str
     source_class: SourceClass
@@ -128,6 +129,12 @@ class EpisodePayload(BaseModel):
     @classmethod
     def _norm_occurred(cls, v: Any) -> datetime:
         return ensure_utc(v)
+
+    @model_validator(mode="after")
+    def _require_text_or_hash(self) -> "EpisodePayload":
+        if self.raw_text is None and not self.content_sha256:
+            raise ValueError("EpisodePayload requires either raw_text or content_sha256")
+        return self
 
 
 class ClaimPayload(BaseModel):
@@ -144,13 +151,20 @@ class ClaimPayload(BaseModel):
     valid_to: datetime | None = None
     extraction_label: ExtractionLabel = ExtractionLabel.EXTRACTED
     evidence_basis: EvidenceBasis = EvidenceBasis.OBSERVED
-    quote: str
+    quote: str | None = None
+    quote_sha256: str | None = None
     depends_on: list[Condition] = Field(default_factory=list)
     recorded_at: datetime | None = None
     extractor_version: str = "manual-v1"
     source_id: str | None = None
     source_class: SourceClass | None = None
     agent_id: str | None = None
+
+    @model_validator(mode="after")
+    def _require_quote_or_hash(self) -> "ClaimPayload":
+        if self.quote is None and not self.quote_sha256:
+            raise ValueError("ClaimPayload requires either quote or quote_sha256")
+        return self
 
     @field_validator("context", mode="before")
     @classmethod
