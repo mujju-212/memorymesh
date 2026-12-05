@@ -14,12 +14,21 @@ from memorymesh.core.policy import DerivedFact, scope_relation
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_store
 from memorymesh.core.store import MemoryStore
+from memorymesh.core.trust import apply_temporal_decay
+
+
+def _context_value_matches(key: str, left: str, right: str) -> bool:
+    # Region and environment are conventional case-insensitive labels. Other
+    # dimensions may be case-sensitive identifiers and must remain exact.
+    if key in {"region", "env"} and isinstance(left, str) and isinstance(right, str):
+        return left.casefold() == right.casefold()
+    return left == right
 
 
 def _context_matches_query(fact_ctx: dict[str, str], query_ctx: dict[str, str]) -> bool:
     """A fact applies if all its context dimensions match query_ctx (missing = wildcard)."""
     for k, v in fact_ctx.items():
-        if k not in query_ctx or query_ctx[k] != v:
+        if k not in query_ctx or not _context_value_matches(k, query_ctx[k], v):
             return False
     return True
 
@@ -27,7 +36,7 @@ def _context_matches_query(fact_ctx: dict[str, str], query_ctx: dict[str, str]) 
 def _context_matches_query_filter(fact_ctx: dict[str, str], query_ctx: dict[str, str]) -> bool:
     """Filter mode: every query dimension must match the fact; extra fact dims are allowed."""
     for k, v in query_ctx.items():
-        if k not in fact_ctx or fact_ctx[k] != v:
+        if k not in fact_ctx or not _context_value_matches(k, fact_ctx[k], v):
             return False
     return True
 
@@ -577,6 +586,40 @@ def execute_recall(
     if len(primary_out) == 0 and len(disputes_out) == 0 and intent in {"current", "as_of"}:
         notes.append("unknown, no verified memory")
 
+    stale_warnings: list[dict[str, Any]] = []
+    ref_time = as_of_dt if (intent == "as_of" and as_of_dt is not None) else now_dt
+    for f, pb in zip(primary, primary_out):
+        spec = predicate_registry.get(pb["predicate"])
+        rec_raw = f.get("recorded_at") or pb.get("valid_from")
+        rec_dt = ensure_utc(rec_raw) if rec_raw else ref_time
+        eff_conf, age_days = apply_temporal_decay(
+            float(pb.get("confidence", 0.0)),
+            rec_dt,
+            ref_time,
+            spec.half_life_days,
+        )
+        is_stale = (
+            spec.half_life_days is not None
+            and eff_conf < spec.stale_threshold
+            and pb.get("status") == FactStatus.ACTIVE.value
+        )
+        pb["effective_confidence"] = eff_conf
+        pb["age_days"] = age_days
+        pb["is_stale"] = is_stale
+        if is_stale:
+            stale_warnings.append(
+                {
+                    "fact_id": pb["fact_id"],
+                    "entity": pb["entity"],
+                    "predicate": pb["predicate"],
+                    "value": pb["value"],
+                    "age_days": age_days,
+                    "half_life_days": spec.half_life_days,
+                    "base_confidence": pb["confidence"],
+                    "effective_confidence": eff_conf,
+                }
+            )
+
     if log_recall and primary_out and known_at is None:
         store.log_recall(agent_id, [p["fact_id"] for p in primary_out], now_dt)
 
@@ -584,6 +627,7 @@ def execute_recall(
         "primary_beliefs": primary_out,
         "disputes": disputes_out,
         "cascade_warnings": cascade_warnings,
+        "stale_warnings": stale_warnings,
         "provenance": provenance_out,
         "abstain": abstain,
         "notes": notes,

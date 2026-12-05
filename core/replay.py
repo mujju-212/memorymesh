@@ -55,7 +55,7 @@ def _build_fts_rows(
     entities_cfg = cfg.aliases.get("entities", {}) or {}
     rows: list[tuple[str, str]] = []
     for f in sorted(facts_by_id.values(), key=lambda x: x.fact_id):
-        if f.status == FactStatus.QUARANTINED or f.episode_id in tombstoned_episodes:
+        if f.status in {FactStatus.QUARANTINED, FactStatus.RETRACTED} or f.episode_id in tombstoned_episodes:
             continue
         ent_meta = entities_cfg.get(f.entity_id, {}) or {}
         ent_aliases = [str(a) for a in (ent_meta.get("aliases") or [])]
@@ -113,13 +113,33 @@ def _run_gates_and_partitions(
         # Gate 1: Episode/Claim/Agent retracted or episode tombstoned -> skip claim
         # Runs BEFORE quote verification so tombstoned episodes with deleted blobs
         # are cleanly skipped without creating BROKEN_QUOTE review items.
-        if (
+        is_retracted = (
             cl.episode_id in retracted_episodes
             or cl.claim_id in retracted_claims
             or ev.agent_id in retracted_agents
             or (ep is not None and ep.agent_id in retracted_agents)
-            or cl.episode_id in tombstoned_episodes
-        ):
+        )
+        if cl.episode_id in tombstoned_episodes:
+            continue
+        if is_retracted:
+            from memorymesh.core.policy import _make_fact
+
+            ent_res_r = entity_resolver.resolve(cl.subject)
+            spec_r = predicate_registry.resolve(cl.predicate)
+            src_id_r = cl.source_id or (ep.source_id if ep is not None else "unknown")
+            writer_r = cl.agent_id or (ep.agent_id if ep is not None else ev.agent_id)
+            r_fact = _make_fact(
+                cl,
+                ent_res_r.entity_id,
+                spec_r,
+                0.0,
+                src_id_r,
+                writer_r,
+                ev.recorded_at,
+                FactStatus.RETRACTED,
+                "retracted",
+            )
+            facts_by_id[r_fact.fact_id] = r_fact
             continue
 
         if ep is None:
@@ -227,44 +247,16 @@ def _run_gates_and_partitions(
             facts_by_id[q_fact.fact_id] = q_fact
             continue
 
-        # Gate 5: Unmapped predicate -> multi-valued ADD + review_queue, stop
+        # Gate 5: Unmapped predicate -> log for schema review, but still run full conflict policy
         if not spec.mapped:
-            from memorymesh.core.policy import _make_fact, _record_decision
-
-            u_fact = _make_fact(
-                cl,
-                ent_res.entity_id,
-                spec,
-                trust_res.trust,
-                source_id,
-                writer_agent,
-                ev.recorded_at,
-                FactStatus.HISTORICAL if cl.valid_to is not None else FactStatus.ACTIVE,
-                "unmapped_predicate",
-            )
-            facts_by_id[u_fact.fact_id] = u_fact
             review_queue.append(
                 {
                     "item_id": f"unmapped:{cl.claim_id}",
                     "kind": "UNMAPPED_PREDICATE",
                     "claim_id": cl.claim_id,
-                    "detail": {"raw_predicate": cl.predicate, "mapped_to": spec.name},
+                    "detail": {"raw_predicate": cl.predicate, "mapped_to": spec.name, "inferred_type": spec.value_type},
                 }
             )
-            _record_decision(
-                decisions,
-                cl.claim_id,
-                [],
-                "ADD",
-                "PRE_UNMAPPED",
-                None,
-                "NONE",
-                "NONE",
-                [u_fact.fact_id],
-                f"Unmapped predicate {cl.predicate!r} stored without conflict logic",
-                cfg.policy_version,
-            )
-            continue
 
         key = (ent_res.entity_id, spec.name)
         partitions.setdefault(key, [])

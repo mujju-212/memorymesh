@@ -135,6 +135,28 @@ CREATE TABLE IF NOT EXISTS claim_partitions (
   dep_partitions JSON NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS runtime_schema (
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  spec JSON NOT NULL,
+  PRIMARY KEY (kind, name)
+);
+
+CREATE TABLE IF NOT EXISTS code_index_manifest (
+  rel_path TEXT PRIMARY KEY,
+  file_sha256 TEXT NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  file_type TEXT NOT NULL,
+  last_commit TEXT,
+  last_indexed_at TEXT NOT NULL,
+  last_valid_from TEXT NOT NULL,
+  last_episode_id TEXT NOT NULL,
+  emitted_claims_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active'
+);
+
+CREATE INDEX IF NOT EXISTS idx_code_manifest_status ON code_index_manifest(status);
 CREATE INDEX IF NOT EXISTS idx_claim_partitions_pk ON claim_partitions(partition_key);
 CREATE INDEX IF NOT EXISTS idx_edges_type ON edges(type);
 CREATE INDEX IF NOT EXISTS idx_claim_partitions_deps ON claim_partitions(dep_partitions) WHERE dep_partitions != '[]';
@@ -871,6 +893,196 @@ class MemoryStore:
             d["detail"] = json.loads(d["detail"])
             out.append(d)
         return out
+
+    def count_rejected_by_agent(self, agent_id: str) -> int:
+        """Count REJECTED facts authored by agent_id in a single indexed SQL query."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM facts f JOIN events e ON f.episode_id = e.event_id "
+            "WHERE f.status = 'REJECTED' AND e.agent_id = ?",
+            (agent_id,),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def save_runtime_schema(self, kind: str, name: str, spec: dict[str, Any]) -> None:
+        """Persist a runtime-promoted predicate or entity alias for this database."""
+        with self._write_lock:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO runtime_schema(kind, name, spec) VALUES (?, ?, ?)",
+                (kind, name, json.dumps(spec, sort_keys=True)),
+            )
+            if not self.conn.in_transaction:
+                self.conn.commit()
+
+    def save_runtime_schema_batch(self, items: list[tuple[str, str, dict[str, Any]]]) -> None:
+        """Persist multiple runtime_schema entries in a single transaction."""
+        if not items:
+            return
+        with self._write_lock:
+            owns_tx = not self.conn.in_transaction
+            if owns_tx:
+                self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.executemany(
+                    "INSERT OR REPLACE INTO runtime_schema(kind, name, spec) VALUES (?, ?, ?)",
+                    [(kind, name, json.dumps(spec, sort_keys=True)) for kind, name, spec in items],
+                )
+                if owns_tx:
+                    self.conn.commit()
+            except Exception:
+                if owns_tx and self.conn.in_transaction:
+                    self.conn.rollback()
+                raise
+
+    def list_runtime_schema(self) -> list[tuple[str, str, dict[str, Any]]]:
+        with self._write_lock:
+            rows = self.conn.execute("SELECT kind, name, spec FROM runtime_schema ORDER BY kind, name").fetchall()
+        return [(str(r["kind"]), str(r["name"]), json.loads(r["spec"])) for r in rows]
+
+    def get_code_manifest(self, rel_path: str) -> dict[str, Any] | None:
+        """Return manifest record for an indexed codebase file, if present."""
+        with self._write_lock:
+            r = self.conn.execute(
+                "SELECT * FROM code_index_manifest WHERE rel_path = ?",
+                (rel_path,),
+            ).fetchone()
+        if r is None:
+            return None
+        d = dict(r)
+        d["emitted_claims"] = json.loads(d.pop("emitted_claims_json"))
+        return d
+
+    def list_code_manifest(self, include_deleted: bool = False) -> list[dict[str, Any]]:
+        """List all tracked files in the incremental codebase index manifest."""
+        where = "" if include_deleted else "WHERE status = 'active'"
+        with self._write_lock:
+            rows = self.conn.execute(
+                f"SELECT * FROM code_index_manifest {where} ORDER BY rel_path ASC"
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["emitted_claims"] = json.loads(d.pop("emitted_claims_json"))
+            out.append(d)
+        return out
+
+    def upsert_code_manifest(
+        self,
+        rel_path: str,
+        *,
+        file_sha256: str,
+        mtime_ns: int,
+        size_bytes: int,
+        file_type: str,
+        last_indexed_at: str,
+        last_valid_from: str,
+        last_episode_id: str,
+        emitted_claims: list[dict[str, Any]],
+        last_commit: str | None = None,
+        status: str = "active",
+    ) -> None:
+        """Insert or update incremental tracking metadata for an indexed source file."""
+        payload_json = json.dumps(emitted_claims, sort_keys=True)
+        with self._write_lock:
+            owns_tx = not self.conn.in_transaction
+            if owns_tx:
+                self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.execute(
+                    """
+                    INSERT OR REPLACE INTO code_index_manifest(
+                        rel_path, file_sha256, mtime_ns, size_bytes, file_type,
+                        last_commit, last_indexed_at, last_valid_from,
+                        last_episode_id, emitted_claims_json, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rel_path,
+                        file_sha256,
+                        int(mtime_ns),
+                        int(size_bytes),
+                        file_type,
+                        last_commit,
+                        last_indexed_at,
+                        last_valid_from,
+                        last_episode_id,
+                        payload_json,
+                        status,
+                    ),
+                )
+                if owns_tx:
+                    self.conn.commit()
+            except Exception:
+                if owns_tx and self.conn.in_transaction:
+                    self.conn.rollback()
+                raise
+
+    def mark_code_manifest_deleted(
+        self,
+        rel_path: str,
+        *,
+        last_indexed_at: str,
+        last_valid_from: str,
+        last_episode_id: str,
+        emitted_claims: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Mark a previously indexed file deleted in code_index_manifest."""
+        with self._write_lock:
+            owns_tx = not self.conn.in_transaction
+            if owns_tx:
+                self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                if emitted_claims is not None:
+                    self.conn.execute(
+                        """
+                        UPDATE code_index_manifest
+                        SET status = 'deleted',
+                            last_indexed_at = ?,
+                            last_valid_from = ?,
+                            last_episode_id = ?,
+                            emitted_claims_json = ?
+                        WHERE rel_path = ?
+                        """,
+                        (
+                            last_indexed_at,
+                            last_valid_from,
+                            last_episode_id,
+                            json.dumps(emitted_claims, sort_keys=True),
+                            rel_path,
+                        ),
+                    )
+                else:
+                    self.conn.execute(
+                        """
+                        UPDATE code_index_manifest
+                        SET status = 'deleted',
+                            last_indexed_at = ?,
+                            last_valid_from = ?,
+                            last_episode_id = ?
+                        WHERE rel_path = ?
+                        """,
+                        (last_indexed_at, last_valid_from, last_episode_id, rel_path),
+                    )
+                if owns_tx:
+                    self.conn.commit()
+            except Exception:
+                if owns_tx and self.conn.in_transaction:
+                    self.conn.rollback()
+                raise
+
+    def clear_code_manifest(self) -> None:
+        """Clear incremental codebase manifest metadata."""
+        with self._write_lock:
+            owns_tx = not self.conn.in_transaction
+            if owns_tx:
+                self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.execute("DELETE FROM code_index_manifest")
+                if owns_tx:
+                    self.conn.commit()
+            except Exception:
+                if owns_tx and self.conn.in_transaction:
+                    self.conn.rollback()
+                raise
 
     def derived_state_hash(self) -> str:
         """Canonical hash of all derived tables for determinism and replay-equivalence checks."""
