@@ -19,7 +19,10 @@ from memorymesh.core.events import (
     Role,
     SourceClass,
     ensure_utc,
+    iso_utc,
 )
+from memorymesh.core.alerts import AlertDispatcher
+from memorymesh.core.nl_query import parse_nl_query
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_incremental, replay_store
 from memorymesh.core.retrieval import execute_recall
@@ -34,12 +37,19 @@ class MemoryMesh:
         self,
         db_path: str | Path = ":memory:",
         config_dir: str | Path | None = None,
+        alert_dispatcher: AlertDispatcher | None = None,
     ) -> None:
         self.cfg: PolicyConfig = load_policy_config(config_dir)
         self.store = MemoryStore(db_path)
+        for kind, name, spec in self.store.list_runtime_schema():
+            if kind == "predicate":
+                self.cfg.predicates.setdefault("predicates", {})[name] = spec
+            elif kind == "entity":
+                self.cfg.aliases.setdefault("entities", {})[name] = spec
         self.trust_engine = TrustEngine(self.cfg)
         self._entity_resolver = EntityResolver(self.cfg.aliases)
         self._predicate_registry = PredicateRegistry(self.cfg.predicates)
+        self.alert_dispatcher = alert_dispatcher
 
     def close(self) -> None:
         self.store.close()
@@ -73,6 +83,52 @@ class MemoryMesh:
             recorded_at=rec,
         )
         return env.event_id
+
+    def _prepare_claim_payload(
+        self,
+        *,
+        episode_id: str,
+        subject: str,
+        predicate: str,
+        value: str,
+        quote: str,
+        source_id: str,
+        source_class: SourceClass,
+        agent_id: str,
+        context: dict[str, str] | None,
+        valid_from: datetime,
+        valid_from_explicit: bool,
+        valid_to: datetime | str | None,
+        event_type: EventType | str,
+        extraction_label: ExtractionLabel | str,
+        evidence_basis: EvidenceBasis | str,
+        depends_on: list[Condition | dict[str, Any]] | None,
+        polarity: bool,
+        recorded_at: datetime,
+        extractor_version: str,
+    ) -> ClaimPayload:
+        conds = [c if isinstance(c, Condition) else Condition.model_validate(c) for c in (depends_on or [])]
+        return ClaimPayload(
+            episode_id=episode_id,
+            subject=subject,
+            predicate=predicate,
+            value=value,
+            polarity=polarity,
+            context=context or {},
+            event_type=EventType(event_type),
+            valid_from=valid_from,
+            valid_from_explicit=valid_from_explicit,
+            valid_to=ensure_utc(valid_to) if valid_to is not None else None,
+            extraction_label=ExtractionLabel(extraction_label),
+            evidence_basis=EvidenceBasis(evidence_basis),
+            quote=quote,
+            depends_on=conds,
+            recorded_at=recorded_at,
+            extractor_version=extractor_version,
+            source_id=source_id,
+            source_class=source_class,
+            agent_id=agent_id,
+        )
 
     def remember(
         self,
@@ -130,27 +186,26 @@ class MemoryMesh:
                         recorded_at=rec,
                     )
 
-                conds = [c if isinstance(c, Condition) else Condition.model_validate(c) for c in (depends_on or [])]
-                claim = ClaimPayload(
+                claim = self._prepare_claim_payload(
                     episode_id=episode_id,
                     subject=subject,
                     predicate=predicate,
                     value=value,
-                    polarity=polarity,
-                    context=context or {},
-                    event_type=EventType(event_type),
-                    valid_from=vf,
-                    valid_from_explicit=valid_from_explicit,
-                    valid_to=ensure_utc(valid_to) if valid_to is not None else None,
-                    extraction_label=ExtractionLabel(extraction_label),
-                    evidence_basis=EvidenceBasis(evidence_basis),
                     quote=quote,
-                    depends_on=conds,
-                    recorded_at=rec,
-                    extractor_version=extractor_version,
                     source_id=source_id,
                     source_class=sc_enum,
                     agent_id=agent_id,
+                    context=context,
+                    valid_from=vf,
+                    valid_from_explicit=valid_from_explicit,
+                    valid_to=valid_to,
+                    event_type=event_type,
+                    extraction_label=extraction_label,
+                    evidence_basis=evidence_basis,
+                    depends_on=depends_on,
+                    polarity=polarity,
+                    recorded_at=rec,
+                    extractor_version=extractor_version,
                 )
                 env, is_dup = self.store.append_event(
                     EventKind.CLAIM,
@@ -171,6 +226,8 @@ class MemoryMesh:
                 if self.store.conn.in_transaction:
                     self.store.conn.rollback()
                 raise
+        if auto_replay and self.alert_dispatcher is not None:
+            self._emit_alerts_for_current_state()
         return {
             "claim_id": env.event_id,
             "episode_id": episode_id,
@@ -178,6 +235,187 @@ class MemoryMesh:
             "fact_status": fact["status"] if fact else None,
             "decision": decisions[0] if decisions else None,
         }
+
+    def remember_batch(
+        self,
+        episodes_with_claims: list[dict[str, Any]],
+        *,
+        auto_replay: bool = True,
+        enforce_source_class: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically ingest multiple episodes and claims inside one SQLite transaction."""
+        if not episodes_with_claims:
+            return {"episode_ids": [], "claim_ids": [], "duplicates": 0, "touched_partitions": 0}
+
+        now_utc = datetime.now(timezone.utc)
+        episode_ids: list[str] = []
+        claim_ids: list[str] = []
+        duplicates = 0
+        touched_partitions: set[tuple[str, str]] = set()
+
+        with self.store._write_lock:
+            self.store.conn.execute("BEGIN IMMEDIATE")
+            try:
+                for ep_item in episodes_with_claims:
+                    ep_sc = SourceClass(ep_item["source_class"])
+                    ep_agent = str(ep_item.get("agent_id", "admin@local"))
+                    if enforce_source_class and not self.trust_engine.is_source_class_allowed(ep_agent, ep_sc):
+                        raise PermissionError(
+                            f"Agent {ep_agent!r} is not allowed to assert source_class {ep_sc.value!r}"
+                        )
+                    occ = ensure_utc(ep_item["occurred_at"]) if ep_item.get("occurred_at") is not None else now_utc
+                    rec = ensure_utc(ep_item["recorded_at"]) if ep_item.get("recorded_at") is not None else occ
+                    ep_id = self.add_episode(
+                        raw_text=str(ep_item["raw_text"]),
+                        source_id=str(ep_item["source_id"]),
+                        source_class=ep_sc,
+                        agent_id=ep_agent,
+                        role=ep_item.get("role", Role.DOCUMENT),
+                        occurred_at=occ,
+                        recorded_at=rec,
+                        session_id=ep_item.get("session_id"),
+                    )
+                    episode_ids.append(ep_id)
+
+                    for c in ep_item.get("claims", []):
+                        c_sc = SourceClass(c.get("source_class", ep_sc))
+                        if enforce_source_class and not self.trust_engine.is_source_class_allowed(ep_agent, c_sc):
+                            raise PermissionError(
+                                f"Agent {ep_agent!r} is not allowed to assert source_class {c_sc.value!r}"
+                            )
+                        vf = ensure_utc(c["valid_from"]) if c.get("valid_from") is not None else occ
+                        claim = self._prepare_claim_payload(
+                            episode_id=ep_id,
+                            subject=str(c["subject"]),
+                            predicate=str(c["predicate"]),
+                            value=str(c["value"]),
+                            quote=str(c["quote"]),
+                            source_id=str(c.get("source_id", ep_item["source_id"])),
+                            source_class=c_sc,
+                            agent_id=ep_agent,
+                            context=c.get("context"),
+                            valid_from=vf,
+                            valid_from_explicit=bool(c.get("valid_from_explicit", True)),
+                            valid_to=c.get("valid_to"),
+                            event_type=c.get("event_type", EventType.STATE),
+                            extraction_label=c.get("extraction_label", ExtractionLabel.EXTRACTED),
+                            evidence_basis=c.get("evidence_basis", EvidenceBasis.OBSERVED),
+                            depends_on=c.get("depends_on"),
+                            polarity=bool(c.get("polarity", True)),
+                            recorded_at=rec,
+                            extractor_version=str(c.get("extractor_version", "batch-v1")),
+                        )
+                        env, is_dup = self.store.append_event(
+                            EventKind.CLAIM,
+                            claim.model_dump(mode="json"),
+                            agent_id=ep_agent,
+                            recorded_at=rec,
+                        )
+                        claim_ids.append(env.event_id)
+                        if is_dup:
+                            duplicates += 1
+                        ent_id = self._entity_resolver.resolve(claim.subject).entity_id
+                        pred_name = self._predicate_registry.resolve(claim.predicate).name
+                        touched_partitions.add((ent_id, pred_name))
+
+                if auto_replay and touched_partitions:
+                    replay_incremental(self.store, self.cfg, touched_partitions)
+
+                self.store.conn.commit()
+            except Exception:
+                if self.store.conn.in_transaction:
+                    self.store.conn.rollback()
+                raise
+
+        if auto_replay and self.alert_dispatcher is not None:
+            self._emit_alerts_for_current_state()
+        return {
+            "episode_ids": episode_ids,
+            "claim_ids": claim_ids,
+            "duplicates": duplicates,
+            "touched_partitions": len(touched_partitions),
+        }
+
+    def init_codebase(
+        self,
+        root_path: str | Path = ".",
+        *,
+        include_docs: bool = True,
+        include_polyglot: bool = True,
+        exclude: list[str] | None = None,
+        use_default_excludes: bool = True,
+        git_history: int = 0,
+        use_graphify_polyglot: bool = True,
+        subpaths: list[str] | None = None,
+        force_rehash: bool = False,
+    ) -> dict[str, Any]:
+        """Initialize or backfill whole-codebase structural knowledge into bi-temporal memory."""
+        from memorymesh.codebase.indexer import CodebaseIndexer
+
+        indexer = CodebaseIndexer(
+            self,
+            include_docs=include_docs,
+            include_polyglot=include_polyglot,
+            exclude=exclude,
+            use_default_excludes=use_default_excludes,
+            use_graphify_polyglot=use_graphify_polyglot,
+        )
+        return indexer.init_or_update(
+            root_path,
+            update_only=False,
+            subpaths=subpaths,
+            git_history=git_history,
+            force_rehash=force_rehash,
+        ).to_dict()
+
+    def update_codebase(
+        self,
+        root_path: str | Path = ".",
+        *,
+        include_docs: bool = True,
+        include_polyglot: bool = True,
+        exclude: list[str] | None = None,
+        use_default_excludes: bool = True,
+        use_graphify_polyglot: bool = True,
+        subpaths: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Incrementally index changed/deleted codebase files, preserving bi-temporal history."""
+        from memorymesh.codebase.indexer import CodebaseIndexer
+
+        indexer = CodebaseIndexer(
+            self,
+            include_docs=include_docs,
+            include_polyglot=include_polyglot,
+            exclude=exclude,
+            use_default_excludes=use_default_excludes,
+            use_graphify_polyglot=use_graphify_polyglot,
+        )
+        return indexer.init_or_update(root_path, update_only=True, subpaths=subpaths).to_dict()
+
+    def analyze_graph(
+        self,
+        *,
+        as_of: datetime | str | None = None,
+        layer: str = "all",
+        include_historical: bool = False,
+        subject: str | None = None,
+        hops: int = 2,
+        top_k: int = 10,
+    ) -> dict[str, Any]:
+        """Return community clustering, god nodes, code-chat bridges, and optional k-hop neighborhood."""
+        from memorymesh.core.graph_analytics import analyze_graph as _analyze_graph
+
+        bundle = _analyze_graph(
+            self.store,
+            as_of=as_of,
+            layer=layer,
+            include_historical=include_historical,
+            subject=subject,
+            hops=hops,
+            entity_resolver=self._entity_resolver,
+            top_k=top_k,
+        )
+        return {k: v for k, v in bundle.items() if not k.startswith("_")}
 
     def replay(self) -> dict[str, Any]:
         return replay_store(self.store, self.cfg, persist=True)
@@ -476,7 +714,269 @@ class MemoryMesh:
             for w in res["cascade_warnings"]:
                 w_op = "=" if w.get("polarity", True) else "!="
                 lines.append(f"- [CASCADE] {w['entity']}.{w['predicate']}{w_op}{w['value']} invalidated ({w['reason']})")
+
+        manifest = self.store.list_code_manifest(include_deleted=False)
+        if manifest:
+            from memorymesh.core.graph_analytics import analyze_graph as _analyze_graph
+
+            insights = _analyze_graph(self.store, layer="all", include_historical=False, entity_resolver=self._entity_resolver, top_k=5)
+            god_names = ", ".join(f"{g['label']}({g['degree']})" for g in insights.get("god_nodes", [])[:4])
+            lines.append(
+                f"- [CODEBASE] files={len(manifest)} nodes={insights['summary']['total_nodes']} "
+                f"communities={insights['summary']['communities']}"
+                + (f" hubs=[{god_names}]" if god_names else "")
+            )
+            for dn in insights.get("disputed_nodes", [])[:3]:
+                if dn["entity_id"] not in subjects:
+                    lines.append(f"- [CODEBASE_DISPUTE] {dn['entity_id']} has {dn['disputed_count']} disputed claim(s)")
+            for cn in insights.get("cascade_nodes", [])[:3]:
+                if cn["entity_id"] not in subjects:
+                    lines.append(f"- [CODEBASE_CASCADE] {cn['entity_id']} has {cn['cascade_count']} invalidated claim(s)")
+
         text = "\n".join(lines)
         # Rough char budget (~4 chars/token)
         char_limit = max_tokens * 4
         return text[:char_limit]
+
+    def _emit_alerts_for_current_state(self) -> int:
+        """Emit deduplicated alerts for open disputes, cascades, and quarantined facts."""
+        if self.alert_dispatcher is None:
+            return 0
+        sent = 0
+        for f in self.store.list_facts(statuses=["DISPUTED", "INVALIDATED_BY_CASCADE", "QUARANTINED"]):
+            st = f["status"]
+            if st == "DISPUTED":
+                etype = "DISPUTE_OPENED"
+            elif st == "INVALIDATED_BY_CASCADE":
+                etype = "CASCADE_INVALIDATED"
+            else:
+                etype = "SOURCE_QUARANTINED"
+            if self.alert_dispatcher.emit(etype, f["fact_id"], f):
+                sent += 1
+        return sent
+
+    def diff(
+        self,
+        from_time: datetime | str,
+        to_time: datetime | str,
+        subject: str | None = None,
+    ) -> dict[str, Any]:
+        """Compare derived belief state between two timestamps (bi-temporal known_at diff)."""
+        t1 = ensure_utc(from_time)
+        t2 = ensure_utc(to_time)
+        snap1 = replay_store(self.store, self.cfg, known_at=t1, persist=False)
+        snap2 = replay_store(self.store, self.cfg, known_at=t2, persist=False)
+        target_ent = self._entity_resolver.resolve(subject).entity_id if subject else None
+
+        def _index(snap: dict[str, Any]) -> dict[str, dict[str, Any]]:
+            out: dict[str, dict[str, Any]] = {}
+            for fid, df in snap["facts"].items():
+                if target_ent and df.entity_id != target_ent:
+                    continue
+                out[fid] = {
+                    "fact_id": fid,
+                    "entity_id": df.entity_id,
+                    "predicate": df.predicate,
+                    "value": df.value,
+                    "context": df.context,
+                    "status": df.status.value,
+                    "status_reason": df.status_reason,
+                    "valid_from": iso_utc(df.valid_from),
+                    "valid_to": iso_utc(df.valid_to) if df.valid_to else None,
+                }
+            return out
+
+        m1 = _index(snap1)
+        m2 = _index(snap2)
+
+        added, superseded, newly_disputed, cascade_invalidated, retracted, status_changed = [], [], [], [], [], []
+        for fid, f2 in m2.items():
+            f1 = m1.get(fid)
+            if f1 is None:
+                added.append(f2)
+                if f2["status"] == "DISPUTED":
+                    newly_disputed.append(f2)
+                elif f2["status"] == "INVALIDATED_BY_CASCADE":
+                    cascade_invalidated.append(f2)
+                elif f2["status"] == "RETRACTED":
+                    retracted.append(f2)
+            elif f1["status"] != f2["status"]:
+                change = {
+                    "fact_id": fid,
+                    "entity_id": f2["entity_id"],
+                    "predicate": f2["predicate"],
+                    "value": f2["value"],
+                    "from_status": f1["status"],
+                    "to_status": f2["status"],
+                    "reason": f2["status_reason"],
+                }
+                status_changed.append(change)
+                if f2["status"] == "HISTORICAL":
+                    superseded.append(change)
+                elif f2["status"] == "DISPUTED":
+                    newly_disputed.append(change)
+                elif f2["status"] == "INVALIDATED_BY_CASCADE":
+                    cascade_invalidated.append(change)
+                elif f2["status"] == "RETRACTED":
+                    retracted.append(change)
+
+        return {
+            "from_time": iso_utc(t1),
+            "to_time": iso_utc(t2),
+            "subject": target_ent,
+            "added": added,
+            "superseded": superseded,
+            "newly_disputed": newly_disputed,
+            "cascade_invalidated": cascade_invalidated,
+            "retracted": retracted,
+            "status_changed": status_changed,
+        }
+
+    def export_graph(
+        self,
+        fmt: str = "json",
+        subject: str | None = None,
+        *,
+        as_of: datetime | str | None = None,
+        include_historical: bool = False,
+        layer: str = "all",
+        title: str = "MemoryMesh Unified Knowledge Graph",
+    ) -> str:
+        """Export the derived memory graph as JSON, Mermaid, GraphML, or interactive HTML."""
+        import json as _json
+        import xml.etree.ElementTree as ET
+
+        fmt_norm = fmt.strip().lower()
+        if fmt_norm == "html":
+            from memorymesh.core.graph_analytics import analyze_graph as _analyze_graph, render_interactive_html
+
+            bundle = _analyze_graph(
+                self.store,
+                as_of=as_of,
+                layer=layer,
+                include_historical=include_historical,
+                subject=subject,
+                entity_resolver=self._entity_resolver,
+            )
+            return render_interactive_html(bundle, title=title)
+
+        target_ent = self._entity_resolver.resolve(subject).entity_id if subject else None
+        facts = self.store.list_facts(entity_id=target_ent)
+        fact_ids = {f["fact_id"] for f in facts}
+        edges = [e for e in self.store.list_edges() if e["from_id"] in fact_ids and e["to_id"] in fact_ids]
+
+        if fmt_norm == "json":
+            return _json.dumps({"nodes": facts, "edges": edges}, indent=2, default=str)
+
+        if fmt_norm == "mermaid":
+            lines = ["graph LR"]
+            for f in facts:
+                nid = f"n_{f['fact_id'][:8]}"
+                ctx = f["context"] or {}
+                cs = f" [{','.join(f'{k}={v}' for k, v in ctx.items())}]" if ctx else ""
+                lbl = f"{f['entity_id']}.{f['predicate']}={f['value']}{cs} ({f['status']})".replace('"', "'")
+                lines.append(f'  {nid}["{lbl}"]')
+            for e in edges:
+                lines.append(f"  n_{e['from_id'][:8]} -->|{e['type']}| n_{e['to_id'][:8]}")
+            return "\n".join(lines)
+
+        if fmt_norm == "graphml":
+            root = ET.Element("graphml", xmlns="http://graphml.graphdrawing.org/xmlns")
+            for kid, attr, for_el in [
+                ("d_entity", "entity_id", "node"),
+                ("d_pred", "predicate", "node"),
+                ("d_val", "value", "node"),
+                ("d_status", "status", "node"),
+                ("d_etype", "edge_type", "edge"),
+            ]:
+                ET.SubElement(root, "key", id=kid, **{"for": for_el, "attr.name": attr, "attr.type": "string"})
+            g = ET.SubElement(root, "graph", id="MemoryMesh", edgedefault="directed")
+            for f in facts:
+                n = ET.SubElement(g, "node", id=f["fact_id"])
+                for kid, val in [
+                    ("d_entity", f["entity_id"]),
+                    ("d_pred", f["predicate"]),
+                    ("d_val", f["value"]),
+                    ("d_status", f["status"]),
+                ]:
+                    d = ET.SubElement(n, "data", key=kid)
+                    d.text = str(val)
+            for idx, e in enumerate(edges):
+                el = ET.SubElement(g, "edge", id=f"e{idx}", source=e["from_id"], target=e["to_id"])
+                d = ET.SubElement(el, "data", key="d_etype")
+                d.text = str(e["type"])
+            return ET.tostring(root, encoding="unicode")
+
+        raise ValueError(f"Unsupported export format {fmt!r}; expected json, mermaid, graphml, or html")
+
+    def promote_predicate(
+        self,
+        name: str,
+        cardinality: str = "single",
+        value_type: str = "string",
+        aliases: list[str] | None = None,
+        half_life_days: float | None = None,
+        admin_agent_id: str = "admin@local",
+    ) -> dict[str, Any]:
+        """Admin-only: promote an unmapped predicate into the active schema and rebuild."""
+        if not self.trust_engine.can_resolve(admin_agent_id):
+            raise PermissionError(f"Agent {admin_agent_id!r} is not authorized to promote predicates")
+        canonical = name.strip()
+        if canonical.lower().startswith("unmapped:"):
+            canonical = canonical[len("unmapped:"):]
+        spec = self._predicate_registry.register_predicate(
+            name=canonical,
+            cardinality=cardinality,
+            value_type=value_type,
+            aliases=aliases or [],
+            half_life_days=half_life_days,
+        )
+        preds_dict = self.cfg.predicates.setdefault("predicates", {})
+        pred_entry = {
+            "cardinality": spec.cardinality,
+            "type": spec.value_type,
+            "aliases": list(spec.aliases),
+            **({"half_life_days": spec.half_life_days} if spec.half_life_days is not None else {}),
+        }
+        preds_dict[canonical] = pred_entry
+        self.store.save_runtime_schema("predicate", canonical, pred_entry)
+        self.rebuild()
+        return {"promoted": canonical, "cardinality": spec.cardinality, "type": spec.value_type, "aliases": list(spec.aliases)}
+
+    def register_alias(
+        self,
+        canonical_entity: str,
+        alias: str,
+        entity_type: str = "Unknown",
+        admin_agent_id: str = "admin@local",
+    ) -> dict[str, Any]:
+        """Admin-only: bind a new alias to a canonical entity and rebuild."""
+        if not self.trust_engine.can_resolve(admin_agent_id):
+            raise PermissionError(f"Agent {admin_agent_id!r} is not authorized to register aliases")
+        self._entity_resolver.register_alias(canonical_entity, alias, entity_type=entity_type)
+        ents = self.cfg.aliases.setdefault("entities", {})
+        entry = ents.setdefault(canonical_entity, {"type": entity_type, "aliases": []})
+        if entity_type != "Unknown":
+            entry["type"] = entity_type
+        if alias not in entry["aliases"] and alias != canonical_entity:
+            entry["aliases"].append(alias)
+        self.store.save_runtime_schema("entity", canonical_entity, entry)
+        self.rebuild()
+        return {"canonical_entity": canonical_entity, "alias": alias, "entity_type": entry["type"]}
+
+    def ask(self, question: str, now: datetime | str | None = None, agent_id: str = "claude-code@laptop") -> dict[str, Any]:
+        """Parse a natural-language question and execute context-aware bi-temporal recall."""
+        known_ents = sorted({f["entity_id"] for f in self.store.list_facts()})
+        ref_now = ensure_utc(now) if now is not None else None
+        parsed = parse_nl_query(question, self._entity_resolver, self._predicate_registry, known_entities=known_ents, now=ref_now)
+        res = self.recall(
+            subject=parsed["subject"],
+            predicate=parsed["predicate"],
+            query=parsed["query"],
+            intent=parsed["intent"],
+            as_of=parsed["as_of"],
+            context=parsed["context"],
+            agent_id=agent_id,
+            now=ref_now,
+        )
+        return {"question": question, "parsed": parsed, "result": res}
