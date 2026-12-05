@@ -47,3 +47,10 @@ agents:
       - UNVERIFIED_CHAT
       - AGENT_INFERRED
       - EXTERNAL_UNTRUSTED
+  codebase-indexer@local:
+    max_trust: 1.00
+    can_resolve: false
+    allowed_source_classes:
+      - SYSTEM_OF_RECORD
+      - VERIFIED_TOOL
+      - DOCUMENT

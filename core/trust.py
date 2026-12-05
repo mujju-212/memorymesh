@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from memorymesh.core.config_loader import PolicyConfig
 from memorymesh.core.events import EXTRACTION_SCORES, ExtractionLabel, Role, SourceClass
@@ -92,3 +93,17 @@ def compute_confidence(
     if premise_confidences:
         return round(max(0.0, min(1.0, min([local, *premise_confidences]))), 6)
     return round(local, 6)
+
+
+def apply_temporal_decay(
+    confidence: float,
+    recorded_at: datetime,
+    reference_time: datetime,
+    half_life_days: float | None,
+) -> tuple[float, float]:
+    """Return (decayed_confidence, age_days) using exponential half-life decay."""
+    age_days = max(0.0, (reference_time - recorded_at).total_seconds() / 86400.0)
+    if half_life_days is None or half_life_days <= 0 or age_days <= 0.0:
+        return round(confidence, 6), round(age_days, 2)
+    decayed = confidence * (0.5 ** (age_days / half_life_days))
+    return round(max(0.0, min(1.0, decayed)), 6), round(age_days, 2)

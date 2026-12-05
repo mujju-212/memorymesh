@@ -3,6 +3,7 @@ predicates:
   python_version:
     cardinality: single
     type: semver
+    half_life_days: 365
     aliases:
       - python
       - py_version
@@ -10,6 +11,7 @@ predicates:
   db_port:
     cardinality: single
     type: int
+    half_life_days: 180
     aliases:
       - port
       - database port
@@ -17,6 +19,7 @@ predicates:
     cardinality: single
     type: quantity
     unit: s
+    half_life_days: 30
     aliases:
       - latency
   owner:
@@ -36,3 +39,128 @@ predicates:
     aliases:
       - supports
       - plugin
+  framework:
+    cardinality: single
+    type: string
+    aliases:
+      - web_framework
+  version:
+    cardinality: single
+    type: semver
+    aliases:
+      - app_version
+      - release_version
+  node_version:
+    cardinality: single
+    type: semver
+  database:
+    cardinality: single
+    type: string
+    aliases:
+      - db_engine
+  deploy_target:
+    cardinality: single
+    type: string
+    aliases:
+      - hosting
+  on_call:
+    cardinality: single
+    type: string
+    aliases:
+      - oncall
+  host:
+    cardinality: single
+    type: string
+    aliases:
+      - hostname
+  rate_limit:
+    cardinality: single
+    type: string
+    aliases:
+      - prod_rate_limit
+      - rate_limit_rows_per_sec
+  batch_size:
+    cardinality: single
+    type: int
+  output_dir:
+    cardinality: single
+    type: string
+  default_env:
+    cardinality: single
+    type: string
+  timeout_seconds:
+    cardinality: single
+    type: int
+    aliases:
+      - failover_timeout_seconds
+  staging_port:
+    cardinality: single
+    type: int
+  health_endpoint:
+    cardinality: single
+    type: string
+
+  # Codebase structural predicates (PRD / unified codebase-temporal engine)
+  file_sha256:
+    cardinality: single
+    type: string
+  file_status:
+    cardinality: single
+    type: string
+  file_language:
+    cardinality: single
+    type: string
+  file_line_count:
+    cardinality: single
+    type: int
+  symbol_kind:
+    cardinality: single
+    type: string
+  symbol_signature:
+    cardinality: single
+    type: string
+  symbol_location:
+    cardinality: single
+    type: string
+  requires_python:
+    cardinality: single
+    type: string
+  doc_summary:
+    cardinality: single
+    type: string
+  defines_symbol:
+    cardinality: multi
+    type: string
+    aliases:
+      - defines
+      - exports_symbol
+  imports_module:
+    cardinality: multi
+    type: string
+    aliases:
+      - imports
+      - depends_on_module
+  calls_symbol:
+    cardinality: multi
+    type: string
+    aliases:
+      - calls
+      - invokes
+  inherits_from:
+    cardinality: multi
+    type: string
+    aliases:
+      - extends
+      - subclasses
+  package_dependency:
+    cardinality: multi
+    type: string
+    aliases:
+      - dependency
+      - requires_package
+  rationale_note:
+    cardinality: multi
+    type: string
+    aliases:
+      - design_note
+      - code_note

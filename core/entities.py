@@ -52,12 +52,15 @@ class EntityResolver:
         self._lookup: dict[str, str] = {}
         self._collisions: dict[str, tuple[str, ...]] = {}
         self._forms: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        self._raw_aliases: dict[str, list[str]] = {}
         self._cache: dict[str, EntityResolution] = {}
         raw_entities = aliases_cfg.get("entities", {})
         for canonical, meta in raw_entities.items():
             etype = str((meta or {}).get("type", "Unknown"))
             self._entities[canonical] = {"type": etype}
-            forms = [canonical, *(str(a) for a in ((meta or {}).get("aliases") or []))]
+            raw_al = [str(a) for a in ((meta or {}).get("aliases") or [])]
+            self._raw_aliases[canonical] = list(raw_al)
+            forms = [canonical, *raw_al]
             self._forms[canonical] = []
             for form in forms:
                 norm = _normalize_entity_token(form)
@@ -78,6 +81,15 @@ class EntityResolver:
         cached = self._cache.get(cleaned)
         if cached is not None:
             return cached
+        if cleaned in self._entities:
+            res = EntityResolution(
+                entity_id=cleaned,
+                canonical_name=cleaned,
+                entity_type=self._entities[cleaned]["type"],
+                is_new=False,
+            )
+            self._cache[cleaned] = res
+            return res
         norm = _normalize_entity_token(cleaned)
         if norm in self._collisions:
             res = EntityResolution(
@@ -128,3 +140,32 @@ class EntityResolver:
         )
         self._cache[cleaned] = res
         return res
+
+    def register_alias(
+        self,
+        canonical_entity: str,
+        alias: str,
+        entity_type: str = "Unknown",
+    ) -> None:
+        """Register a canonical entity or bind a new alias to it at runtime."""
+        canon = canonical_entity.strip()
+        al = alias.strip()
+        if canon not in self._entities:
+            self._entities[canon] = {"type": entity_type}
+            self._forms[canon] = []
+            self._raw_aliases[canon] = []
+        elif entity_type != "Unknown":
+            self._entities[canon]["type"] = entity_type
+        if al and al != canon and al not in self._raw_aliases.setdefault(canon, []):
+            self._raw_aliases[canon].append(al)
+
+        for form in (canon, al):
+            norm = _normalize_entity_token(form)
+            if not norm:
+                continue
+            entry = (norm, _sorted_tokens(form))
+            if entry not in self._forms[canon]:
+                self._forms[canon].append(entry)
+            self._collisions.pop(norm, None)
+            self._lookup[norm] = canon
+        self._cache.clear()

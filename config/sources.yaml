@@ -16,5 +16,9 @@ sources:
     source_class: UNVERIFIED_CHAT
   web-scraper:
     source_class: EXTERNAL_UNTRUSTED
+  codebase-indexer:
+    source_class: VERIFIED_TOOL
+  codebase-doc-parser:
+    source_class: DOCUMENT
 
 failed_sources: []
