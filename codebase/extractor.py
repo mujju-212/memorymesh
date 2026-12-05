@@ -1,0 +1,903 @@
+"""Zero-dependency codebase structural, config, and documentation extractors (+ optional graphify polyglot bridge)."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import io
+import re
+import tokenize
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+from memorymesh.capture.scrub import scrub_secrets
+from memorymesh.codebase.scanner import ScannedFile
+from memorymesh.core.events import ExtractionLabel, SourceClass
+
+_BUILTIN_CALLS: frozenset[str] = frozenset(
+    {
+        "abs",
+        "all",
+        "any",
+        "bool",
+        "bytes",
+        "callable",
+        "chr",
+        "classmethod",
+        "dict",
+        "dir",
+        "divmod",
+        "enumerate",
+        "eval",
+        "exec",
+        "filter",
+        "float",
+        "format",
+        "frozenset",
+        "getattr",
+        "globals",
+        "hasattr",
+        "hash",
+        "hex",
+        "id",
+        "input",
+        "int",
+        "isinstance",
+        "issubclass",
+        "iter",
+        "len",
+        "list",
+        "locals",
+        "map",
+        "max",
+        "min",
+        "next",
+        "object",
+        "oct",
+        "open",
+        "ord",
+        "pow",
+        "print",
+        "property",
+        "range",
+        "repr",
+        "reversed",
+        "round",
+        "set",
+        "setattr",
+        "slice",
+        "sorted",
+        "staticmethod",
+        "str",
+        "sum",
+        "super",
+        "tuple",
+        "type",
+        "vars",
+        "zip",
+        "Exception",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "RuntimeError",
+        "AttributeError",
+        "FileNotFoundError",
+        "PermissionError",
+        "NotImplementedError",
+        "OSError",
+    }
+)
+
+_CONTAINER_METHODS: frozenset[str] = frozenset(
+    {
+        "add",
+        "append",
+        "clear",
+        "copy",
+        "count",
+        "decode",
+        "encode",
+        "endswith",
+        "extend",
+        "find",
+        "format",
+        "get",
+        "index",
+        "insert",
+        "isalnum",
+        "isalpha",
+        "isdigit",
+        "items",
+        "join",
+        "keys",
+        "lower",
+        "lstrip",
+        "pop",
+        "remove",
+        "replace",
+        "reverse",
+        "rfind",
+        "rstrip",
+        "setdefault",
+        "sort",
+        "split",
+        "splitlines",
+        "startswith",
+        "strip",
+        "title",
+        "update",
+        "upper",
+        "values",
+    }
+)
+
+_RATIONALE_RE = re.compile(r"^#\s*(NOTE|IMPORTANT|WHY|WARNING|INVARIANT|HACK|FIXME|TODO)\b[:\s-]*(.+)$", re.I)
+_BACKTICK_REF_RE = re.compile(r"`([A-Za-z0-9_./:-]{3,120})`")
+_DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+_SAFE_CONFIG_KEYS: dict[str, tuple[str, str]] = {
+    "version": ("version", "single"),
+    "owner": ("owner", "single"),
+    "framework": ("framework", "single"),
+    "host": ("host", "single"),
+    "db_port": ("db_port", "single"),
+    "default_env": ("default_env", "single"),
+    "timeout_seconds": ("timeout_seconds", "single"),
+    "deploy_target": ("deploy_target", "single"),
+    "database": ("database", "single"),
+    "python_version": ("python_version", "single"),
+}
+
+
+@dataclass(frozen=True)
+class EntitySpec:
+    canonical_id: str
+    entity_type: str
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ClaimSpec:
+    subject: str
+    predicate: str
+    value: str
+    quote: str
+    extraction_label: ExtractionLabel = ExtractionLabel.EXTRACTED
+    source_class: SourceClass = SourceClass.VERIFIED_TOOL
+    source_id: str = "codebase-indexer"
+    value_kind: Literal["single", "multi"] = "single"
+    depends_on: tuple[dict[str, Any], ...] = ()
+    context: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ExtractedFile:
+    rel_path: str
+    category: str
+    sha256: str
+    entities: list[EntitySpec] = field(default_factory=list)
+    claims: list[ClaimSpec] = field(default_factory=list)
+    raw_excerpt_text: str = ""
+    parse_error: str | None = None
+
+
+def rel_path_to_module(rel_path: str) -> str:
+    """Convert a POSIX relative Python path to a dotted module name."""
+    posix = rel_path.replace("\\", "/")
+    if posix.endswith("/__init__.py"):
+        mod = posix[: -len("/__init__.py")]
+    elif posix == "__init__.py":
+        mod = "__init__"
+    elif posix.endswith(".py"):
+        mod = posix[: -len(".py")]
+    else:
+        mod = posix
+    return mod.replace("/", ".").strip(".") or "module"
+
+
+def _clean_line(text: str, max_len: int = 220) -> str:
+    compact = " ".join(scrub_secrets(text).split())
+    if len(compact) > max_len:
+        return compact[: max_len - 3].rstrip() + "..."
+    return compact
+
+
+def _format_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    args = node.args
+    parts: list[str] = []
+
+    pos_all = list(args.posonlyargs) + list(args.args)
+    n_pos_def = len(args.defaults)
+    def_offset = len(pos_all) - n_pos_def
+
+    for idx, arg in enumerate(pos_all):
+        ann = f": {ast.unparse(arg.annotation)}" if arg.annotation is not None else ""
+        default = "=..." if idx >= def_offset else ""
+        parts.append(f"{arg.arg}{ann}{default}")
+        if args.posonlyargs and idx == len(args.posonlyargs) - 1:
+            parts.append("/")
+
+    if args.vararg is not None:
+        ann = f": {ast.unparse(args.vararg.annotation)}" if args.vararg.annotation is not None else ""
+        parts.append(f"*{args.vararg.arg}{ann}")
+    elif args.kwonlyargs:
+        parts.append("*")
+
+    for idx, kw in enumerate(args.kwonlyargs):
+        ann = f": {ast.unparse(kw.annotation)}" if kw.annotation is not None else ""
+        default = "=..." if args.kw_defaults[idx] is not None else ""
+        parts.append(f"{kw.arg}{ann}{default}")
+
+    if args.kwarg is not None:
+        ann = f": {ast.unparse(args.kwarg.annotation)}" if args.kwarg.annotation is not None else ""
+        parts.append(f"**{args.kwarg.arg}{ann}")
+
+    ret = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
+    sig = f"({', '.join(parts)}){ret}"
+    return _clean_line(sig, max_len=240)
+
+
+def _dotted_expr(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted_expr(node.value)
+        return f"{base}.{node.attr}" if base else node.attr
+    return None
+
+
+def _resolve_relative_module(current_mod: str, is_pkg_init: bool, level: int, target: str | None) -> str:
+    if level == 0:
+        return target or ""
+    parts = current_mod.split(".")
+    anchor = parts if is_pkg_init else parts[:-1]
+    keep = max(0, len(anchor) - (level - 1))
+    prefix = ".".join(anchor[:keep])
+    if target and prefix:
+        return f"{prefix}.{target}"
+    return target or prefix
+
+
+@dataclass
+class _ParsedPythonInfo:
+    file: ScannedFile
+    text: str
+    line_count: int
+    module_name: str
+    is_pkg_init: bool
+    tree: ast.Module | None
+    parse_error: str | None
+    imports: list[str]
+    import_map: dict[str, str]
+    symbols: list[dict[str, Any]]
+    rationale_notes: list[tuple[int, str]]
+
+
+class CodebaseExtractor:
+    """Extracts structured, secret-scrubbed facts from source code, configs, and docs."""
+
+    def __init__(self, *, use_graphify_polyglot: bool = True) -> None:
+        self.use_graphify_polyglot = use_graphify_polyglot
+
+    def extract_batch(
+        self,
+        files: list[ScannedFile],
+        known_symbol_index: dict[str, str] | None = None,
+    ) -> list[ExtractedFile]:
+        """Extract all scanned files with two-pass cross-file symbol resolution."""
+        py_files = [f for f in files if f.category == "python"]
+        other_files = [f for f in files if f.category != "python"]
+
+        parsed_py = [self._parse_python_stage1(f) for f in py_files]
+
+        # Build lookup from alias / dotted suffix -> canonical symbol ID across batch + known DB symbols
+        sym_lookup: dict[str, str] = dict(known_symbol_index or {})
+        module_sym_sets: dict[str, set[str]] = {}
+        for info in parsed_py:
+            mod_id = f"code:module:{info.module_name}"
+            sym_lookup[info.module_name] = mod_id
+            s_names: set[str] = set()
+            for sym in info.symbols:
+                qual = sym["qualname"]
+                cid = f"code:symbol:{info.module_name}.{qual}"
+                s_names.add(qual)
+                sym_lookup[f"{info.module_name}.{qual}"] = cid
+                if qual not in sym_lookup:
+                    sym_lookup[qual] = cid
+            module_sym_sets[info.module_name] = s_names
+
+        out: list[ExtractedFile] = []
+        for info in parsed_py:
+            out.append(self._finalize_python(info, sym_lookup, module_sym_sets))
+
+        # Populate file path aliases for doc cross-referencing
+        doc_ref_targets: dict[str, str] = dict(sym_lookup)
+        for f in files:
+            if f.category == "python":
+                mod_name = rel_path_to_module(f.rel_path)
+                doc_ref_targets[f.rel_path] = f"code:module:{mod_name}"
+            elif f.category == "config":
+                doc_ref_targets[f.rel_path] = f"config:{f.rel_path}"
+
+        for f in other_files:
+            if f.category == "config":
+                out.append(self._extract_config(f))
+            elif f.category == "markdown":
+                out.append(self._extract_markdown(f, doc_ref_targets))
+            elif f.category == "polyglot":
+                out.append(self._extract_polyglot(f))
+
+        out.sort(key=lambda e: e.rel_path)
+        return out
+
+    def _parse_python_stage1(self, sf: ScannedFile) -> _ParsedPythonInfo:
+        text = sf.raw_bytes.decode("utf-8", errors="replace")
+        line_count = len(text.splitlines())
+        module_name = rel_path_to_module(sf.rel_path)
+        is_pkg_init = sf.rel_path.endswith("/__init__.py") or sf.rel_path == "__init__.py"
+
+        rationale_notes: list[tuple[int, str]] = []
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+                if tok.type == tokenize.COMMENT:
+                    m = _RATIONALE_RE.match(tok.string.strip())
+                    if m:
+                        rationale_notes.append((tok.start[0], _clean_line(f"{m.group(1).upper()}: {m.group(2)}")))
+        except tokenize.TokenError:
+            pass
+
+        try:
+            tree = ast.parse(text, filename=sf.rel_path)
+            parse_error = None
+        except SyntaxError as exc:
+            tree = None
+            parse_error = f"SyntaxError at line {exc.lineno}: {exc.msg}"
+
+        imports: list[str] = []
+        import_map: dict[str, str] = {}
+        symbols: list[dict[str, Any]] = []
+
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        imports.append(alias.name)
+                        local = alias.asname or alias.name.split(".")[0]
+                        import_map[local] = alias.name
+                elif isinstance(node, ast.ImportFrom):
+                    resolved_mod = _resolve_relative_module(module_name, is_pkg_init, node.level, node.module)
+                    if resolved_mod:
+                        imports.append(resolved_mod)
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        local = alias.asname or alias.name
+                        import_map[local] = f"{resolved_mod}.{alias.name}" if resolved_mod else alias.name
+
+            for top in tree.body:
+                if isinstance(top, ast.ClassDef):
+                    bases = [b for b in (_dotted_expr(base) for base in top.bases) if b]
+                    symbols.append(
+                        {
+                            "kind": "class",
+                            "qualname": top.name,
+                            "class_name": None,
+                            "node": top,
+                            "bases": bases,
+                            "signature": f"class {top.name}({', '.join(bases)})" if bases else f"class {top.name}",
+                            "lineno": top.lineno,
+                            "end_lineno": getattr(top, "end_lineno", top.lineno),
+                            "doc": ast.get_docstring(top),
+                        }
+                    )
+                    for child in top.body:
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            kind = "async_function" if isinstance(child, ast.AsyncFunctionDef) else "method"
+                            symbols.append(
+                                {
+                                    "kind": kind,
+                                    "qualname": f"{top.name}.{child.name}",
+                                    "class_name": top.name,
+                                    "node": child,
+                                    "bases": [],
+                                    "signature": _format_signature(child),
+                                    "lineno": child.lineno,
+                                    "end_lineno": getattr(child, "end_lineno", child.lineno),
+                                    "doc": ast.get_docstring(child),
+                                }
+                            )
+                elif isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    kind = "async_function" if isinstance(top, ast.AsyncFunctionDef) else "function"
+                    symbols.append(
+                        {
+                            "kind": kind,
+                            "qualname": top.name,
+                            "class_name": None,
+                            "node": top,
+                            "bases": [],
+                            "signature": _format_signature(top),
+                            "lineno": top.lineno,
+                            "end_lineno": getattr(top, "end_lineno", top.lineno),
+                            "doc": ast.get_docstring(top),
+                        }
+                    )
+
+        # Deduplicate preserving order
+        seen_imp: set[str] = set()
+        uniq_imports: list[str] = []
+        for imp in imports:
+            if imp and imp not in seen_imp:
+                seen_imp.add(imp)
+                uniq_imports.append(imp)
+
+        return _ParsedPythonInfo(
+            file=sf,
+            text=text,
+            line_count=line_count,
+            module_name=module_name,
+            is_pkg_init=is_pkg_init,
+            tree=tree,
+            parse_error=parse_error,
+            imports=uniq_imports,
+            import_map=import_map,
+            symbols=symbols,
+            rationale_notes=rationale_notes,
+        )
+
+    def _resolve_call_target(
+        self,
+        raw_call: str,
+        info: _ParsedPythonInfo,
+        class_name: str | None,
+        sym_lookup: dict[str, str],
+        module_sym_sets: dict[str, set[str]],
+    ) -> tuple[str, ExtractionLabel] | None:
+        base_head = raw_call.split(".")[0]
+        if raw_call in _BUILTIN_CALLS or (base_head == raw_call and raw_call in _BUILTIN_CALLS):
+            return None
+        parts = raw_call.split(".")
+        if len(parts) > 1 and parts[-1] in _CONTAINER_METHODS and base_head not in info.import_map:
+            is_own_method = (
+                parts[0] in {"self", "cls"}
+                and class_name
+                and len(parts) == 2
+                and f"{class_name}.{parts[1]}" in module_sym_sets.get(info.module_name, set())
+            )
+            if not is_own_method:
+                return None
+
+        # self.method(...) inside class
+        if parts[0] in {"self", "cls"} and class_name and len(parts) == 2:
+            local_qual = f"{class_name}.{parts[1]}"
+            if local_qual in module_sym_sets.get(info.module_name, set()):
+                return f"code:symbol:{info.module_name}.{local_qual}", ExtractionLabel.EXTRACTED
+            return f"{info.module_name}.{class_name}.{parts[1]}", ExtractionLabel.INFERRED_WEAK
+
+        # Local symbol in same module
+        if parts[0] in module_sym_sets.get(info.module_name, set()):
+            candidate_dotted = f"{info.module_name}.{raw_call}"
+            return (
+                sym_lookup.get(candidate_dotted, f"code:symbol:{candidate_dotted}" if len(parts) <= 2 else candidate_dotted),
+                ExtractionLabel.EXTRACTED,
+            )
+
+        # Imported module/class alias resolution
+        if parts[0] in info.import_map:
+            mapped_head = info.import_map[parts[0]]
+            full_target = f"{mapped_head}.{'.'.join(parts[1:])}" if len(parts) > 1 else mapped_head
+            if full_target in sym_lookup:
+                return sym_lookup[full_target], ExtractionLabel.EXTRACTED
+            # Prefix up to exported symbol (e.g. module.Class.method -> code:symbol:... if known)
+            return full_target, ExtractionLabel.EXTRACTED
+
+        # Unresolved call (external dependency or attribute call on dynamic object)
+        return raw_call, ExtractionLabel.INFERRED_WEAK
+
+    def _finalize_python(
+        self,
+        info: _ParsedPythonInfo,
+        sym_lookup: dict[str, str],
+        module_sym_sets: dict[str, set[str]],
+    ) -> ExtractedFile:
+        mod_id = f"code:module:{info.module_name}"
+        entities: list[EntitySpec] = [
+            EntitySpec(
+                canonical_id=mod_id,
+                entity_type="CodeModule",
+                aliases=(info.file.rel_path, info.module_name),
+            )
+        ]
+        claims: list[ClaimSpec] = []
+        excerpt_lines: list[str] = [
+            f"[CODEBASE_FILE] path={info.file.rel_path} module={info.module_name} sha256={info.file.sha256}"
+        ]
+
+        def _add_claim(
+            subj: str,
+            pred: str,
+            val: str,
+            line_text: str,
+            *,
+            label: ExtractionLabel = ExtractionLabel.EXTRACTED,
+            kind: Literal["single", "multi"] = "single",
+        ) -> None:
+            safe_line = scrub_secrets(line_text)
+            safe_val = scrub_secrets(str(val))
+            excerpt_lines.append(safe_line)
+            claims.append(
+                ClaimSpec(
+                    subject=subj,
+                    predicate=pred,
+                    value=safe_val,
+                    quote=safe_line,
+                    extraction_label=label,
+                    source_class=SourceClass.VERIFIED_TOOL,
+                    source_id="codebase-indexer",
+                    value_kind=kind,
+                )
+            )
+
+        _add_claim(mod_id, "file_sha256", info.file.sha256, f"{mod_id} file_sha256 = {info.file.sha256}", kind="single")
+        _add_claim(mod_id, "file_status", "active", f"{mod_id} file_status = active", kind="single")
+        _add_claim(mod_id, "file_language", "python", f"{mod_id} file_language = python", kind="single")
+        _add_claim(mod_id, "file_line_count", str(info.line_count), f"{mod_id} file_line_count = {info.line_count}", kind="single")
+
+        if info.tree is not None:
+            mod_doc = ast.get_docstring(info.tree)
+            if mod_doc:
+                first_line = _clean_line(next((ln for ln in mod_doc.splitlines() if ln.strip()), ""))
+                if first_line:
+                    _add_claim(mod_id, "doc_summary", first_line, f"{mod_id} doc_summary = {first_line}", kind="single")
+
+        for lineno, note_text in info.rationale_notes[:25]:
+            _add_claim(
+                mod_id,
+                "rationale_note",
+                note_text,
+                f"{mod_id} L{lineno} rationale_note = {note_text}",
+                kind="multi",
+            )
+
+        for imp in info.imports:
+            target = sym_lookup.get(imp, imp)
+            _add_claim(mod_id, "imports_module", target, f"{mod_id} imports_module {target}", kind="multi")
+
+        for sym in info.symbols:
+            qual = sym["qualname"]
+            sym_id = f"code:symbol:{info.module_name}.{qual}"
+            entities.append(
+                EntitySpec(
+                    canonical_id=sym_id,
+                    entity_type="CodeSymbol",
+                    aliases=(f"{info.module_name}.{qual}", f"{info.file.rel_path}::{qual}", qual),
+                )
+            )
+            _add_claim(mod_id, "defines_symbol", sym_id, f"{mod_id} defines_symbol {sym_id}", kind="multi")
+            _add_claim(sym_id, "file_status", "active", f"{sym_id} file_status = active", kind="single")
+            _add_claim(sym_id, "symbol_kind", sym["kind"], f"{sym_id} symbol_kind = {sym['kind']}", kind="single")
+            _add_claim(
+                sym_id,
+                "symbol_signature",
+                sym["signature"],
+                f"{sym_id} symbol_signature = {sym['signature']}",
+                kind="single",
+            )
+            loc = f"{info.file.rel_path}:L{sym['lineno']}-L{sym['end_lineno']}"
+            _add_claim(sym_id, "symbol_location", loc, f"{sym_id} symbol_location = {loc}", kind="single")
+
+            if sym["doc"]:
+                first_doc = _clean_line(next((ln for ln in sym["doc"].splitlines() if ln.strip()), ""))
+                if first_doc:
+                    _add_claim(sym_id, "doc_summary", first_doc, f"{sym_id} doc_summary = {first_doc}", kind="single")
+
+            for base in sym["bases"]:
+                mapped_base = info.import_map.get(base.split(".")[0])
+                resolved_base = (
+                    f"{mapped_base}.{'.'.join(base.split('.')[1:])}" if mapped_base and "." in base else (mapped_base or base)
+                )
+                resolved_base = sym_lookup.get(resolved_base, resolved_base)
+                _add_claim(sym_id, "inherits_from", resolved_base, f"{sym_id} inherits_from {resolved_base}", kind="multi")
+
+            if sym["kind"] != "class":
+                seen_calls: set[tuple[str, ExtractionLabel]] = set()
+                for subnode in ast.walk(sym["node"]):
+                    if isinstance(subnode, ast.Call):
+                        callee_raw = _dotted_expr(subnode.func)
+                        if not callee_raw:
+                            continue
+                        resolved = self._resolve_call_target(callee_raw, info, sym["class_name"], sym_lookup, module_sym_sets)
+                        if resolved is None:
+                            continue
+                        target_name, lbl = resolved
+                        if target_name == sym_id:
+                            continue
+                        if (target_name, lbl) in seen_calls:
+                            continue
+                        seen_calls.add((target_name, lbl))
+                        _add_claim(
+                            sym_id,
+                            "calls_symbol",
+                            target_name,
+                            f"{sym_id} calls_symbol ({lbl.value}) {target_name}",
+                            label=lbl,
+                            kind="multi",
+                        )
+
+        return ExtractedFile(
+            rel_path=info.file.rel_path,
+            category=info.file.category,
+            sha256=info.file.sha256,
+            entities=entities,
+            claims=claims,
+            raw_excerpt_text="\n".join(excerpt_lines),
+            parse_error=info.parse_error,
+        )
+
+    def _extract_config(self, sf: ScannedFile) -> ExtractedFile:
+        text = sf.raw_bytes.decode("utf-8", errors="replace")
+        line_count = len(text.splitlines())
+        ent_id = f"config:{sf.rel_path}"
+        aliases = [sf.rel_path]
+        if sf.rel_path == "pyproject.toml":
+            aliases.append("pyproject.toml")
+
+        claims: list[ClaimSpec] = []
+        excerpt_lines: list[str] = [f"[CODEBASE_CONFIG] path={sf.rel_path} sha256={sf.sha256}"]
+
+        def _add_claim(pred: str, val: str, line_text: str, *, kind: Literal["single", "multi"] = "single") -> None:
+            safe_line = scrub_secrets(line_text)
+            safe_val = scrub_secrets(str(val))
+            excerpt_lines.append(safe_line)
+            claims.append(
+                ClaimSpec(
+                    subject=ent_id,
+                    predicate=pred,
+                    value=safe_val,
+                    quote=safe_line,
+                    extraction_label=ExtractionLabel.EXTRACTED,
+                    source_class=SourceClass.VERIFIED_TOOL,
+                    source_id="codebase-indexer",
+                    value_kind=kind,
+                )
+            )
+
+        lang = "toml" if sf.abs_path.suffix.lower() == ".toml" else "yaml"
+        _add_claim("file_sha256", sf.sha256, f"{ent_id} file_sha256 = {sf.sha256}", kind="single")
+        _add_claim("file_status", "active", f"{ent_id} file_status = active", kind="single")
+        _add_claim("file_language", lang, f"{ent_id} file_language = {lang}", kind="single")
+        _add_claim("file_line_count", str(line_count), f"{ent_id} file_line_count = {line_count}", kind="single")
+
+        parse_error: str | None = None
+        if lang == "toml":
+            try:
+                data = tomllib.loads(text)
+            except tomllib.TOMLDecodeError as exc:
+                data = {}
+                parse_error = str(exc)
+            proj = data.get("project") if isinstance(data, dict) else None
+            if isinstance(proj, dict):
+                if isinstance(proj.get("version"), str) and proj["version"].strip():
+                    _add_claim("version", proj["version"].strip(), f"{ent_id} version = {proj['version'].strip()}")
+                if isinstance(proj.get("requires-python"), str) and proj["requires-python"].strip():
+                    rp = proj["requires-python"].strip()
+                    _add_claim("requires_python", rp, f"{ent_id} requires_python = {rp}")
+                deps: list[str] = list(proj.get("dependencies") or [])
+                opt = proj.get("optional-dependencies") or {}
+                if isinstance(opt, dict):
+                    for vals in opt.values():
+                        if isinstance(vals, list):
+                            deps.extend(str(v) for v in vals)
+                seen_dep: set[str] = set()
+                for raw_dep in deps:
+                    m = _DEP_NAME_RE.match(str(raw_dep))
+                    if not m:
+                        continue
+                    pkg = m.group(1).lower()
+                    if pkg not in seen_dep:
+                        seen_dep.add(pkg)
+                        _add_claim("package_dependency", pkg, f"{ent_id} package_dependency = {pkg}", kind="multi")
+        else:
+            try:
+                data = yaml.safe_load(text)
+            except yaml.YAMLError as exc:
+                data = None
+                parse_error = str(exc)
+            if isinstance(data, dict):
+                for key, (pred, kind) in _SAFE_CONFIG_KEYS.items():
+                    if key in data and isinstance(data[key], (str, int, float)):
+                        val = str(data[key]).strip()
+                        if val:
+                            _add_claim(pred, val, f"{ent_id} {pred} = {val}", kind=kind)  # type: ignore[arg-type]
+
+        return ExtractedFile(
+            rel_path=sf.rel_path,
+            category=sf.category,
+            sha256=sf.sha256,
+            entities=[EntitySpec(canonical_id=ent_id, entity_type="Config", aliases=tuple(aliases))],
+            claims=claims,
+            raw_excerpt_text="\n".join(excerpt_lines),
+            parse_error=parse_error,
+        )
+
+    def _extract_markdown(self, sf: ScannedFile, doc_ref_targets: dict[str, str]) -> ExtractedFile:
+        text = sf.raw_bytes.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        line_count = len(lines)
+        ent_id = f"doc:{sf.rel_path}"
+
+        claims: list[ClaimSpec] = []
+        excerpt_lines: list[str] = [f"[CODEBASE_DOC] path={sf.rel_path} sha256={sf.sha256}"]
+
+        def _add_claim(
+            pred: str,
+            val: str,
+            line_text: str,
+            *,
+            kind: Literal["single", "multi"] = "single",
+            source_class: SourceClass = SourceClass.DOCUMENT,
+            source_id: str = "codebase-doc-parser",
+            depends_on: tuple[dict[str, Any], ...] = (),
+        ) -> None:
+            safe_line = scrub_secrets(line_text)
+            safe_val = scrub_secrets(str(val))
+            excerpt_lines.append(safe_line)
+            claims.append(
+                ClaimSpec(
+                    subject=ent_id,
+                    predicate=pred,
+                    value=safe_val,
+                    quote=safe_line,
+                    extraction_label=ExtractionLabel.EXTRACTED,
+                    source_class=source_class,
+                    source_id=source_id,
+                    value_kind=kind,
+                    depends_on=depends_on,
+                )
+            )
+
+        _add_claim("file_sha256", sf.sha256, f"{ent_id} file_sha256 = {sf.sha256}", source_class=SourceClass.VERIFIED_TOOL, source_id="codebase-indexer")
+        _add_claim("file_status", "active", f"{ent_id} file_status = active", source_class=SourceClass.VERIFIED_TOOL, source_id="codebase-indexer")
+        _add_claim("file_language", "markdown", f"{ent_id} file_language = markdown", source_class=SourceClass.VERIFIED_TOOL, source_id="codebase-indexer")
+        _add_claim("file_line_count", str(line_count), f"{ent_id} file_line_count = {line_count}", source_class=SourceClass.VERIFIED_TOOL, source_id="codebase-indexer")
+
+        # Extract H1 title + top headings & first descriptive paragraph
+        headings: list[str] = []
+        first_para = ""
+        in_code = False
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            if stripped.startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                continue
+            if stripped.startswith("#"):
+                h_txt = stripped.lstrip("#").strip()
+                if h_txt:
+                    headings.append(h_txt)
+            elif stripped and not first_para and not stripped.startswith(("---", "===", "|", ">", "!")):
+                first_para = stripped
+
+        summary_src = f"{headings[0]}: {first_para}" if headings and first_para else (headings[0] if headings else first_para)
+        if summary_src:
+            summary = _clean_line(summary_src, max_len=240)
+            _add_claim("doc_summary", summary, f"{ent_id} doc_summary = {summary}")
+
+        for h in headings[:8]:
+            clean_h = _clean_line(h, max_len=160)
+            if clean_h:
+                _add_claim("rationale_note", f"Section: {clean_h}", f"{ent_id} section = {clean_h}", kind="multi")
+
+        # Link backtick references to known code/config entities so docs & code connect structurally
+        seen_refs: set[str] = set()
+        for m in _BACKTICK_REF_RE.finditer(text):
+            token = m.group(1).strip()
+            target = doc_ref_targets.get(token)
+            if target and target not in seen_refs and target != ent_id:
+                seen_refs.add(target)
+                _add_claim(
+                    "imports_module",
+                    target,
+                    f"{ent_id} references {target} (via {token})",
+                    kind="multi",
+                    depends_on=({"entity": target, "predicate": "file_status", "op": "==", "value": "active"},),
+                )
+
+        return ExtractedFile(
+            rel_path=sf.rel_path,
+            category=sf.category,
+            sha256=sf.sha256,
+            entities=[EntitySpec(canonical_id=ent_id, entity_type="Document", aliases=(sf.rel_path,))],
+            claims=claims,
+            raw_excerpt_text="\n".join(excerpt_lines),
+        )
+
+    def _extract_polyglot(self, sf: ScannedFile) -> ExtractedFile:
+        """Use graphify.extract if installed for non-Python languages; otherwise minimal file metadata."""
+        text = sf.raw_bytes.decode("utf-8", errors="replace")
+        line_count = len(text.splitlines())
+        ent_id = f"code:file:{sf.rel_path}"
+        claims: list[ClaimSpec] = []
+        excerpt_lines: list[str] = [f"[CODEBASE_FILE] path={sf.rel_path} sha256={sf.sha256}"]
+
+        def _add_claim(
+            subj: str,
+            pred: str,
+            val: str,
+            line_text: str,
+            *,
+            label: ExtractionLabel = ExtractionLabel.EXTRACTED,
+            kind: Literal["single", "multi"] = "single",
+        ) -> None:
+            safe_line = scrub_secrets(line_text)
+            safe_val = scrub_secrets(str(val))
+            excerpt_lines.append(safe_line)
+            claims.append(
+                ClaimSpec(
+                    subject=subj,
+                    predicate=pred,
+                    value=safe_val,
+                    quote=safe_line,
+                    extraction_label=label,
+                    source_class=SourceClass.VERIFIED_TOOL,
+                    source_id="codebase-indexer",
+                    value_kind=kind,
+                )
+            )
+
+        lang = sf.abs_path.suffix.lstrip(".").lower() or "text"
+        _add_claim(ent_id, "file_sha256", sf.sha256, f"{ent_id} file_sha256 = {sf.sha256}")
+        _add_claim(ent_id, "file_status", "active", f"{ent_id} file_status = active")
+        _add_claim(ent_id, "file_language", lang, f"{ent_id} file_language = {lang}")
+        _add_claim(ent_id, "file_line_count", str(line_count), f"{ent_id} file_line_count = {line_count}")
+
+        entities: list[EntitySpec] = [EntitySpec(canonical_id=ent_id, entity_type="CodeModule", aliases=(sf.rel_path,))]
+
+        if self.use_graphify_polyglot and importlib.util.find_spec("graphify") is not None:
+            try:
+                from graphify.extract import extract as graphify_extract  # type: ignore
+
+                result = graphify_extract([sf.abs_path])
+                nodes_by_id: dict[str, dict[str, Any]] = {}
+                for n in result.get("nodes", []) or []:
+                    nid = str(n.get("id", ""))
+                    if nid:
+                        nodes_by_id[nid] = n
+                        label = str(n.get("label") or nid)
+                        sym_id = f"code:symbol:{sf.rel_path}::{label}"
+                        entities.append(EntitySpec(canonical_id=sym_id, entity_type="CodeSymbol", aliases=(f"{sf.rel_path}::{label}",)))
+                        _add_claim(ent_id, "defines_symbol", sym_id, f"{ent_id} defines_symbol {sym_id}", kind="multi")
+                        kind_str = str(n.get("kind") or "function")
+                        if kind_str not in {"module", "class", "function", "method", "async_function", "constant"}:
+                            kind_str = "function"
+                        _add_claim(sym_id, "symbol_kind", kind_str, f"{sym_id} symbol_kind = {kind_str}")
+                        _add_claim(sym_id, "file_status", "active", f"{sym_id} file_status = active")
+
+                for e in result.get("edges", []) or []:
+                    src_n = nodes_by_id.get(str(e.get("source", "")))
+                    tgt_raw = str(e.get("target", ""))
+                    rel_raw = str(e.get("relation", "")).lower()
+                    conf_raw = str(e.get("confidence", "INFERRED")).upper()
+                    lbl = ExtractionLabel.EXTRACTED if conf_raw == "EXTRACTED" else ExtractionLabel.INFERRED_WEAK
+                    subj = f"code:symbol:{sf.rel_path}::{src_n.get('label', e['source'])}" if src_n else ent_id
+                    if "import" in rel_raw:
+                        _add_claim(ent_id, "imports_module", tgt_raw, f"{ent_id} imports_module {tgt_raw}", label=lbl, kind="multi")
+                    elif "inherit" in rel_raw or "extend" in rel_raw:
+                        _add_claim(subj, "inherits_from", tgt_raw, f"{subj} inherits_from {tgt_raw}", label=lbl, kind="multi")
+                    elif "call" in rel_raw:
+                        _add_claim(subj, "calls_symbol", tgt_raw, f"{subj} calls_symbol {tgt_raw}", label=lbl, kind="multi")
+            except Exception:
+                pass
+
+        return ExtractedFile(
+            rel_path=sf.rel_path,
+            category=sf.category,
+            sha256=sf.sha256,
+            entities=entities,
+            claims=claims,
+            raw_excerpt_text="\n".join(excerpt_lines),
+        )
