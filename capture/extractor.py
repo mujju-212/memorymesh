@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from memorymesh.capture.rule_extractor import _resolve_time_phrase, extract_claims_rule_based
 from memorymesh.capture.scrub import scrub_secrets
@@ -35,9 +35,73 @@ class LLMExtractedClaim(BaseModel):
     quote: str
     assertion: bool = True
 
+    @field_validator("subject", "predicate", "value", "quote", mode="before")
+    @classmethod
+    def _coerce_scalar_str(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return str(v)
+        return v
+
+    @field_validator("assertion", mode="before")
+    @classmethod
+    def _coerce_assertion(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            low = v.strip().lower()
+            if low in {"true", "yes", "1"}:
+                return True
+            if low in {"false", "no", "0"}:
+                return False
+        return v
+
+    @field_validator("context", mode="before")
+    @classmethod
+    def _coerce_context(cls, v: Any) -> dict[str, str]:
+        if isinstance(v, dict):
+            return {
+                str(k).strip().lower(): str(val).strip()
+                for k, val in v.items()
+                if val is not None and str(val).strip()
+            }
+        return {}
+
 
 def _ws_norm(s: str) -> str:
     return " ".join(s.split())
+
+
+def _infer_code_dependencies(
+    mm: MemoryMesh,
+    text: str,
+    claim_subject: str,
+    active_code_entities: set[str],
+) -> list[dict[str, Any]]:
+    """Link chat claims mentioning indexed codebase entities via file_status == 'active'."""
+    if not active_code_entities:
+        return []
+    entities_cfg = mm.cfg.aliases.get("entities", {}) or {}
+    deps: list[dict[str, Any]] = []
+    seen_targets: set[str] = set()
+    for canon in sorted(active_code_entities):
+        if canon == claim_subject or canon in seen_targets:
+            continue
+        meta = entities_cfg.get(canon) or {}
+        candidates = [canon, *(str(a) for a in (meta.get("aliases") or []))]
+        matched = False
+        for token in candidates:
+            if len(token) < 6:
+                continue
+            if ("/" in token or "." in token or "::" in token or token[0].isupper()) and re.search(
+                rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])",
+                text,
+            ):
+                matched = True
+                break
+        if matched:
+            seen_targets.add(canon)
+            deps.append({"entity": canon, "predicate": "file_status", "op": "==", "value": "active"})
+    return deps
 
 
 def _extract_message_text(msg: dict[str, Any]) -> str:
@@ -59,36 +123,65 @@ def _extract_message_text(msg: dict[str, Any]) -> str:
 
 def extract_claims(
     text: str,
-    occurred_at: datetime | str,
+    occurred_at: datetime | str | None = None,
     role: Role = Role.DOCUMENT,
     llm_fn: Callable[[str], str] | None = None,
+    known_subjects: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract claims via optional LLM JSON extractor (T=0) or offline rule extractor."""
     if role == Role.ASSISTANT:
         return []
 
     try:
-        occ = ensure_utc(occurred_at)
+        occ = ensure_utc(occurred_at) if occurred_at is not None else datetime.now(timezone.utc)
     except (ValueError, TypeError):
         occ = datetime.now(timezone.utc)
 
     if llm_fn is None:
         return extract_claims_rule_based(text, occ, role=role)
 
+    subj_hint = ""
+    if known_subjects:
+        subj_list = ", ".join(json.dumps(s) for s in known_subjects[:12])
+        subj_hint = (
+            f"- Known canonical subjects already in this session: [{subj_list}]. "
+            "Reuse the exact canonical subject name when a fact refers to one of those projects/services instead of inventing a filename or synonym.\n"
+        )
+
     prompt = (
-        "Extract ONLY explicit factual assertions as JSON list of objects with keys: "
-        "subject, predicate, value, context, event_type, time_phrase, extraction_label, quote, assertion. "
-        "Set assertion=false for questions or hypotheticals. Use verbatim quote from text.\n\nText:\n"
+        "Extract ONLY key durable factual assertions (configs, versions, ports, hosts, owners, rate limits, environments, operational facts) as a concise JSON array (at most 8 items; return [] for trivial file-write logs, questions, or hypotheticals).\n"
+        "Each object MUST have these exact keys:\n"
+        '- "subject": entity/service/project name (e.g. "marketing_site", "inventory-api", "db-1")\n'
+        + subj_hint
+        + '- "predicate": concise snake_case attribute name (e.g. "port", "framework", "version", "rate_limit", "owner", "host", "database")\n'
+        '- "value": concise factual value string (e.g. "8080", "1.1.0", "500", "growth-team")\n'
+        '- "context": JSON object of scope dimensions like {"env": "prod"} or {"env": "staging"} (use {} if global/unspecified; NEVER a string)\n'
+        '- "event_type": "STATE" (initial/current), "UPDATE" (change/migration), or "CORRECTION" (fixing an error)\n'
+        '- "time_phrase": explicit date substring from text if present (e.g. "on 2026-12-01"), else null\n'
+        '- "extraction_label": "EXTRACTED", "INFERRED_STRONG", or "INFERRED_WEAK"\n'
+        '- "quote": short exact verbatim substring from the input text supporting this claim\n'
+        '- "assertion": boolean true for confirmed facts; false for questions, hypotheticals, negations, or unconfirmed rumors\n'
+        "Return ONLY valid JSON.\n\nText:\n"
         + text
     )
     raw_resp = llm_fn(prompt)
+    cleaned_resp = re.sub(r"<think>[\s\S]*?</think>", "", raw_resp, flags=re.I).strip()
     # Extract JSON from markdown code fences even when prose surrounds the fence
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw_resp)
-    stripped = m.group(1).strip() if m else raw_resp.strip()
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned_resp)
+    stripped = m.group(1).strip() if m else cleaned_resp
     try:
         parsed = json.loads(stripped)
     except (json.JSONDecodeError, TypeError, ValueError):
-        return []
+        # Fallback: locate outermost JSON array [...] or object {...} if wrapped in prose
+        arr_match = re.search(r"(\[[\s\S]*\])", stripped)
+        obj_match = re.search(r"(\{[\s\S]*\})", stripped)
+        candidate = arr_match.group(1) if arr_match else (obj_match.group(1) if obj_match else "")
+        try:
+            parsed = json.loads(candidate) if candidate else None
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return []
+        if parsed is None:
+            return []
     if not isinstance(parsed, list):
         parsed = parsed.get("claims", []) if isinstance(parsed, dict) else []
     if not isinstance(parsed, list):
@@ -190,15 +283,22 @@ def ingest_transcript(
                 continue
             messages.append(item)
 
-    rejected_count = sum(
-        1
-        for f in mm.store.list_facts(statuses=["REJECTED"])
-        if (ep := mm.store.get_event(f["episode_id"])) is not None and ep.agent_id == agent_id
-    )
+    rejected_count = mm.store.count_rejected_by_agent(agent_id)
 
     ingested_claims: list[dict[str, Any]] = []
     skipped_assistant = 0
     episodes_processed = 0
+    seen_subjects: list[str] = []
+    for f in mm.store.list_facts():
+        ent = str(f.get("entity_id") or "").strip()
+        if ent and ent not in seen_subjects:
+            seen_subjects.append(ent)
+
+    active_code_entities = {
+        str(f["entity_id"])
+        for f in mm.store.list_facts(predicate="file_status", statuses=["ACTIVE"])
+        if str(f.get("value", "")).lower() == "active" and str(f["entity_id"]).startswith(("code:", "doc:", "config:"))
+    }
 
     for msg in messages:
         role_str = str(msg.get("role", "DOCUMENT")).upper()
@@ -261,8 +361,20 @@ def ingest_transcript(
             role=role,
             occurred_at=occ,
         )
-        claims = extract_claims(clean_text, occ, role=role, llm_fn=llm_fn)
+        claims = extract_claims(
+            clean_text,
+            occ,
+            role=role,
+            llm_fn=llm_fn,
+            known_subjects=seen_subjects if llm_fn is not None and seen_subjects else None,
+        )
         for c in claims:
+            subj_str = str(c.get("subject") or "").strip()
+            if subj_str and subj_str not in seen_subjects:
+                seen_subjects.append(subj_str)
+            inferred_deps = _infer_code_dependencies(mm, clean_text, subj_str, active_code_entities)
+            explicit_deps = list(c.get("depends_on") or [])
+            merged_deps = explicit_deps + [d for d in inferred_deps if d not in explicit_deps]
             res = mm.remember(
                 subject=c["subject"],
                 predicate=c["predicate"],
@@ -279,6 +391,7 @@ def ingest_transcript(
                 event_type=c["event_type"],
                 extraction_label=c["extraction_label"],
                 evidence_basis=EvidenceBasis.OBSERVED if role == Role.TOOL_OUTPUT else EvidenceBasis.USER_STATED,
+                depends_on=merged_deps or None,
                 episode_id=ep_id,
                 extractor_version=c["extractor_version"],
                 auto_replay=False,
@@ -301,3 +414,70 @@ def ingest_transcript(
         "results": ingested_claims,
         "rejected": rejected_msgs,
     }
+
+
+def make_llm_extractor(
+    provider: str = "gemini",
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    timeout: float = 15.0,
+) -> Callable[..., str]:
+    """Create a pluggable HTTP LLM extractor function for Gemini, OpenAI, or Ollama.
+
+    Returns a callable compatible with ``extract_claims(..., llm_fn=...)``
+    (``(prompt) -> json_str``) and also supports direct ``(raw_text, occurred_at_iso)``
+    calls. Uses ``httpx`` (zero extra SDK dependencies).
+    """
+    import os as _os
+    import httpx as _httpx
+
+    prov = provider.strip().lower()
+    if prov not in {"gemini", "openai", "ollama"}:
+        raise ValueError(f"Unsupported LLM provider {provider!r}; expected gemini, openai, or ollama")
+    prompt_tpl = (
+        "Extract durable factual claims from the text below as a JSON array of objects "
+        "with keys: subject, predicate, value, quote, context, event_type (STATE|UPDATE|CORRECTION), "
+        "extraction_label (EXTRACTED|INFERRED_STRONG|INFERRED_WEAK|AMBIGUOUS). "
+        "Return ONLY valid JSON array.\nOccurred at: {occurred_at}\nText: {text}"
+    )
+
+    def _call(prompt_or_text: str, occurred_at_iso: str | None = None) -> str:
+        prompt = (
+            prompt_tpl.format(occurred_at=occurred_at_iso, text=prompt_or_text)
+            if occurred_at_iso is not None
+            else prompt_or_text
+        )
+        if prov == "gemini":
+            key = api_key or _os.environ.get("GEMINI_API_KEY")
+            if not key:
+                raise RuntimeError("GEMINI_API_KEY not set")
+            mdl = model or "gemini-2.0-flash"
+            url = base_url or f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
+            resp = _httpx.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=timeout)
+            resp.raise_for_status()
+            data = resp.json()
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        if prov == "openai":
+            key = api_key or _os.environ.get("OPENAI_API_KEY")
+            if not key:
+                raise RuntimeError("OPENAI_API_KEY not set")
+            mdl = model or "gpt-4o-mini"
+            url = base_url or "https://api.openai.com/v1/chat/completions"
+            resp = _httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {key}"},
+                json={"model": mdl, "messages": [{"role": "user", "content": prompt}], "temperature": 0},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"]
+        if prov == "ollama":
+            mdl = model or "llama3.2"
+            url = (base_url or "http://127.0.0.1:11434").rstrip("/") + "/api/generate"
+            resp = _httpx.post(url, json={"model": mdl, "prompt": prompt, "stream": False}, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json().get("response", "[]")
+        raise ValueError(f"Unsupported LLM provider {provider!r}; expected gemini, openai, or ollama")
+
+    return _call

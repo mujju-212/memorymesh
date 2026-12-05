@@ -18,10 +18,14 @@ def main() -> int:
     except Exception:
         pass  # payload shape varies by client version; brief does not need it
 
+    import os
     from memorymesh.cli import main as cli_main
 
     try:
-        return cli_main(["brief"])
+        argv = ["brief"]
+        if os.environ.get("MEMORYMESH_AUTO_INDEX") == "1":
+            argv.extend(["--refresh-codebase", os.environ.get("MEMORYMESH_CODEBASE_ROOT", ".")])
+        return cli_main(argv)
     except Exception as exc:  # hooks must never block the harness
         print(f"memorymesh session_start hook failed: {exc}", file=sys.stderr)
         return 0
