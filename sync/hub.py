@@ -338,6 +338,8 @@ def create_hub_app(
                         mm.store.conn.rollback()
                     raise HTTPException(status_code=500, detail=f"Replay failed: {exc}") from exc
 
+        if accepted:
+            mm._emit_alerts_for_current_state()
         return {
             "accepted_ids": accepted,
             "duplicate_ids": duplicates,

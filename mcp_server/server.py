@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import functools
 import os
+from pathlib import Path
 from typing import Any
 
 import httpx
-from mcp.server.mcpserver import MCPServer
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServerBase
+    _MCP_API_VERSION = 2
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as _MCPServerBase  # type: ignore[no-redef]
+    _MCP_API_VERSION = 1
 
 from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
 from memorymesh.core.engine import MemoryMesh
@@ -39,18 +45,24 @@ def create_mcp_server(
     db_path: str | None = None,
     agent_id: str | None = None,
     hub_url: str | None = None,
-) -> tuple[MCPServer, MemoryMesh]:
+) -> tuple[Any, MemoryMesh]:
     resolved_db = db_path or os.environ.get("MEMORYMESH_DB", "memorymesh.db")
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
     resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
 
     mm = MemoryMesh(db_path=resolved_db)
-    server = MCPServer(
-        name="memorymesh",
-        title="MemoryMesh Conflict-Aware Long-Term Memory",
-        instructions="Shared event-sourced, conflict-aware memory for AI agents.",
-    )
+    if _MCP_API_VERSION == 2:
+        server = _MCPServerBase(
+            name="memorymesh",
+            title="MemoryMesh Conflict-Aware Long-Term Memory",
+            instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+        )
+    else:
+        server = _MCPServerBase(
+            name="memorymesh",
+            instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+        )
 
     @server.tool(description="Commit a structured factual claim and get the deterministic merge decision.")
     @_structured_errors
@@ -76,11 +88,8 @@ def create_mcp_server(
                 "agent_id": resolved_agent,
                 "source_class": source_class,
             }
-        # Rate limit check on rejected claims per agent
-        rejected_count = sum(
-            1 for f in mm.store.list_facts(statuses=["REJECTED"])
-            if (mm.store.get_event(f["episode_id"]).agent_id if mm.store.get_event(f["episode_id"]) else "") == resolved_agent
-        )
+        # Rate limit check on rejected claims per agent (single SQL query)
+        rejected_count = mm.store.count_rejected_by_agent(resolved_agent)
         if rejected_count >= mm.cfg.max_rejected_per_agent:
             return {"error": "rate_limit_exceeded", "rejected_count": rejected_count}
 
@@ -182,6 +191,101 @@ def create_mcp_server(
     @_structured_errors
     def ingest_transcript(path: str) -> dict[str, Any]:
         return _ingest_transcript(mm, path, agent_id=resolved_agent)
+
+    @server.tool(description="Compare belief states between two timestamps (from_time -> to_time).")
+    @_structured_errors
+    def diff_beliefs(from_time: str, to_time: str, subject: str | None = None) -> dict[str, Any]:
+        return mm.diff(from_time=from_time, to_time=to_time, subject=subject)
+
+    @server.tool(description="Export the derived memory graph as json, mermaid, graphml, or interactive html.")
+    @_structured_errors
+    def export_graph(
+        fmt: str = "json",
+        subject: str | None = None,
+        as_of: str | None = None,
+        include_historical: bool = False,
+        layer: str = "all",
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        content = mm.export_graph(
+            fmt=fmt,
+            subject=subject,
+            as_of=as_of,
+            include_historical=include_historical,
+            layer=layer,
+        )
+        if output_path:
+            cwd = Path.cwd().resolve()
+            dest = (cwd / output_path).resolve() if not Path(output_path).is_absolute() else Path(output_path).resolve()
+            if not dest.is_relative_to(cwd):
+                raise PermissionError(f"output_path must stay inside working directory {cwd}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+            return {"format": fmt, "output_path": str(dest), "bytes": len(content.encode("utf-8"))}
+        return {"format": fmt, "content": content}
+
+    @server.tool(description="Initialize or incrementally index a codebase into bi-temporal memory.")
+    @_structured_errors
+    def index_codebase(
+        path: str = ".",
+        update_only: bool = True,
+        include_docs: bool = True,
+        git_history: int = 0,
+        exclude: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if update_only and mm.store.list_code_manifest(include_deleted=False):
+            return mm.update_codebase(path, include_docs=include_docs, exclude=exclude)
+        return mm.init_codebase(path, include_docs=include_docs, exclude=exclude, git_history=git_history)
+
+    @server.tool(description="Analyze graph communities, god nodes, code-chat bridges, and k-hop neighborhood.")
+    @_structured_errors
+    def graph_insights(
+        subject: str | None = None,
+        layer: str = "all",
+        as_of: str | None = None,
+        hops: int = 2,
+        include_historical: bool = False,
+    ) -> dict[str, Any]:
+        return mm.analyze_graph(
+            as_of=as_of,
+            layer=layer,
+            include_historical=include_historical,
+            subject=subject,
+            hops=hops,
+        )
+
+    @server.tool(description="Ask a natural-language question against bi-temporal context-aware memory.")
+    @_structured_errors
+    def ask(question: str) -> dict[str, Any]:
+        return mm.ask(question=question, agent_id=resolved_agent)
+
+    @server.tool(description="Admin-only: promote an unmapped predicate into the active schema.")
+    @_structured_errors
+    def promote_predicate(
+        name: str,
+        cardinality: str = "single",
+        value_type: str = "string",
+        aliases: list[str] | None = None,
+        half_life_days: float | None = None,
+    ) -> dict[str, Any]:
+        return mm.promote_predicate(
+            name=name,
+            cardinality=cardinality,
+            value_type=value_type,
+            aliases=aliases,
+            half_life_days=half_life_days,
+            admin_agent_id=resolved_agent,
+        )
+
+    @server.tool(description="Admin-only: bind a new alias to a canonical entity.")
+    @_structured_errors
+    def register_alias(canonical_entity: str, alias: str, entity_type: str = "Unknown") -> dict[str, Any]:
+        return mm.register_alias(
+            canonical_entity=canonical_entity,
+            alias=alias,
+            entity_type=entity_type,
+            admin_agent_id=resolved_agent,
+        )
 
     return server, mm
 

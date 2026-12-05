@@ -28,7 +28,16 @@ def _agent(args: argparse.Namespace) -> str:
 def cmd_brief(args: argparse.Namespace) -> int:
     from memorymesh.capture.hooks.brief import run_brief
 
-    print(run_brief(db=_db(args), subjects=args.subjects, env=args.env, max_tokens=args.max_tokens, agent_id=_agent(args)))
+    print(
+        run_brief(
+            db=_db(args),
+            subjects=args.subjects,
+            env=args.env,
+            max_tokens=args.max_tokens,
+            agent_id=_agent(args),
+            refresh_codebase=args.refresh_codebase,
+        )
+    )
     return 0
 
 
@@ -162,6 +171,208 @@ def cmd_list_disputes(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_resolve(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.resolve_dispute(
+            winner_claim_id=args.winner,
+            loser_claim_ids=args.losers,
+            reason=args.reason,
+            resolver_agent_id=_agent(args),
+        )
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_retract(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.retract_episode(
+            episode_id=args.episode_id,
+            reason=args.reason,
+            retracted_by=_agent(args),
+        )
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_forget(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.forget_episode(
+            episode_id=args.episode_id,
+            reason=args.reason,
+            redacted_by=_agent(args),
+        )
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.diff(from_time=args.from_time, to_time=args.to_time, subject=args.subject)
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        out = mm.export_graph(
+            fmt=args.format,
+            subject=args.subject,
+            as_of=args.as_of,
+            include_historical=args.include_historical,
+            layer=args.layer,
+            title=args.title,
+        )
+    finally:
+        mm.close()
+    if args.out:
+        Path(args.out).write_text(out, encoding="utf-8")
+        print(f"Exported {args.format} graph to {args.out}")
+    else:
+        print(out)
+    return 0
+
+
+def cmd_ask(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.ask(args.question, agent_id=_agent(args))
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_review_queue(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        print(json.dumps(mm.store.list_review_queue(), indent=2, default=str))
+    finally:
+        mm.close()
+    return 0
+
+
+def cmd_promote_predicate(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.promote_predicate(
+            name=args.name,
+            cardinality=args.cardinality,
+            value_type=args.value_type,
+            aliases=args.alias or [],
+            half_life_days=args.half_life_days,
+            admin_agent_id=_agent(args),
+        )
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_register_alias(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.register_alias(
+            canonical_entity=args.entity,
+            alias=args.alias,
+            entity_type=args.entity_type,
+            admin_agent_id=_agent(args),
+        )
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_init_codebase(args: argparse.Namespace) -> int:
+    from memorymesh.codebase.indexer import CodebaseIndexer
+
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        indexer = CodebaseIndexer(
+            mm,
+            include_docs=not args.no_docs,
+            exclude=args.exclude,
+            use_default_excludes=not args.no_default_excludes,
+        )
+        res = indexer.init_or_update(
+            args.path,
+            update_only=args.update,
+            subpaths=args.subpath,
+            git_history=args.git_history,
+        ).to_dict()
+        print(json.dumps(res, indent=2, default=str))
+        if args.watch:
+            def _on_update(rep: Any) -> None:
+                print(json.dumps(rep.to_dict(), default=str), flush=True)
+
+            try:
+                indexer.watch(args.path, interval_s=args.interval, on_update=_on_update)
+            except KeyboardInterrupt:
+                pass
+    finally:
+        mm.close()
+    return 0
+
+
+def cmd_graph_stats(args: argparse.Namespace) -> int:
+    mm = MemoryMesh(db_path=_db(args))
+    try:
+        res = mm.analyze_graph(
+            as_of=args.as_of,
+            layer=args.layer,
+            include_historical=args.include_historical,
+            subject=args.subject,
+            hops=args.hops,
+            top_k=args.top_k,
+        )
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
+def cmd_install_hooks(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    hooks_dir = repo / ".git" / "hooks"
+    if not hooks_dir.is_dir():
+        print(f"error: git hooks directory not found at {hooks_dir}", file=sys.stderr)
+        return 2
+    hook_path = hooks_dir / "post-commit"
+    marker = "# MemoryMesh codebase post-commit hook"
+    db_resolved = Path(_db(args)).resolve()
+    snippet = (
+        f"\n{marker}\n"
+        f'"{sys.executable}" -m memorymesh.cli --db "{db_resolved}" index "{repo}" --update >/dev/null 2>&1 || true\n'
+    )
+    if hook_path.exists():
+        existing = hook_path.read_text(encoding="utf-8", errors="replace")
+        if marker in existing:
+            print(json.dumps({"status": "already_installed", "hook_path": str(hook_path)}, indent=2))
+            return 0
+        hook_path.write_text(existing.rstrip() + "\n" + snippet, encoding="utf-8")
+    else:
+        hook_path.write_text("#!/bin/sh\n" + snippet, encoding="utf-8")
+    try:
+        hook_path.chmod(hook_path.stat().st_mode | 0o111)
+    except OSError:
+        pass
+    print(json.dumps({"status": "installed", "hook_path": str(hook_path)}, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memorymesh", description="MemoryMesh conflict-aware long-term memory CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -175,6 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subjects", nargs="+", default=["Server A", "db-1", "api-gateway"])
     p.add_argument("--env", default=None, help="Optional env context filter")
     p.add_argument("--max-tokens", type=int, default=800)
+    p.add_argument("--refresh-codebase", default=None, help="Incremental repo refresh path before printing brief")
     p.set_defaults(func=cmd_brief)
 
     p = sub.add_parser("capture", help="Capture a session transcript into memory (hook path C)")
@@ -246,6 +458,96 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("list-disputes", help="List open disputes and the review queue")
     add_db(p)
     p.set_defaults(func=cmd_list_disputes)
+
+    p = sub.add_parser("resolve", help="Admin-only: resolve an open dispute")
+    add_db(p)
+    p.add_argument("--winner", required=True, help="Winning claim_id")
+    p.add_argument("--losers", nargs="+", required=True, help="Losing claim_ids")
+    p.add_argument("--reason", required=True)
+    p.set_defaults(func=cmd_resolve)
+
+    p = sub.add_parser("retract", help="Admin-only: retract an episode and replay")
+    add_db(p)
+    p.add_argument("--episode-id", required=True)
+    p.add_argument("--reason", required=True)
+    p.set_defaults(func=cmd_retract)
+
+    p = sub.add_parser("forget", help="Admin-only: tombstone/redact an episode")
+    add_db(p)
+    p.add_argument("--episode-id", required=True)
+    p.add_argument("--reason", required=True)
+    p.set_defaults(func=cmd_forget)
+
+    p = sub.add_parser("diff", help="Compare belief state between two timestamps")
+    add_db(p)
+    p.add_argument("--from", dest="from_time", required=True, help="Start ISO timestamp")
+    p.add_argument("--to", dest="to_time", required=True, help="End ISO timestamp")
+    p.add_argument("--subject", default=None)
+    p.set_defaults(func=cmd_diff)
+
+    p = sub.add_parser("export", help="Export memory graph (json, mermaid, graphml, html)")
+    add_db(p)
+    p.add_argument("--format", default="json", choices=["json", "mermaid", "graphml", "html"])
+    p.add_argument("--subject", default=None)
+    p.add_argument("--as-of", default=None, help="Optional bi-temporal as_of ISO timestamp (HTML export)")
+    p.add_argument("--include-historical", action="store_true", help="Include historical facts/edges in HTML export")
+    p.add_argument("--layer", default="all", choices=["all", "code", "doc", "config", "chat", "external"])
+    p.add_argument("--title", default="MemoryMesh Unified Knowledge Graph")
+    p.add_argument("--out", default=None, help="Optional output file path")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("ask", help="Ask a natural-language question against memory")
+    add_db(p)
+    p.add_argument("question", help="Plain-English question")
+    p.set_defaults(func=cmd_ask)
+
+    p = sub.add_parser("review-queue", help="List items pending schema/entity review")
+    add_db(p)
+    p.set_defaults(func=cmd_review_queue)
+
+    p = sub.add_parser("promote-predicate", help="Admin-only: promote an unmapped predicate")
+    add_db(p)
+    p.add_argument("--name", required=True)
+    p.add_argument("--cardinality", default="single", choices=["single", "multi"])
+    p.add_argument("--type", dest="value_type", default="string", choices=["string", "semver", "int", "quantity", "bool"])
+    p.add_argument("--alias", action="append", default=None)
+    p.add_argument("--half-life-days", type=float, default=None)
+    p.set_defaults(func=cmd_promote_predicate)
+
+    p = sub.add_parser("register-alias", help="Admin-only: bind a new alias to a canonical entity")
+    add_db(p)
+    p.add_argument("--entity", required=True)
+    p.add_argument("--alias", required=True)
+    p.add_argument("--entity-type", default="Unknown")
+    p.set_defaults(func=cmd_register_alias)
+
+    p = sub.add_parser("init-codebase", aliases=["index"], help="Initialize or incrementally update codebase memory")
+    add_db(p)
+    p.add_argument("path", nargs="?", default=".", help="Repository path to index")
+    p.add_argument("--update", action="store_true", help="Run incremental hash delta update only")
+    p.add_argument("--watch", action="store_true", help="Watch repository for edits and re-index continuously")
+    p.add_argument("--interval", type=float, default=2.0, help="Watch polling interval in seconds")
+    p.add_argument("--git-history", type=int, default=0, help="Replay last N git commits chronologically first")
+    p.add_argument("--exclude", action="append", default=None, help="Additional ignore glob pattern (repeatable)")
+    p.add_argument("--subpath", action="append", default=None, help="Limit indexing/deletion tracking to subpath")
+    p.add_argument("--no-docs", action="store_true", help="Skip Markdown documentation extraction")
+    p.add_argument("--no-default-excludes", action="store_true", help="Disable default ignore directories")
+    p.set_defaults(func=cmd_init_codebase)
+
+    p = sub.add_parser("graph-stats", aliases=["insights"], help="Inspect communities, god nodes, and code-chat bridges")
+    add_db(p)
+    p.add_argument("--subject", default=None)
+    p.add_argument("--layer", default="all", choices=["all", "code", "doc", "config", "chat", "external"])
+    p.add_argument("--as-of", default=None)
+    p.add_argument("--include-historical", action="store_true")
+    p.add_argument("--hops", type=int, default=2)
+    p.add_argument("--top-k", type=int, default=10)
+    p.set_defaults(func=cmd_graph_stats)
+
+    p = sub.add_parser("install-hooks", help="Install opt-in git post-commit hook for incremental codebase sync")
+    add_db(p)
+    p.add_argument("--repo", default=".", help="Git repository root path")
+    p.set_defaults(func=cmd_install_hooks)
 
     return parser
 

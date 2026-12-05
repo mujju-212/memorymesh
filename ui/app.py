@@ -10,6 +10,7 @@ from typing import Any
 import networkx as nx
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.entities import EntityResolver
@@ -420,6 +421,7 @@ def main() -> None:
         "4. Disputes & Review",
         "5. Sources & Agents",
         "6. Eval Results",
+        "7. Codebase & Explorer",
     ])
 
     with tabs[0]:
@@ -607,6 +609,78 @@ def main() -> None:
                 st.json(ext_res)
             except Exception as exc:
                 st.error(f"Extractor evaluation failed: {exc}")
+
+    with tabs[6]:
+        st.subheader("Unified Codebase Intelligence & Interactive Graph Explorer")
+        c_idx1, c_idx2, c_idx3 = st.columns([3, 1, 1])
+        repo_path_in = c_idx1.text_input("Repository Path", value=".", key="cb_repo_path")
+        idx_include_docs = c_idx2.checkbox("Include Docs/Config", value=True, key="cb_inc_docs")
+        idx_git_hist = c_idx3.number_input("Git History Commits", min_value=0, max_value=100, value=0, key="cb_git_hist")
+
+        b_init, b_upd = st.columns(2)
+        if b_init.button("Initialize Codebase Index", key="btn_cb_init"):
+            try:
+                rep = mm.init_codebase(
+                    repo_path_in,
+                    include_docs=idx_include_docs,
+                    git_history=int(idx_git_hist),
+                )
+                st.success(
+                    f"Indexed! added={rep['files_added']} modified={rep['files_modified']} "
+                    f"claims={rep['claims_emitted']} entities={rep['entities_registered']}"
+                )
+                st.json(rep)
+            except Exception as exc:
+                st.error(f"Codebase init failed: {exc}")
+        if b_upd.button("Incremental Update", key="btn_cb_update"):
+            try:
+                rep = mm.update_codebase(repo_path_in, include_docs=idx_include_docs)
+                st.success(
+                    f"Updated! added={rep['files_added']} modified={rep['files_modified']} "
+                    f"deleted={rep['files_deleted']} claims={rep['claims_emitted']} retractions={rep['retractions_emitted']}"
+                )
+                st.json(rep)
+            except Exception as exc:
+                st.error(f"Codebase update failed: {exc}")
+
+        f_c1, f_c2, f_c3 = st.columns([2, 2, 1])
+        viz_layer = f_c1.selectbox("Layer", ["all", "code", "doc", "config", "chat", "external"], index=0, key="cb_viz_layer")
+        viz_as_of = f_c2.text_input("as_of Timestamp (Optional ISO UTC)", "", key="cb_viz_as_of")
+        viz_hist = f_c3.checkbox("Include Historical", value=True, key="cb_viz_hist")
+
+        insights = mm.analyze_graph(
+            as_of=viz_as_of.strip() or None,
+            layer=viz_layer,
+            include_historical=viz_hist,
+        )
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Indexed Files", len(mm.store.list_code_manifest(include_deleted=False)))
+        m2.metric("Graph Nodes", insights["summary"]["total_nodes"])
+        m3.metric("Communities", insights["summary"]["communities"])
+        m4.metric("Disputed Nodes", insights["summary"]["disputed_nodes"])
+        m5.metric("Cascade Alerts", insights["summary"]["cascade_alert_nodes"])
+
+        html_doc = mm.export_graph(
+            fmt="html",
+            as_of=viz_as_of.strip() or None,
+            include_historical=viz_hist,
+            layer=viz_layer,
+        )
+        st.download_button(
+            "Download Interactive HTML Graph",
+            data=html_doc,
+            file_name="memorymesh_knowledge_graph.html",
+            mime="text/html",
+        )
+        components.html(html_doc, height=700, scrolling=True)
+
+        c_left, c_right = st.columns(2)
+        with c_left:
+            st.markdown("**God Nodes (Architectural Hubs)**")
+            st.dataframe(insights.get("god_nodes", []), use_container_width=True)
+        with c_right:
+            st.markdown("**Cross-Community / Code↔Chat Bridges**")
+            st.dataframe(insights.get("bridges", []), use_container_width=True)
 
 
 if __name__ == "__main__":
