@@ -10,32 +10,12 @@ from datetime import datetime, timezone
 from memorymesh.context import reader
 from memorymesh.context.reader import Dispute, Fact
 from memorymesh.locate import Located, project_row
+from memorymesh.scan.injection import is_suspicious
+from memorymesh.scan.predicates import PREDICATES
 from memorymesh.scope_sql import subject_visible
 from memorymesh.tokens import estimate_tokens, truncate_to_tokens
 
-SCANNER_PREDICATES = frozenset(
-    {
-        "project_name",
-        "project_version",
-        "python_requires",
-        "build_backend",
-        "license",
-        "entrypoint",
-        "tool_configured",
-        "dependency_spec",
-        "requirements_spec",
-        "python_version_pin",
-        "docker_base_image",
-        "compose_image",
-        "ci_configured",
-        "ci_python_matrix",
-        "ci_test_command",
-        "make_target_command",
-        "env_var_declared",
-        "exposes_port",
-        "publishes_port",
-    }
-)
+SCANNER_PREDICATES = frozenset(PREDICATES.keys())
 DEAD_STATUSES = {
     "HISTORICAL",
     "RETRACTED",
@@ -341,7 +321,13 @@ def gather(
     try:
         if mesh is not None:
             try:
-                inp.disputes = [d for d in reader.list_disputes(mesh) if visible(d.subject)]
+                inp.disputes = [
+                    d
+                    for d in reader.list_disputes(mesh)
+                    if visible(d.subject)
+                    and not is_suspicious(d.subject)
+                    and not any(is_suspicious(o) for o in d.options)
+                ]
             except Exception as e:
                 diag.append(f"disputes: {e}")
             facts: list[Fact] = []
@@ -350,6 +336,48 @@ def gather(
                     facts = reader.normalize_beliefs(
                         reader.recall(mesh, query, fact_limit * 3, sf)
                     )
+                    if hasattr(mesh, "store") and hasattr(mesh.store, "search_fts") and hasattr(mesh.store, "list_facts"):
+                        try:
+                            from memorymesh.codegraph.store import CodeGraphStore
+                            from memorymesh.search.hybrid import VectorIndex, hybrid_search
+
+                            file_mentions = re.findall(r"[\w./-]+\.py\b", query)
+                            nearby = CodeGraphStore(loc.db_path).nearby_fact_ids(pid, file_mentions) if file_mentions else []
+                            vi = VectorIndex(loc.db_path)
+                            vi.sync_from_facts(mesh.store.list_facts())
+                            hyb = hybrid_search(
+                                mesh,
+                                vi,
+                                query,
+                                limit=fact_limit * 2,
+                                scope_filter=sf,
+                                extra_fact_ids=nearby,
+                            )
+                            hyb_facts = [
+                                Fact(
+                                    subject=str(f["entity_id"]),
+                                    predicate=str(f["predicate"]),
+                                    value=str(f["value"]),
+                                    confidence=float(f.get("confidence", 0.0)),
+                                    valid_from=f.get("valid_from"),
+                                    status=f.get("status"),
+                                    claim_id=f.get("fact_id"),
+                                )
+                                for f in hyb
+                            ]
+                            seen_keys = {
+                                (hf.claim_id or f"{hf.subject}|{hf.predicate}|{hf.value}")
+                                for hf in hyb_facts
+                            }
+                            merged = list(hyb_facts)
+                            for bf in facts:
+                                key = bf.claim_id or f"{bf.subject}|{bf.predicate}|{bf.value}"
+                                if key not in seen_keys:
+                                    seen_keys.add(key)
+                                    merged.append(bf)
+                            facts = merged
+                        except Exception as e:
+                            diag.append(f"hybrid_search fallback: {e}")
                 else:
                     text, facts = reader.brief(mesh, sf)
                     if text and not facts and len(loc.projects) <= 1:
@@ -364,6 +392,9 @@ def gather(
                 if visible(f.subject)
                 and f.predicate not in SCANNER_PREDICATES
                 and (f.status or "").upper() not in DEAD_STATUSES
+                and not is_suspicious(f.value)
+                and not is_suspicious(f.subject)
+                and not is_suspicious(f.predicate)
             ]
             inp.facts = (facts if query else rank_facts(facts))[:fact_limit]
     finally:

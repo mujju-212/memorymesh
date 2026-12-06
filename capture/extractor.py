@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from memorymesh.capture.rule_extractor import _resolve_time_phrase, extract_claims_rule_based
 from memorymesh.capture.scrub import scrub_secrets
 from memorymesh.core.engine import MemoryMesh
+from memorymesh.scan.injection import is_suspicious
 from memorymesh.core.events import (
     EventType,
     EvidenceBasis,
@@ -331,6 +332,10 @@ def ingest_transcript(
         except ValueError:
             rejected_msgs.append({"error": "invalid_source_class", "source_class": src_cls_str})
             continue
+
+        if is_suspicious(clean_text):
+            src_cls = SourceClass.EXTERNAL_UNTRUSTED
+            role = Role.WEB
 
         if not mm.trust_engine.is_source_class_allowed(agent_id, src_cls):
             rejected_msgs.append(
