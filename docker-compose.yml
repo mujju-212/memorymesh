@@ -1,0 +1,13 @@
+services:
+  hub:
+    build: .
+    restart: unless-stopped
+    environment:
+      MEMORYMESH_DB: /data/hub.db
+      MEMORYMESH_HUB_TOKEN: ${MEMORYMESH_HUB_TOKEN:?set a long random token}
+    volumes:
+      - hub-data:/data
+    ports:
+      - "127.0.0.1:8765:8765"
+volumes:
+  hub-data:

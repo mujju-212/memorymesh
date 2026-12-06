@@ -1,0 +1,9 @@
+.git
+*.db*
+.venv
+__pycache__
+.memorymesh
+.pytest_cache
+.hypothesis
+.benchmarks
+*.egg-info

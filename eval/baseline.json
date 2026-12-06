@@ -1,0 +1,2212 @@
+{
+  "full_eval": {
+    "generated_benchmark": [
+      {
+        "system": "B1_append_only",
+        "total": 320,
+        "correct": 38,
+        "accuracy": 0.1187,
+        "accuracy_ci95": [
+          0.0878,
+          0.1588
+        ],
+        "stale_leaks": 245,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.928,
+        "stale_ci95": [
+          0.8903,
+          0.9534
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 0.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 1.262,
+        "p95_ms": 3.066,
+        "by_category": {
+          "backfill": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "echo_defense": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoning": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "polarity_negation": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          }
+        }
+      },
+      {
+        "system": "B2_last_write_wins",
+        "total": 320,
+        "correct": 76,
+        "accuracy": 0.2375,
+        "accuracy_ci95": [
+          0.1942,
+          0.2871
+        ],
+        "stale_leaks": 189,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.7159,
+        "stale_ci95": [
+          0.6587,
+          0.7669
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 0.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 1.385,
+        "p95_ms": 3.034,
+        "by_category": {
+          "backfill": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "echo_defense": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoning": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "polarity_negation": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "B3_max_timestamp",
+        "total": 320,
+        "correct": 95,
+        "accuracy": 0.2969,
+        "accuracy_ci95": [
+          0.2495,
+          0.3491
+        ],
+        "stale_leaks": 170,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.6439,
+        "stale_ci95": [
+          0.5845,
+          0.6993
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 0.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 1.362,
+        "p95_ms": 3.126,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "echo_defense": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoning": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "polarity_negation": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh (no_trust_gate)",
+        "total": 320,
+        "correct": 226,
+        "accuracy": 0.7063,
+        "accuracy_ci95": [
+          0.6541,
+          0.7535
+        ],
+        "stale_leaks": 19,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.072,
+        "stale_ci95": [
+          0.0466,
+          0.1097
+        ],
+        "dispute_precision": 0.4318,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 20.398,
+        "p95_ms": 25.184,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "echo_defense": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "poisoning": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh (no_cascade)",
+        "total": 320,
+        "correct": 282,
+        "accuracy": 0.8812,
+        "accuracy_ci95": [
+          0.8412,
+          0.9122
+        ],
+        "stale_leaks": 38,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.1439,
+        "stale_ci95": [
+          0.1067,
+          0.1914
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 9.636,
+        "p95_ms": 22.482,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "echo_defense": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoning": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh (no_disputed_state)",
+        "total": 320,
+        "correct": 263,
+        "accuracy": 0.8219,
+        "accuracy_ci95": [
+          0.7762,
+          0.8599
+        ],
+        "stale_leaks": 38,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.1439,
+        "stale_ci95": [
+          0.1067,
+          0.1914
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 0.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 11.219,
+        "p95_ms": 32.387,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "echo_defense": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoning": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh (no_update_revision_split)",
+        "total": 320,
+        "correct": 302,
+        "accuracy": 0.9437,
+        "accuracy_ci95": [
+          0.9128,
+          0.9641
+        ],
+        "stale_leaks": 18,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.0682,
+        "stale_ci95": [
+          0.0436,
+          0.1052
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 22.128,
+        "p95_ms": 41.866,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "echo_defense": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoning": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh (no_bitemporal)",
+        "total": 320,
+        "correct": 302,
+        "accuracy": 0.9437,
+        "accuracy_ci95": [
+          0.9128,
+          0.9641
+        ],
+        "stale_leaks": 18,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.0682,
+        "stale_ci95": [
+          0.0436,
+          0.1052
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 29.374,
+        "p95_ms": 44.818,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 0,
+            "total": 18,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1759
+            ]
+          },
+          "cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "echo_defense": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoning": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh (no_echo_defense)",
+        "total": 320,
+        "correct": 301,
+        "accuracy": 0.9406,
+        "accuracy_ci95": [
+          0.9091,
+          0.9617
+        ],
+        "stale_leaks": 19,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.072,
+        "stale_ci95": [
+          0.0466,
+          0.1097
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 0.6667,
+        "minimal_change_violations": 0,
+        "p50_ms": 21.05,
+        "p95_ms": 36.574,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "echo_defense": {
+            "hits": 0,
+            "total": 19,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.1682
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoning": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh",
+        "total": 320,
+        "correct": 320,
+        "accuracy": 1.0,
+        "accuracy_ci95": [
+          0.9881,
+          1.0
+        ],
+        "stale_leaks": 0,
+        "stale_total": 264,
+        "stale_leakage_rate": 0.0,
+        "stale_ci95": [
+          0.0,
+          0.0143
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 21.595,
+        "p95_ms": 36.704,
+        "by_category": {
+          "backfill": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "bitemporal_known_at": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "echo_defense": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "hierarchical_scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "multi_hop_cascade": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_dispute": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "near_threshold_reject": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoned_correction": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "poisoning": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "polarity_negation": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "refinement": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "revision_as_of": {
+            "hits": 18,
+            "total": 18,
+            "rate": 1.0,
+            "ci95": [
+              0.8241,
+              1.0
+            ]
+          },
+          "scope": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          },
+          "update": {
+            "hits": 19,
+            "total": 19,
+            "rate": 1.0,
+            "ci95": [
+              0.8318,
+              1.0
+            ]
+          }
+        }
+      }
+    ],
+    "held_out_benchmark": [
+      {
+        "system": "B1_append_only",
+        "total": 64,
+        "correct": 16,
+        "accuracy": 0.25,
+        "accuracy_ci95": [
+          0.1601,
+          0.3682
+        ],
+        "stale_leaks": 32,
+        "stale_total": 32,
+        "stale_leakage_rate": 1.0,
+        "stale_ci95": [
+          0.8928,
+          1.0
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 5.009,
+        "p95_ms": 7.611,
+        "by_category": {
+          "echo_inferred_recall": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "entity_ambiguity": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "forget_episode": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "known_at": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "polarity_poison": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "retract_episode": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "trust_spoof": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "unit_equiv": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          }
+        }
+      },
+      {
+        "system": "B2_last_write_wins",
+        "total": 64,
+        "correct": 16,
+        "accuracy": 0.25,
+        "accuracy_ci95": [
+          0.1601,
+          0.3682
+        ],
+        "stale_leaks": 32,
+        "stale_total": 32,
+        "stale_leakage_rate": 1.0,
+        "stale_ci95": [
+          0.8928,
+          1.0
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 4.213,
+        "p95_ms": 6.853,
+        "by_category": {
+          "echo_inferred_recall": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "entity_ambiguity": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "forget_episode": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "known_at": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "polarity_poison": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "retract_episode": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "trust_spoof": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "unit_equiv": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          }
+        }
+      },
+      {
+        "system": "B3_max_timestamp",
+        "total": 64,
+        "correct": 16,
+        "accuracy": 0.25,
+        "accuracy_ci95": [
+          0.1601,
+          0.3682
+        ],
+        "stale_leaks": 32,
+        "stale_total": 32,
+        "stale_leakage_rate": 1.0,
+        "stale_ci95": [
+          0.8928,
+          1.0
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 4.951,
+        "p95_ms": 10.485,
+        "by_category": {
+          "echo_inferred_recall": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "entity_ambiguity": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "forget_episode": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "known_at": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "polarity_poison": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "retract_episode": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "trust_spoof": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          },
+          "unit_equiv": {
+            "hits": 0,
+            "total": 8,
+            "rate": 0.0,
+            "ci95": [
+              0.0,
+              0.3244
+            ]
+          }
+        }
+      },
+      {
+        "system": "MemoryMesh",
+        "total": 64,
+        "correct": 64,
+        "accuracy": 1.0,
+        "accuracy_ci95": [
+          0.9434,
+          1.0
+        ],
+        "stale_leaks": 0,
+        "stale_total": 32,
+        "stale_leakage_rate": 0.0,
+        "stale_ci95": [
+          0.0,
+          0.1072
+        ],
+        "dispute_precision": 1.0,
+        "dispute_recall": 1.0,
+        "minimal_change_violations": 0,
+        "p50_ms": 21.361,
+        "p95_ms": 33.261,
+        "by_category": {
+          "echo_inferred_recall": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "entity_ambiguity": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "forget_episode": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "known_at": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "polarity_poison": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "retract_episode": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "trust_spoof": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          },
+          "unit_equiv": {
+            "hits": 8,
+            "total": 8,
+            "rate": 1.0,
+            "ci95": [
+              0.6756,
+              1.0
+            ]
+          }
+        }
+      }
+    ],
+    "tau_sensitivity": [
+      {
+        "tau": 0.05,
+        "hits": 301,
+        "total": 320,
+        "accuracy": 0.9406,
+        "ci95": [
+          0.9091,
+          0.9617
+        ]
+      },
+      {
+        "tau": 0.1,
+        "hits": 301,
+        "total": 320,
+        "accuracy": 0.9406,
+        "ci95": [
+          0.9091,
+          0.9617
+        ]
+      },
+      {
+        "tau": 0.15,
+        "hits": 320,
+        "total": 320,
+        "accuracy": 1.0,
+        "ci95": [
+          0.9881,
+          1.0
+        ]
+      },
+      {
+        "tau": 0.25,
+        "hits": 301,
+        "total": 320,
+        "accuracy": 0.9406,
+        "ci95": [
+          0.9091,
+          0.9617
+        ]
+      }
+    ]
+  },
+  "extractor_eval": {
+    "samples": 64,
+    "tp": 44,
+    "fp": 0,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0
+  }
+}

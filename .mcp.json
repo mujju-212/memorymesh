@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "memorymesh": {
+      "command": "python",
+      "args": ["-m", "memorymesh.mcp_server.server"],
+      "env": {
+        "MEMORYMESH_DB": "memorymesh.db",
+        "MEMORYMESH_AGENT_ID": "claude-code@laptop",
+        "MEMORYMESH_HUB_URL": ""
+      }
+    }
+  }
+}
