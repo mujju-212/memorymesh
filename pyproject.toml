@@ -26,6 +26,7 @@ memorymesh = "memorymesh.cli:main"
 [project.optional-dependencies]
 ui = ["streamlit>=1.35", "plotly>=5.20"]
 mcp = ["mcp>=1.0"]
+search = ["fastembed>=0.3"]
 all = ["streamlit>=1.35", "plotly>=5.20", "mcp>=1.0"]
 dev = [
     "pytest>=8.0",
@@ -40,6 +41,7 @@ packages = [
     "memorymesh.capture.hooks",
     "memorymesh.capture.snippets",
     "memorymesh.codebase",
+    "memorymesh.codegraph",
     "memorymesh.config",
     "memorymesh.context",
     "memorymesh.core",
@@ -48,6 +50,7 @@ packages = [
     "memorymesh.mcp_server",
     "memorymesh.scan",
     "memorymesh.scan.scanners",
+    "memorymesh.search",
     "memorymesh.sync",
     "memorymesh.ui",
 ]
