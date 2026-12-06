@@ -243,9 +243,17 @@ def ingest_transcript(
     transcript_path: str | Path,
     agent_id: str = "claude-code@laptop",
     llm_fn: Callable[[str], str] | None = None,
+    occurred_at: datetime | str | None = None,
 ) -> dict[str, Any]:
     """Parse JSONL/JSON transcript, scrub secrets, skip assistant turns, and ingest claims."""
     p = Path(transcript_path)
+    if occurred_at is not None:
+        default_occ = iso_utc(ensure_utc(occurred_at))
+    else:
+        try:
+            default_occ = iso_utc(datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc))
+        except OSError:
+            default_occ = iso_utc(datetime.now(timezone.utc))
     raw = p.read_text(encoding="utf-8")
     messages: list[dict[str, Any]] = []
     rejected_msgs: list[dict[str, Any]] = []
@@ -346,12 +354,12 @@ def ingest_transcript(
 
         episodes_processed += 1
 
-        occ_raw = msg.get("occurred_at") or msg.get("timestamp") or "2026-01-01T00:00:00Z"
+        occ_raw = msg.get("occurred_at") or msg.get("timestamp") or default_occ
         try:
             ensure_utc(occ_raw)
             occ = occ_raw
         except (ValueError, TypeError):
-            occ = "2026-01-01T00:00:00Z"
+            occ = default_occ
 
         ep_id = mm.add_episode(
             raw_text=clean_text,

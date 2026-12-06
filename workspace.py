@@ -1,0 +1,297 @@
+"""Workspace and project model (filesystem only, no database access)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tomllib
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Iterable, Mapping, Optional, Protocol
+
+MM_DIRNAME = ".memorymesh"
+WORKSPACE_FILE = "workspace.toml"
+PROJECT_FILE = "project.toml"
+DB_FILENAME = "memory.db"
+FORMAT_VERSION = 1
+
+DEFAULT_IGNORE: tuple[str, ...] = (
+    ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "node_modules",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "dist", "build",
+    MM_DIRNAME,
+)
+
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+class WorkspaceError(Exception):
+    """Invalid workspace or project operation."""
+
+
+# --------------------------------------------------------------------- ids
+def slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", text.strip().lower()).strip("-_")
+    return slug[:63].strip("-_") or "project"
+
+
+def validate_id(value: str, what: str = "id") -> str:
+    if not isinstance(value, str) or not _ID_RE.match(value):
+        raise WorkspaceError(
+            f"invalid {what} {value!r}: use lowercase letters, digits, '-' or '_' (max 63 chars)"
+        )
+    return value
+
+
+# ------------------------------------------------------------------ models
+@dataclass(frozen=True)
+class Workspace:
+    root: Path
+    workspace_id: str
+
+    @property
+    def mm_dir(self) -> Path:
+        return self.root / MM_DIRNAME
+
+    @property
+    def db_path(self) -> Path:
+        return self.mm_dir / DB_FILENAME
+
+
+def resolve_project_path(ws: Workspace, rel_path: str) -> Path:
+    """Absolute path for a project's relative path; refuses to leave the workspace."""
+    root = ws.root.resolve()
+    target = (root / rel_path).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise WorkspaceError(f"project path {rel_path!r} escapes the workspace root") from exc
+    return target
+
+
+@dataclass(frozen=True)
+class Project:
+    project_id: str
+    name: str
+    rel_path: str  # POSIX style, relative to the workspace root ("." for the root itself)
+    ignore: tuple[str, ...] = DEFAULT_IGNORE
+
+    def abs_path(self, ws: Workspace) -> Path:
+        return resolve_project_path(ws, self.rel_path)
+
+
+class ProjectLike(Protocol):
+    @property
+    def project_id(self) -> str: ...
+    @property
+    def rel_path(self) -> str: ...
+
+
+# --------------------------------------------------------------- toml i/o
+def _q(value: str) -> str:
+    # JSON string escaping is a valid TOML basic string.
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _toml_list(items: Iterable[str]) -> str:
+    return "[" + ", ".join(_q(i) for i in items) + "]"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_toml(path: Path, what: str) -> dict:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise WorkspaceError(f"cannot read {what} {path}: {exc}") from exc
+
+
+def _check_version(section: Mapping, path: Path) -> None:
+    version = section.get("format_version", 1)
+    if not isinstance(version, int) or version > FORMAT_VERSION:
+        raise WorkspaceError(
+            f"{path} was written by a newer MemoryMesh (format_version={version!r})"
+        )
+
+
+# --------------------------------------------------------------- workspace
+def _load_workspace(root: Path, cfg: Path) -> Workspace:
+    data = _read_toml(cfg, "workspace config")
+    section = data.get("workspace")
+    if not isinstance(section, dict) or not isinstance(section.get("id"), str):
+        raise WorkspaceError(f"{cfg}: missing [workspace] id")
+    _check_version(section, cfg)
+    return Workspace(root=root, workspace_id=validate_id(section["id"], "workspace id"))
+
+
+def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
+    """Walk upward from `start` (default: cwd) looking for .memorymesh/workspace.toml."""
+    cur = Path(start if start is not None else Path.cwd()).resolve()
+    if cur.is_file():
+        cur = cur.parent
+    for directory in (cur, *cur.parents):
+        cfg = directory / MM_DIRNAME / WORKSPACE_FILE
+        if cfg.is_file():
+            return _load_workspace(directory, cfg)
+    return None
+
+
+def require_workspace(start: Optional[Path] = None) -> Workspace:
+    ws = find_workspace(start)
+    if ws is None:
+        where = Path(start if start is not None else Path.cwd()).resolve()
+        raise WorkspaceError(
+            f"no MemoryMesh workspace found from {where} upward; run 'memorymesh workspace init'"
+        )
+    return ws
+
+
+def init_workspace(
+    root: Path, workspace_id: Optional[str] = None, *, exist_ok: bool = False
+) -> Workspace:
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise WorkspaceError(f"not a directory: {root}")
+    mm_dir = root / MM_DIRNAME
+    cfg = mm_dir / WORKSPACE_FILE
+    if cfg.exists():
+        if not exist_ok:
+            raise WorkspaceError(f"workspace already initialised at {root}")
+        return _load_workspace(root, cfg)
+
+    wid = validate_id(workspace_id, "workspace id") if workspace_id else slugify(root.name)
+    mm_dir.mkdir(exist_ok=True)
+    _atomic_write(
+        cfg,
+        "\n".join(
+            ["[workspace]", f"id = {_q(wid)}", f"format_version = {FORMAT_VERSION}", ""]
+        ),
+    )
+    gitignore = mm_dir / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text("*.db\n*.db-wal\n*.db-shm\n", encoding="utf-8")
+    return Workspace(root=root, workspace_id=wid)
+
+
+# ---------------------------------------------------------------- projects
+def _load_project(target: Path, root: Path) -> Project:
+    cfg = target / MM_DIRNAME / PROJECT_FILE
+    data = _read_toml(cfg, "project config")
+    section = data.get("project")
+    if not isinstance(section, dict) or not isinstance(section.get("id"), str):
+        raise WorkspaceError(f"{cfg}: missing [project] id")
+    _check_version(section, cfg)
+    ignore = section.get("ignore", list(DEFAULT_IGNORE))
+    if not isinstance(ignore, list) or not all(isinstance(i, str) for i in ignore):
+        raise WorkspaceError(f"{cfg}: 'ignore' must be a list of strings")
+    pid = validate_id(section["id"], "project id")
+    name = section.get("name") if isinstance(section.get("name"), str) else pid
+    rel = target.resolve().relative_to(root).as_posix()
+    return Project(project_id=pid, name=name, rel_path=rel, ignore=tuple(ignore))
+
+
+def _write_project(target: Path, project: Project) -> None:
+    mm_dir = target / MM_DIRNAME
+    mm_dir.mkdir(exist_ok=True)
+    lines = [
+        "[project]",
+        f"id = {_q(project.project_id)}",
+        f"name = {_q(project.name)}",
+        f"format_version = {FORMAT_VERSION}",
+        f"ignore = {_toml_list(project.ignore)}",
+        "",
+    ]
+    _atomic_write(mm_dir / PROJECT_FILE, "\n".join(lines))
+
+
+def add_project(
+    ws: Workspace,
+    path: Path,
+    *,
+    name: Optional[str] = None,
+    project_id: Optional[str] = None,
+) -> Project:
+    """Create (or load) <path>/.memorymesh/project.toml. Existing config keeps its id."""
+    target = Path(path)
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    target = target.resolve()
+    if not target.is_dir():
+        raise WorkspaceError(f"not a directory: {target}")
+    try:
+        rel = target.relative_to(ws.root)
+    except ValueError as exc:
+        raise WorkspaceError(f"{target} is outside the workspace root {ws.root}") from exc
+
+    cfg = target / MM_DIRNAME / PROJECT_FILE
+    if cfg.is_file():
+        project = _load_project(target, ws.root)
+        if project_id is not None and project_id != project.project_id:
+            raise WorkspaceError(
+                f"{target} is already project {project.project_id!r}; cannot rename it to {project_id!r}"
+            )
+        if name and name != project.name:
+            project = replace(project, name=name)
+            _write_project(target, project)
+        return project
+
+    display = name or target.name
+    pid = validate_id(project_id, "project id") if project_id else slugify(display)
+    project = Project(project_id=pid, name=display, rel_path=rel.as_posix())
+    _write_project(target, project)
+    return project
+
+
+def discover_projects(ws: Workspace, max_depth: int = 3) -> tuple[list[Project], list[str]]:
+    """Find every project.toml under the workspace. Returns (projects, errors)."""
+    skip = set(DEFAULT_IGNORE)
+    found: list[Project] = []
+    errors: list[str] = []
+    for dirpath, dirnames, _ in os.walk(ws.root):
+        here = Path(dirpath)
+        depth = len(here.relative_to(ws.root).parts)
+        if (here / MM_DIRNAME / PROJECT_FILE).is_file():
+            try:
+                found.append(_load_project(here, ws.root))
+            except WorkspaceError as exc:
+                errors.append(str(exc))
+        dirnames[:] = [d for d in dirnames if d not in skip] if depth < max_depth else []
+    return sorted(found, key=lambda p: p.project_id), errors
+
+
+def current_project(
+    ws: Workspace, cwd: Path, projects: Iterable[ProjectLike]
+) -> Optional[ProjectLike]:
+    """The registered project containing `cwd`; the deepest one wins."""
+    cwd = Path(cwd).resolve()
+    best: Optional[ProjectLike] = None
+    best_depth = -1
+    for p in projects:
+        try:
+            base = resolve_project_path(ws, p.rel_path)
+            cwd.relative_to(base)
+        except (WorkspaceError, ValueError, OSError):
+            continue
+        if len(base.parts) > best_depth:
+            best, best_depth = p, len(base.parts)
+    return best
+
+
+# ----------------------------------------------------------------- db path
+def resolve_db_path(
+    explicit: Optional[str],
+    ws: Optional[Workspace],
+    env: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Precedence: --db > $MEMORYMESH_DB > workspace DB > ./memorymesh.db"""
+    if explicit:
+        return explicit
+    env_value = (env if env is not None else os.environ).get("MEMORYMESH_DB")
+    if env_value:
+        return env_value
+    if ws is not None:
+        return str(ws.db_path)
+    return "memorymesh.db"

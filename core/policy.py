@@ -782,7 +782,7 @@ def apply_claim_to_partition(
             claim.claim_id,
             [f.fact_id for f in non_disjoint],
             "ADD",
-            "R5",
+            "R8",
             None,
             "OVERLAP",
             "PARTIAL_OVERLAP",

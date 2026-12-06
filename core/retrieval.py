@@ -15,6 +15,7 @@ from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_store
 from memorymesh.core.store import MemoryStore
 from memorymesh.core.trust import apply_temporal_decay
+from memorymesh.scope import parse_subject
 
 
 def _context_value_matches(key: str, left: str, right: str) -> bool:
@@ -215,6 +216,7 @@ def execute_recall(
     agent_id: str = "caller",
     log_recall: bool = True,
     context_mode: str = "applicable",
+    scope_ctx: Any = None,
 ) -> dict[str, Any]:
     """Execute intent-routed retrieval and return the 4-block assembly bundle (PRD §10.3).
 
@@ -233,8 +235,29 @@ def execute_recall(
     entity_resolver = EntityResolver(cfg.aliases)
     predicate_registry = PredicateRegistry(cfg.predicates)
 
-    target_entity: str | None = entity_resolver.resolve(subject).entity_id if subject else None
+    subject_is_qualified = bool(subject and parse_subject(subject) is not None)
+    if subject and (scope_ctx is None or subject_is_qualified):
+        target_entity: str | None = entity_resolver.resolve(subject).entity_id
+        bare_local_target: str | None = None
+    elif subject:
+        target_entity = None
+        bare_local_target = entity_resolver.resolve(subject).entity_id
+    else:
+        target_entity = None
+        bare_local_target = None
     target_pred: str | None = predicate_registry.resolve(predicate).name if predicate else None
+
+    def _entity_matches(eid: str) -> bool:
+        if target_entity is not None:
+            return eid == target_entity
+        if bare_local_target is not None:
+            if eid == bare_local_target:
+                return True
+            parsed_eid = parse_subject(eid)
+            if parsed_eid is not None and parsed_eid.local:
+                return entity_resolver.resolve(parsed_eid.local).entity_id == bare_local_target
+            return False
+        return True
 
     view = _build_derived_view(
         store,
@@ -265,7 +288,7 @@ def execute_recall(
     q_tokens = re.findall(r"[a-z0-9_]+(?:[.-][a-z0-9_]+)*", (query or "").lower())
     query_has_no_tokens = bool(query is not None and query.strip() and not q_tokens)
     fts_ids: set[str] | None = None
-    if q_tokens and target_entity is None and target_pred is None and known_at is None and hasattr(store, "search_fts"):
+    if q_tokens and target_entity is None and bare_local_target is None and target_pred is None and known_at is None and hasattr(store, "search_fts"):
         raw_fts = store.search_fts(query or "", limit=50)
         if raw_fts:
             fts_ids = set(raw_fts)
@@ -304,15 +327,17 @@ def execute_recall(
         pre_q = [
             f
             for f in all_facts
-            if (target_entity is None or f["entity_id"] == target_entity)
+            if _entity_matches(f["entity_id"])
+            and (scope_ctx is None or scope_ctx.matches(f["entity_id"]))
             and (target_pred is None or f["predicate"] == target_pred)
             and (fts_ids is None or f["fact_id"] in fts_ids)
         ]
         _ensure_events_loaded(pre_q)
 
+    hidden_by_scope = 0
     entities_cfg = cfg.aliases.get("entities", {}) or {}
     for f in ([] if query_has_no_tokens else all_facts):
-        if target_entity is not None and f["entity_id"] != target_entity:
+        if not _entity_matches(f["entity_id"]):
             continue
         if target_pred is not None and f["predicate"] != target_pred:
             continue
@@ -320,6 +345,10 @@ def execute_recall(
             continue
         if q_tokens:
             ent_meta = entities_cfg.get(f["entity_id"], {}) or {}
+            if not ent_meta:
+                parsed_ent = parse_subject(f["entity_id"])
+                if parsed_ent is not None and parsed_ent.local:
+                    ent_meta = entities_cfg.get(parsed_ent.local, {}) or {}
             ent_aliases = " ".join(str(a) for a in (ent_meta.get("aliases") or []))
             pred_spec = predicate_registry.get(f["predicate"])
             pred_aliases = " ".join(getattr(pred_spec, "aliases", ()) or ())
@@ -334,6 +363,14 @@ def execute_recall(
             ).lower()
             if not all(tok in hay for tok in q_tokens):
                 continue
+        if scope_ctx is not None and not scope_ctx.matches(f["entity_id"]):
+            if intent != "current" or f["status"] in {
+                FactStatus.ACTIVE.value,
+                FactStatus.SUSPECT.value,
+                FactStatus.DISPUTED.value,
+            }:
+                hidden_by_scope += 1
+            continue
         matched.append(f)
 
     notes: list[str] = []
@@ -355,6 +392,9 @@ def execute_recall(
             if e["type"] == "DEPENDS_ON" and e["to_id"] in target_ids:
                 dep = facts_map.get(e["from_id"])
                 if dep is not None and dep["fact_id"] not in seen_impact:
+                    if scope_ctx is not None and not scope_ctx.matches(dep["entity_id"]):
+                        hidden_by_scope += 1
+                        continue
                     seen_impact.add(dep["fact_id"])
                     primary.append(dep)
     elif intent == "history":
@@ -623,7 +663,7 @@ def execute_recall(
     if log_recall and primary_out and known_at is None:
         store.log_recall(agent_id, [p["fact_id"] for p in primary_out], now_dt)
 
-    return {
+    out = {
         "primary_beliefs": primary_out,
         "disputes": disputes_out,
         "cascade_warnings": cascade_warnings,
@@ -633,3 +673,11 @@ def execute_recall(
         "notes": notes,
         "recalled_marker": True,
     }
+    if scope_ctx is not None and scope_ctx.scope != "all":
+        out["scope_info"] = {
+            "scope": scope_ctx.scope,
+            "workspace_id": scope_ctx.workspace_id,
+            "project_id": scope_ctx.project_id,
+            "hidden_by_scope": hidden_by_scope,
+        }
+    return out

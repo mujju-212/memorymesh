@@ -438,6 +438,7 @@ class MemoryMesh:
         agent_id: str = "caller",
         log_recall: bool = True,
         context_mode: str = "applicable",
+        scope_ctx: Any = None,
     ) -> dict[str, Any]:
         return execute_recall(
             store=self.store,
@@ -454,6 +455,7 @@ class MemoryMesh:
             agent_id=agent_id,
             log_recall=log_recall,
             context_mode=context_mode,
+            scope_ctx=scope_ctx,
         )
 
     def history(
@@ -463,6 +465,7 @@ class MemoryMesh:
         context: dict[str, str] | None = None,
         include_rejected: bool = True,
         context_mode: str = "applicable",
+        scope_ctx: Any = None,
     ) -> dict[str, Any]:
         return self.recall(
             subject=subject,
@@ -472,6 +475,7 @@ class MemoryMesh:
             include_rejected=include_rejected,
             log_recall=False,
             context_mode=context_mode,
+            scope_ctx=scope_ctx,
         )
 
     def _tombstoned_episode_ids(self) -> set[str]:

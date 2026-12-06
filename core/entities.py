@@ -17,6 +17,9 @@ def _sorted_tokens(name: str) -> tuple[str, ...]:
     return tuple(sorted(tok for tok in re.split(r"[^a-z0-9]+", name.strip().lower()) if tok))
 
 
+_SCOPED_ENTITY_RE = re.compile(r"^((?:workspace|project):[a-z0-9][a-z0-9_-]{0,62}/)(.+)$", re.S)
+
+
 def _edit_distance(a: str, b: str) -> int:
     """Levenshtein edit distance with early exit when length difference > 2."""
     if a == b:
@@ -87,6 +90,19 @@ class EntityResolver:
                 canonical_name=cleaned,
                 entity_type=self._entities[cleaned]["type"],
                 is_new=False,
+            )
+            self._cache[cleaned] = res
+            return res
+        scoped_match = _SCOPED_ENTITY_RE.match(cleaned)
+        if scoped_match and not _SCOPED_ENTITY_RE.match(scoped_match.group(2)):
+            prefix, local = scoped_match.group(1), scoped_match.group(2)
+            local_res = self.resolve(local)
+            res = EntityResolution(
+                entity_id=prefix + local_res.entity_id,
+                canonical_name=prefix + local_res.canonical_name,
+                entity_type=local_res.entity_type,
+                is_new=local_res.is_new,
+                ambiguous_candidates=tuple(prefix + c for c in local_res.ambiguous_candidates),
             )
             self._cache[cleaned] = res
             return res

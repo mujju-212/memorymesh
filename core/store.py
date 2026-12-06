@@ -693,14 +693,12 @@ class MemoryStore:
             for er in ev_rows:
                 all_claim_ids.add(er["claim_id"])
             self.conn.execute(f"DELETE FROM fact_evidence WHERE fact_id IN ({ph_f})", fact_ids)
-            # Restrict edge deletion to edges touching this partition's facts;
-            # DEPENDS_ON edges between facts in *other* partitions must survive.
+            # Restrict edge deletion to edges touching this partition's facts so
+            # DEPENDS_ON edges between facts in *other* partitions survive; touching
+            # DEPENDS_ON edges are deleted here to clear stale links and regenerated
+            # by cascade.evaluate_dependencies across all affected partitions.
             self.conn.execute(
-                f"DELETE FROM edges WHERE (from_id IN ({ph_f}) OR to_id IN ({ph_f})) AND type != 'DEPENDS_ON'",
-                fact_ids + fact_ids,
-            )
-            self.conn.execute(
-                f"DELETE FROM edges WHERE (from_id IN ({ph_f}) OR to_id IN ({ph_f})) AND type = 'DEPENDS_ON'",
+                f"DELETE FROM edges WHERE from_id IN ({ph_f}) OR to_id IN ({ph_f})",
                 fact_ids + fact_ids,
             )
 
