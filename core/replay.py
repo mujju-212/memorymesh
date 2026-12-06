@@ -33,6 +33,7 @@ from memorymesh.core.policy import (
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.store import MemoryStore
 from memorymesh.core.trust import TrustEngine
+from memorymesh.scope import parse_subject
 
 
 def _normalize_whitespace(text: str) -> str:
@@ -58,6 +59,10 @@ def _build_fts_rows(
         if f.status in {FactStatus.QUARANTINED, FactStatus.RETRACTED} or f.episode_id in tombstoned_episodes:
             continue
         ent_meta = entities_cfg.get(f.entity_id, {}) or {}
+        if not ent_meta:
+            parsed_ent = parse_subject(f.entity_id)
+            if parsed_ent is not None and parsed_ent.local:
+                ent_meta = entities_cfg.get(parsed_ent.local, {}) or {}
         ent_aliases = [str(a) for a in (ent_meta.get("aliases") or [])]
         spec = predicate_registry.get(f.predicate)
         pred_aliases = list(spec.aliases)
@@ -194,33 +199,34 @@ def _run_gates_and_partitions(
             continue
 
         # Resolve entity & predicate
+        writer_agent = cl.agent_id or ep.agent_id
         ent_res = entity_resolver.resolve(cl.subject)
-        if ent_res.ambiguous_candidates:
-            review_queue.append(
-                {
-                    "item_id": f"amb_ent:{cl.claim_id}",
-                    "kind": "NEW_ENTITY",
-                    "claim_id": cl.claim_id,
-                    "detail": {
-                        "subject": cl.subject,
-                        "ambiguous_candidates": list(ent_res.ambiguous_candidates),
-                    },
-                }
-            )
-        elif ent_res.is_new:
-            review_queue.append(
-                {
-                    "item_id": f"new_ent:{cl.claim_id}",
-                    "kind": "NEW_ENTITY",
-                    "claim_id": cl.claim_id,
-                    "detail": {"subject": cl.subject},
-                }
-            )
+        if writer_agent != "scanner@memorymesh":
+            if ent_res.ambiguous_candidates:
+                review_queue.append(
+                    {
+                        "item_id": f"amb_ent:{cl.claim_id}",
+                        "kind": "NEW_ENTITY",
+                        "claim_id": cl.claim_id,
+                        "detail": {
+                            "subject": cl.subject,
+                            "ambiguous_candidates": list(ent_res.ambiguous_candidates),
+                        },
+                    }
+                )
+            elif ent_res.is_new:
+                review_queue.append(
+                    {
+                        "item_id": f"new_ent:{cl.claim_id}",
+                        "kind": "NEW_ENTITY",
+                        "claim_id": cl.claim_id,
+                        "detail": {"subject": cl.subject},
+                    }
+                )
 
         spec = predicate_registry.resolve(cl.predicate)
         source_id = cl.source_id or ep.source_id
         source_class = cl.source_class or ep.source_class
-        writer_agent = cl.agent_id or ep.agent_id
 
         trust_res = trust_engine.effective_trust(
             source_id=source_id,

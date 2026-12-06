@@ -164,3 +164,62 @@ predicates:
     aliases:
       - design_note
       - code_note
+
+  # Phase 2 deterministic project scanner predicates
+  project_name:
+    cardinality: single
+    type: string
+  project_version:
+    cardinality: single
+    type: string
+  python_requires:
+    cardinality: single
+    type: string
+  build_backend:
+    cardinality: single
+    type: string
+  license:
+    cardinality: single
+    type: string
+  entrypoint:
+    cardinality: single
+    type: string
+  tool_configured:
+    cardinality: single
+    type: bool
+  dependency_spec:
+    cardinality: single
+    type: string
+  requirements_spec:
+    cardinality: single
+    type: string
+  python_version_pin:
+    cardinality: single
+    type: string
+  docker_base_image:
+    cardinality: single
+    type: string
+  exposes_port:
+    cardinality: multi
+    type: string
+  compose_image:
+    cardinality: single
+    type: string
+  publishes_port:
+    cardinality: multi
+    type: string
+  ci_configured:
+    cardinality: single
+    type: bool
+  ci_python_matrix:
+    cardinality: single
+    type: string
+  ci_test_command:
+    cardinality: single
+    type: string
+  make_target_command:
+    cardinality: single
+    type: string
+  env_var_declared:
+    cardinality: single
+    type: bool
