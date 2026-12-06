@@ -383,7 +383,15 @@ def main() -> None:
     st.set_page_config(page_title="MemoryMesh Explorer", layout="wide")
     st.title("MemoryMesh: Conflict-Aware Long-Term AI Memory")
 
-    db_path = st.sidebar.text_input("SQLite DB Path", value=os.environ.get("MEMORYMESH_DB", "memorymesh_demo.db"))
+    ws = None
+    try:
+        from memorymesh.workspace import find_workspace
+
+        ws = find_workspace()
+    except Exception:
+        pass
+    default_db = os.environ.get("MEMORYMESH_DB") or (str(ws.db_path) if ws is not None else "memorymesh_demo.db")
+    db_path = st.sidebar.text_input("SQLite DB Path", value=default_db)
     mm = _get_engine(db_path)
 
     st.sidebar.subheader("Demo Controls")
@@ -422,6 +430,7 @@ def main() -> None:
         "5. Sources & Agents",
         "6. Eval Results",
         "7. Codebase & Explorer",
+        "8. Health & Code Graph",
     ])
 
     with tabs[0]:
@@ -681,6 +690,67 @@ def main() -> None:
         with c_right:
             st.markdown("**Cross-Community / Code↔Chat Bridges**")
             st.dataframe(insights.get("bridges", []), use_container_width=True)
+
+    with tabs[7]:
+        st.subheader("Memory Health & Python Code Graph")
+        from memorymesh.codegraph.store import CodeGraphStore
+        from memorymesh.registry import ProjectRegistry
+        from memorymesh.workspace import DEFAULT_IGNORE, find_workspace, load_project
+
+        ws_panel = find_workspace()
+        if ws_panel is None:
+            st.info("No workspace detected from the current directory. Run `memorymesh workspace init` first.")
+        else:
+            reg = ProjectRegistry(db_path)
+            projects = reg.list_projects()
+            if not projects:
+                st.info("No projects registered in this workspace.")
+            else:
+                sel_pid = st.selectbox("Project", [p.project_id for p in projects], key="health_pid")
+                entry = reg.get(sel_pid)
+                proj_dir = (ws_panel.root / entry.rel_path).resolve()
+                proj_cfg = load_project(proj_dir, ws_panel.root)
+                ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE
+
+                col_h1, col_h2 = st.columns(2)
+                if col_h1.button("Run Verify (Drift + Injection Check)"):
+                    from memorymesh.scan.verify import verify_project
+
+                    rep = verify_project(
+                        proj_dir,
+                        sel_pid,
+                        mm,
+                        ignore=ignore,
+                        last_commit=entry.last_commit,
+                    )
+                    st.metric("Drifted / Stale Facts", len(rep.drifts))
+                    st.metric("Injection Warnings", len(rep.injections))
+                    st.metric("Open Disputes", rep.open_disputes)
+                    if rep.unmapped_predicates:
+                        st.warning(f"Unmapped predicates: {', '.join(rep.unmapped_predicates)}")
+                    if rep.drifts:
+                        st.dataframe([d.__dict__ for d in rep.drifts], use_container_width=True)
+                    if rep.injections:
+                        st.error("Prompt-injection patterns detected in docs:")
+                        st.dataframe([i.__dict__ for i in rep.injections], use_container_width=True)
+
+                if col_h2.button("Rebuild Python Code Graph"):
+                    cg = CodeGraphStore(db_path)
+                    stats = cg.build_project(sel_pid, proj_dir, ignore=ignore)
+                    stats["linked_claims"] = cg.link_claims(sel_pid, mm.store.list_facts())
+                    st.success(f"Code graph rebuilt: {stats}")
+
+                cg = CodeGraphStore(db_path)
+                target_file = st.text_input("Impact Analysis Target (relative .py path)", "")
+                if target_file.strip():
+                    facts_by_id = {f["fact_id"]: f for f in mm.store.list_facts()}
+                    imp = cg.impact(sel_pid, target_file.strip(), facts_by_id=facts_by_id)
+                    st.json({
+                        "direct_importers": list(imp.direct_importers),
+                        "transitive_importers": list(imp.transitive_importers),
+                        "related_tests": list(imp.related_tests),
+                        "linked_facts_count": len(imp.linked_facts),
+                    })
 
 
 if __name__ == "__main__":

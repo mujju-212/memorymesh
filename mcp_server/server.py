@@ -21,6 +21,7 @@ from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
 from memorymesh.mcp_server.workspace_tools import register_workspace_tools
 from memorymesh.registry import ProjectRegistry
+from memorymesh.scan.injection import detect_injections
 from memorymesh.scope import LEVELS, ScopeContext, normalize_scope, parse_subject, qualify_subject
 from memorymesh.workspace import Workspace, current_project, find_workspace, resolve_db_path
 
@@ -241,11 +242,14 @@ def create_mcp_server(
         require_ws = bool(project is not None or level is not None)
         target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
         sc = SourceClass(source_class)
+        suspicious_hits = detect_injections(f"{quote}\n{value}\n{subject}")
+        if suspicious_hits:
+            sc = SourceClass.EXTERNAL_UNTRUSTED
         if not target_mm.trust_engine.is_source_class_allowed(resolved_agent, sc):
             return {
                 "error": "source_class_not_allowed",
                 "agent_id": resolved_agent,
-                "source_class": source_class,
+                "source_class": sc.value,
             }
         # Rate limit check on rejected claims per agent (single SQL query)
         rejected_count = target_mm.store.count_rejected_by_agent(resolved_agent)
@@ -265,6 +269,15 @@ def create_mcp_server(
             else subject
         )
 
+        role = (
+            Role.WEB
+            if sc == SourceClass.EXTERNAL_UNTRUSTED
+            else (
+                Role.TOOL_OUTPUT
+                if sc in {SourceClass.SYSTEM_OF_RECORD, SourceClass.VERIFIED_TOOL}
+                else Role.USER
+            )
+        )
         return target_mm.remember(
             subject=qualified_subject,
             predicate=predicate,
@@ -273,7 +286,7 @@ def create_mcp_server(
             source_id=source_id,
             source_class=sc,
             agent_id=resolved_agent,
-            role=Role.TOOL_OUTPUT if sc in {SourceClass.SYSTEM_OF_RECORD, SourceClass.VERIFIED_TOOL} else Role.USER,
+            role=role,
             context=context,
             valid_from=valid_from,
             valid_to=valid_to,

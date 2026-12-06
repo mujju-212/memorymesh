@@ -17,6 +17,7 @@ from pathlib import Path
 from memorymesh.cli_cloud import register_cloud_commands
 from memorymesh.cli_harness import register_harness_commands
 from memorymesh.cli_init import register_init_command
+from memorymesh.cli_phase5 import register_phase5_commands
 from memorymesh.cli_update import register_update_commands
 from memorymesh.cli_workspace import (
     add_level_argument,
@@ -605,6 +606,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_update_commands(sub)
     register_harness_commands(sub)
     register_cloud_commands(sub)
+    register_phase5_commands(sub)
 
     return parser
 

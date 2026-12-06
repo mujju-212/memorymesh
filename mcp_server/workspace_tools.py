@@ -158,7 +158,70 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
-    tools = [get_context, project_status, init_project, update_project, project_pending]
+    def impact(
+        file_path: str,
+        path: Optional[str] = None,
+        project: Optional[str] = None,
+    ) -> dict:
+        """Impact analysis for a Python file: direct/transitive importers, tests, and linked facts."""
+        import dataclasses
+        from memorymesh.codegraph.store import CodeGraphStore
+        from memorymesh.core.engine import MemoryMesh
+
+        try:
+            loc = locate(path=path, project_id=project)
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
+            mm = MemoryMesh(db_path=str(loc.db_path))
+            try:
+                facts_by_id = {f["fact_id"]: f for f in mm.store.list_facts()}
+            finally:
+                mm.close()
+            rep = CodeGraphStore(loc.db_path).impact(loc.project_id, file_path, facts_by_id=facts_by_id)
+            return {"ok": True, **dataclasses.asdict(rep)}
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    def verify_project(
+        path: Optional[str] = None,
+        project: Optional[str] = None,
+    ) -> dict:
+        """Dry-run check comparing active memory facts against current project files and scanning docs for injection."""
+        from memorymesh.core.engine import MemoryMesh
+        from memorymesh.scan.verify import verify_project as _verify_project
+        from memorymesh.workspace import DEFAULT_IGNORE, load_project
+
+        try:
+            loc = locate(path=path, project_id=project)
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
+            row = loc.registry().get(loc.project_id)
+            proj_cfg = load_project(loc.project_dir, loc.ws.root)
+            ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE
+            mm = MemoryMesh(db_path=str(loc.db_path))
+            try:
+                rep = _verify_project(
+                    loc.project_dir,
+                    loc.project_id,
+                    mm,
+                    ignore=ignore,
+                    last_commit=row.last_commit if row else None,
+                )
+            finally:
+                mm.close()
+            return {"ok": True, **rep.as_dict()}
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    tools = [
+        get_context,
+        project_status,
+        init_project,
+        update_project,
+        project_pending,
+        impact,
+        verify_project,
+    ]
     for fn in tools:
         mcp.tool(name=fn.__name__, description=fn.__doc__)(fn)
     return [fn.__name__ for fn in tools]
