@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hmac
+import os
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
@@ -79,11 +81,20 @@ def create_hub_app(
     db_path: str = ":memory:",
     config_dir: str | None = None,
     agent_tokens: dict[str, str] | None = None,
+    insecure_dev: bool = False,
+    solo_token: str | None = None,
 ) -> tuple[FastAPI, MemoryMesh]:
     """Create a FastAPI hub app wrapping a MemoryMesh node."""
+    tokens = agent_tokens or {}
+    solo = solo_token if solo_token is not None else (None if tokens else (os.environ.get("MEMORYMESH_HUB_TOKEN") or None))
+    allow_insecure = insecure_dev or os.environ.get("MEMORYMESH_HUB_INSECURE") == "1"
+    if not tokens and not solo and not allow_insecure:
+        raise RuntimeError(
+            "no hub tokens configured; pass agent_tokens / --token, set "
+            "MEMORYMESH_HUB_TOKEN, set MEMORYMESH_HUB_INSECURE=1, or pass --insecure-dev"
+        )
     mm = MemoryMesh(db_path=db_path, config_dir=config_dir)
     app = FastAPI(title="MemoryMesh Hub", version="0.1.0")
-    tokens = agent_tokens or {}
 
     def _authenticate(authorization: str | None, x_agent_id: str | None) -> str:
         if tokens:
@@ -91,13 +102,25 @@ def create_hub_app(
                 raise HTTPException(status_code=401, detail="Missing Bearer token")
             tok = authorization.removeprefix("Bearer ").strip()
             for ag_id, expected_tok in tokens.items():
-                if tok == expected_tok:
+                if hmac.compare_digest(tok, expected_tok):
                     return ag_id
             raise HTTPException(status_code=401, detail="Invalid token")
+        if solo:
+            if not authorization or not authorization.startswith("Bearer "):
+                raise HTTPException(status_code=401, detail="Missing Bearer token")
+            tok = authorization.removeprefix("Bearer ").strip()
+            if not hmac.compare_digest(tok, solo):
+                raise HTTPException(status_code=401, detail="Invalid token")
+            return x_agent_id or "solo"
         return x_agent_id or "anonymous"
 
     @app.get("/v1/policy")
-    def get_policy() -> dict[str, Any]:
+    def get_policy(
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if tokens or solo:
+            _authenticate(authorization, x_agent_id)
         return {
             "policy_version": mm.cfg.policy_version,
             "bundle": mm.cfg.raw_bundle,
@@ -217,14 +240,17 @@ def create_hub_app(
                     rejected.append({"event_id": ev_id, "reason": f"invalid_payload:{exc}"})
                     continue
 
-            # Always enforce envelope agent == authenticated agent (even without tokens).
-            if ev_agent != authed_agent:
+            # Enforce envelope agent == authenticated agent unless running in single-owner solo bearer mode
+            # (where one user syncs local agents such as scanner@memorymesh, claude-code@laptop, and admin@local).
+            if not solo and ev_agent != authed_agent:
                 rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                 continue
 
+            eff_agent = ev_agent if solo else authed_agent
+
             # Kind-specific identity & trust-ceiling enforcement
             if kind == EventKind.EPISODE:
-                if str(payload.get("agent_id", "")) != authed_agent:
+                if str(payload.get("agent_id", "")) != eff_agent:
                     rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                     continue
                 try:
@@ -232,7 +258,7 @@ def create_hub_app(
                 except (KeyError, ValueError, TypeError):
                     rejected.append({"event_id": ev_id, "reason": "invalid_source_class"})
                     continue
-                if not mm.trust_engine.is_source_class_allowed(authed_agent, sc):
+                if not mm.trust_engine.is_source_class_allowed(eff_agent, sc):
                     rejected.append({"event_id": ev_id, "reason": "source_class_not_allowed"})
                     continue
                 batch_episodes[ev_id] = payload
@@ -247,14 +273,14 @@ def create_hub_app(
 
                 claim_agent = payload.get("agent_id")
                 if claim_agent is not None:
-                    if str(claim_agent) != authed_agent:
+                    if str(claim_agent) != eff_agent:
                         rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                         continue
                 else:
                     if ep_payload is None:
                         rejected.append({"event_id": ev_id, "reason": "missing_episode"})
                         continue
-                    if str(ep_payload.get("agent_id", "")) != authed_agent:
+                    if str(ep_payload.get("agent_id", "")) != eff_agent:
                         rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                         continue
 
@@ -269,36 +295,36 @@ def create_hub_app(
                 except (ValueError, TypeError):
                     rejected.append({"event_id": ev_id, "reason": "invalid_source_class"})
                     continue
-                if not mm.trust_engine.is_source_class_allowed(authed_agent, sc):
+                if not mm.trust_engine.is_source_class_allowed(eff_agent, sc):
                     rejected.append({"event_id": ev_id, "reason": "source_class_not_allowed"})
                     continue
 
             elif kind == EventKind.RESOLUTION:
-                if str(payload.get("resolver", "")) != authed_agent:
+                if str(payload.get("resolver", "")) != eff_agent:
                     rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                     continue
-                if not mm.trust_engine.can_resolve(authed_agent):
+                if not mm.trust_engine.can_resolve(eff_agent):
                     rejected.append({"event_id": ev_id, "reason": "admin_required"})
                     continue
 
             elif kind == EventKind.RETRACTION:
-                if str(payload.get("retracted_by", "")) != authed_agent:
+                if str(payload.get("retracted_by", "")) != eff_agent:
                     rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                     continue
-                if not mm.trust_engine.can_resolve(authed_agent):
+                if not mm.trust_engine.can_resolve(eff_agent):
                     rejected.append({"event_id": ev_id, "reason": "admin_required"})
                     continue
 
             elif kind == EventKind.TOMBSTONE:
-                if str(payload.get("redacted_by", "")) != authed_agent:
+                if str(payload.get("redacted_by", "")) != eff_agent:
                     rejected.append({"event_id": ev_id, "reason": "agent_spoof"})
                     continue
-                if not mm.trust_engine.can_resolve(authed_agent):
+                if not mm.trust_engine.can_resolve(eff_agent):
                     rejected.append({"event_id": ev_id, "reason": "admin_required"})
                     continue
 
             elif kind == EventKind.VERDICT:
-                if not mm.trust_engine.can_resolve(authed_agent):
+                if not mm.trust_engine.can_resolve(eff_agent):
                     rejected.append({"event_id": ev_id, "reason": "admin_required"})
                     continue
 

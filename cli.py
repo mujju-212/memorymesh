@@ -14,11 +14,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+from memorymesh.cli_cloud import register_cloud_commands
+from memorymesh.cli_harness import register_harness_commands
+from memorymesh.cli_init import register_init_command
+from memorymesh.cli_update import register_update_commands
+from memorymesh.cli_workspace import (
+    add_level_argument,
+    add_scope_arguments,
+    qualify_for_cli,
+    register_workspace_commands,
+    scope_context_from_args,
+)
 from memorymesh.core.engine import MemoryMesh
+from memorymesh.workspace import WorkspaceError, find_workspace, resolve_db_path
 
 
 def _db(args: argparse.Namespace) -> str:
-    return getattr(args, "db", None) or os.environ.get("MEMORYMESH_DB", "memorymesh.db")
+    return resolve_db_path(getattr(args, "db", None), find_workspace())
 
 
 def _agent(args: argparse.Namespace) -> str:
@@ -70,7 +82,15 @@ def cmd_hub(args: argparse.Namespace) -> int:
             return 2
         agent, secret = pair.split("=", 1)
         tokens[agent] = secret
-    app, _mm = create_hub_app(db_path=_db(args), agent_tokens=tokens or None)
+    try:
+        app, _mm = create_hub_app(
+            db_path=_db(args),
+            agent_tokens=tokens or None,
+            insecure_dev=args.insecure_dev,
+        )
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -78,8 +98,9 @@ def cmd_hub(args: argparse.Namespace) -> int:
 def cmd_sync(args: argparse.Namespace) -> int:
     from memorymesh.sync.client import SyncClient
 
+    token = args.token or os.environ.get("MEMORYMESH_HUB_TOKEN")
     mm = MemoryMesh(db_path=_db(args))
-    client = SyncClient(mm, hub_url=args.hub, agent_id=_agent(args), token=args.token)
+    client = SyncClient(mm, hub_url=args.hub, agent_id=_agent(args), token=token)
     try:
         result = client.sync()
     finally:
@@ -109,6 +130,11 @@ def cmd_ui(args: argparse.Namespace) -> int:
 
 
 def cmd_recall(args: argparse.Namespace) -> int:
+    try:
+        ctx = scope_context_from_args(args)
+    except WorkspaceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     mm = MemoryMesh(db_path=_db(args))
     try:
         res = mm.recall(
@@ -118,6 +144,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             as_of=args.as_of,
             known_at=args.known_at,
             log_recall=not args.no_log,
+            scope_ctx=ctx,
         )
     finally:
         mm.close()
@@ -128,8 +155,13 @@ def cmd_recall(args: argparse.Namespace) -> int:
 def cmd_remember(args: argparse.Namespace) -> int:
     mm = MemoryMesh(db_path=_db(args))
     try:
+        subject = qualify_for_cli(
+            args,
+            args.subject,
+            canonicalize=lambda s: mm._entity_resolver.resolve(s).entity_id,
+        )
         res = mm.remember(
-            subject=args.subject,
+            subject=subject,
             predicate=args.predicate,
             value=args.value,
             quote=args.quote,
@@ -138,6 +170,9 @@ def cmd_remember(args: argparse.Namespace) -> int:
             context=json.loads(args.context) if args.context else None,
             valid_from=args.valid_from,
         )
+    except WorkspaceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     finally:
         mm.close()
     print(json.dumps(res, indent=2, default=str))
@@ -145,9 +180,14 @@ def cmd_remember(args: argparse.Namespace) -> int:
 
 
 def cmd_history(args: argparse.Namespace) -> int:
+    try:
+        ctx = scope_context_from_args(args)
+    except WorkspaceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     mm = MemoryMesh(db_path=_db(args))
     try:
-        print(json.dumps(mm.history(args.subject, args.predicate), indent=2, default=str))
+        print(json.dumps(mm.history(args.subject, args.predicate, scope_ctx=ctx), indent=2, default=str))
     finally:
         mm.close()
     return 0
@@ -406,12 +446,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--token", action="append", default=None, help="agent_id=secret (repeatable)")
+    p.add_argument("--insecure-dev", action="store_true", help="Allow unauthenticated hub requests for local dev")
     p.set_defaults(func=cmd_hub)
 
     p = sub.add_parser("sync", help="Push/pull against a sync hub (set-union)")
     add_db(p)
     p.add_argument("--hub", required=True, help="Hub base URL")
-    p.add_argument("--token", default=None, help="Bearer token for the hub")
+    p.add_argument("--token", default=None, help="Bearer token for the hub (or $MEMORYMESH_HUB_TOKEN)")
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("demo-seed", help="Seed the demo scenarios (1-9)")
@@ -431,6 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--as-of", default=None)
     p.add_argument("--known-at", default=None)
     p.add_argument("--no-log", action="store_true", help="Do not write a recall_log entry (echo detection)")
+    add_scope_arguments(p)
     p.set_defaults(func=cmd_recall)
 
     p = sub.add_parser("remember", help="Remember a durable fact (CLI fallback for path A)")
@@ -442,12 +484,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-id", default="cli-user")
     p.add_argument("--context", default=None, help="Context JSON, e.g. '{\"env\": \"prod\"}'")
     p.add_argument("--valid-from", default=None)
+    add_level_argument(p)
     p.set_defaults(func=cmd_remember)
 
     p = sub.add_parser("history", help="Bi-temporal history for a subject")
     add_db(p)
     p.add_argument("--subject", required=True)
     p.add_argument("--predicate", default=None)
+    add_scope_arguments(p)
     p.set_defaults(func=cmd_history)
 
     p = sub.add_parser("explain", help="Explain a fact: evidence, edges, decisions, episode")
@@ -548,6 +592,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_db(p)
     p.add_argument("--repo", default=".", help="Git repository root path")
     p.set_defaults(func=cmd_install_hooks)
+
+    register_workspace_commands(sub)
+    register_init_command(sub)
+    register_update_commands(sub)
+    register_harness_commands(sub)
+    register_cloud_commands(sub)
 
     return parser
 

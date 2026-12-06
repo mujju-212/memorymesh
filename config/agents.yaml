@@ -36,6 +36,16 @@ agents:
       - UNVERIFIED_CHAT
       - AGENT_INFERRED
       - EXTERNAL_UNTRUSTED
+  antigravity@laptop:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
   admin@local:
     max_trust: 1.00
     can_resolve: true
@@ -54,3 +64,8 @@ agents:
       - SYSTEM_OF_RECORD
       - VERIFIED_TOOL
       - DOCUMENT
+  scanner@memorymesh:
+    max_trust: 0.90
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL

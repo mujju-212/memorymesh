@@ -18,6 +18,8 @@ except ImportError:
 from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
+from memorymesh.mcp_server.workspace_tools import register_workspace_tools
+from memorymesh.workspace import find_workspace, resolve_db_path
 
 
 def _structured_errors(fn: Any) -> Any:
@@ -46,7 +48,8 @@ def create_mcp_server(
     agent_id: str | None = None,
     hub_url: str | None = None,
 ) -> tuple[Any, MemoryMesh]:
-    resolved_db = db_path or os.environ.get("MEMORYMESH_DB", "memorymesh.db")
+    ws_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd())
+    resolved_db = db_path or resolve_db_path(None, find_workspace(ws_root), os.environ)
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
     resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
@@ -287,6 +290,7 @@ def create_mcp_server(
             admin_agent_id=resolved_agent,
         )
 
+    register_workspace_tools(server)
     return server, mm
 
 

@@ -1,0 +1,143 @@
+"""MCP tools for workspace/project awareness. Keep runtime annotations intact for FastMCP."""
+import os
+from typing import Optional
+
+from memorymesh.context import build_context
+from memorymesh.harness import ops
+from memorymesh.locate import LocateError, NoWorkspace, locate
+from memorymesh.scope_sql import SCOPES
+
+
+def _enrichment_text(loc, limit: int = 6000) -> Optional[str]:
+    p = ops.enrichment_path(loc)
+    return p.read_text("utf-8", errors="replace")[:limit] if p.is_file() else None
+
+
+def _init_payload(loc, res, notes) -> dict:
+    ok = res is None or res.ok
+    out = {
+        "ok": ok,
+        "project": loc.project_id,
+        "workspace": loc.ws.workspace_id,
+        "notes": list(notes),
+        "init": getattr(res, "data", None),
+    }
+    if not ok:
+        out["error"] = res.tail()
+        if res.code == 2:
+            out["hint"] = (
+                "already initialised? use update_project, or init_project(force=true)"
+            )
+        return out
+    out["enrichment_brief"] = _enrichment_text(loc)
+    out["next_steps"] = (
+        "Read the listed docs; record durable facts (decisions, conventions, constraints) "
+        "with `remember`; then call project_pending(ack=['enrichment'])."
+    )
+    return out
+
+
+def register_workspace_tools(mcp) -> list:
+    def get_context(
+        query: Optional[str] = None,
+        budget_tokens: int = 2000,
+        path: Optional[str] = None,
+        project: Optional[str] = None,
+        scope: str = "project",
+        refresh: bool = False,
+    ) -> str:
+        """Project memory for the current project: profile, open disputes, pending items, relevant facts,
+        within a token budget. Call at session start. Pass `path` (project dir) when unsure of the cwd.
+        `query` focuses it; `scope` is project|workspace|all; `refresh=true` re-scans files first."""
+        try:
+            if scope not in SCOPES:
+                return f"MemoryMesh: scope must be one of {list(SCOPES)}"
+            loc = locate(path=path, project_id=project)
+            if refresh:
+                ops.update_project(loc)
+            return build_context(
+                loc, query=query, budget_tokens=budget_tokens, scope=scope
+            ).text
+        except NoWorkspace as e:
+            return (
+                f"MemoryMesh: {e}. Call init_project(path=<project dir>, create_workspace=true) "
+                "to set up memory for this project."
+            )
+        except LocateError as e:
+            return f"MemoryMesh: {e}"
+        except Exception as e:
+            return f"MemoryMesh error: {type(e).__name__}: {e}"
+
+    def project_status(
+        path: Optional[str] = None, project: Optional[str] = None
+    ) -> dict:
+        """Scan state of the project: last scan, staleness vs git HEAD, pending count."""
+        try:
+            return {"ok": True, **ops.project_status(locate(path=path, project_id=project))}
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    def init_project(
+        path: Optional[str] = None,
+        project: Optional[str] = None,
+        force: bool = False,
+        create_workspace: bool = False,
+    ) -> dict:
+        """Scan the project's structured files (deterministic) and return an enrichment brief: docs you
+        should read and summarise with `remember`. create_workspace=true also creates the workspace."""
+        try:
+            if create_workspace:
+                r = ops.ensure_ready(
+                    path or os.environ.get("MEMORYMESH_ROOT") or os.getcwd(),
+                    bootstrap=True,
+                    do_update=False,
+                )
+                if r.loc is None:
+                    return {
+                        "ok": False,
+                        "error": "; ".join(r.notes) or "could not create workspace",
+                    }
+                if "init" in r.actions:
+                    return _init_payload(r.loc, None, r.notes)
+                loc, notes = r.loc, r.notes
+            else:
+                loc, notes = locate(path=path, project_id=project), []
+            return _init_payload(loc, ops.init_project(loc, force=force), notes)
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    def update_project(
+        path: Optional[str] = None,
+        project: Optional[str] = None,
+        plan: bool = False,
+        force: bool = False,
+    ) -> dict:
+        """Re-scan changed files; new values supersede old, removed facts end. plan=true previews only."""
+        try:
+            loc = locate(path=path, project_id=project)
+            res = ops.update_project(loc, plan=plan, force=force, timeout=60)
+            return {
+                "ok": res.ok,
+                "code": res.code,
+                "report": res.data if res.data is not None else res.out.strip(),
+                **({} if res.ok else {"error": res.tail()}),
+            }
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    def project_pending(
+        path: Optional[str] = None,
+        project: Optional[str] = None,
+        ack: Optional[list] = None,
+    ) -> dict:
+        """List items needing attention (changed docs, decision candidates from commits). Pass `ack` with
+        refs to acknowledge them; use ack=['enrichment'] when first-time doc reading is done."""
+        try:
+            return ops.pending(locate(path=path, project_id=project), ack)
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    tools = [get_context, project_status, init_project, update_project, project_pending]
+    for fn in tools:
+        mcp.tool(name=fn.__name__, description=fn.__doc__)(fn)
+    return [fn.__name__ for fn in tools]
