@@ -40,6 +40,11 @@ def _agent(args: argparse.Namespace) -> str:
 def cmd_brief(args: argparse.Namespace) -> int:
     from memorymesh.capture.hooks.brief import run_brief
 
+    try:
+        ctx = scope_context_from_args(args)
+    except WorkspaceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(
         run_brief(
             db=_db(args),
@@ -48,6 +53,7 @@ def cmd_brief(args: argparse.Namespace) -> int:
             max_tokens=args.max_tokens,
             agent_id=_agent(args),
             refresh_codebase=args.refresh_codebase,
+            scope_ctx=ctx,
         )
     )
     return 0
@@ -427,6 +433,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--env", default=None, help="Optional env context filter")
     p.add_argument("--max-tokens", type=int, default=800)
     p.add_argument("--refresh-codebase", default=None, help="Incremental repo refresh path before printing brief")
+    add_scope_arguments(p)
     p.set_defaults(func=cmd_brief)
 
     p = sub.add_parser("capture", help="Capture a session transcript into memory (hook path C)")

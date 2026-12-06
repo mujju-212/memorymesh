@@ -16,6 +16,7 @@ from memorymesh.workspace import (
     add_project,
     find_workspace,
     init_workspace,
+    load_project,
     require_workspace,
     resolve_db_path,
     slugify,
@@ -167,10 +168,14 @@ def init_project(
 
     if opts.dry_run:
         ws = find_workspace(target)
-        pid = validate_id(opts.project_id, "project id") if opts.project_id else slugify(
-            opts.name or target.name
+        existing = load_project(target, ws.root if ws else None)
+        pid = (
+            validate_id(opts.project_id, "project id")
+            if opts.project_id
+            else (existing.project_id if existing else slugify(opts.name or target.name))
         )
-        scan = scan_project(target, pid, ignore=DEFAULT_IGNORE, max_files=opts.max_files)
+        ignore = existing.ignore if existing else DEFAULT_IGNORE
+        scan = scan_project(target, pid, ignore=ignore, max_files=opts.max_files)
         docs = tuple(discover_docs(scan.walked_files))
         return InitReport(
             project_id=pid,

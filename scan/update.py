@@ -137,12 +137,18 @@ def _apply_file(
     # 3. Retract disappeared episodes only after replacement/survivor emissions succeed.
     for ep in removed_eps:
         gateway.retract(episode_id=ep, reason=f"{rel}: fact no longer present in the file")
+    if not removed_eps and not fs.findings and not kept and not new_rows and prior and prior.episode_id:
+        gateway.retract(episode_id=prior.episode_id, reason=f"{rel}: file has no remaining findings")
 
     # 4. Keep superseded stored rows only if their replacement was rejected and its episode stayed intact.
     for old_row, new_f in cs.updated:
         if key_of(new_f) in accepted_keys or old_row.episode_id in removed_eps:
             continue
         kept.append(old_row)
+
+    final_rows = kept + new_rows
+    if not final_rows:
+        latest_ep = None
 
     report.facts_added += sum(1 for f in cs.added if key_of(f) in accepted_keys)
     report.facts_updated += sum(1 for _, n in cs.updated if key_of(n) in accepted_keys)
@@ -154,7 +160,7 @@ def _apply_file(
         size=fs.size,
         scanner_version=fs.scanner_version,
         episode_id=latest_ep,
-        findings=tuple(kept + new_rows),
+        findings=tuple(final_rows),
     )
 
 
@@ -254,7 +260,10 @@ def update_project(
     old = registry.get_findings(project_id)
 
     work: list[tuple[FileScan, ChangeSet, str, Optional[FileEntry]]] = []
-    for fs in result.files:
+    scan_entries = list(result.files) + [
+        fs for fs in result.empty_files if (fs.relpath, fs.scanner_name) in idx
+    ]
+    for fs in scan_entries:
         pair = (fs.relpath, fs.scanner_name)
         cs = diff_findings(old.get(pair, []), fs.findings)
         prior = idx.get(pair)

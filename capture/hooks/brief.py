@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import os
 
+from typing import Any
+
 from memorymesh.core.engine import MemoryMesh
 
 
@@ -15,6 +17,7 @@ def run_brief(
     max_tokens: int,
     agent_id: str | None = None,
     refresh_codebase: str | None = None,
+    scope_ctx: Any = None,
 ) -> str:
     """Print-ready session briefing (PRD §9.3). Returns the briefing text."""
     if agent_id is None:
@@ -26,7 +29,7 @@ def run_brief(
             if mm.store.list_code_manifest(include_deleted=False):
                 mm.update_codebase(repo_root)
         ctx = {"env": env} if env else None
-        return mm.brief(subjects=subjects, context=ctx, max_tokens=max_tokens, agent_id=agent_id)
+        return mm.brief(subjects=subjects, context=ctx, max_tokens=max_tokens, agent_id=agent_id, scope_ctx=scope_ctx)
     finally:
         mm.close()
 

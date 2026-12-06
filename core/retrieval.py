@@ -16,6 +16,7 @@ from memorymesh.core.replay import replay_store
 from memorymesh.core.store import MemoryStore
 from memorymesh.core.trust import apply_temporal_decay
 from memorymesh.scope import parse_subject
+from memorymesh.scope_sql import scope_sql
 
 
 def _context_value_matches(key: str, left: str, right: str) -> bool:
@@ -289,7 +290,20 @@ def execute_recall(
     query_has_no_tokens = bool(query is not None and query.strip() and not q_tokens)
     fts_ids: set[str] | None = None
     if q_tokens and target_entity is None and bare_local_target is None and target_pred is None and known_at is None and hasattr(store, "search_fts"):
-        raw_fts = store.search_fts(query or "", limit=50)
+        sw = (
+            scope_sql(
+                scope_ctx.workspace_id,
+                scope_ctx.project_id,
+                scope=scope_ctx.scope,
+                column="f.entity_id",
+            )
+            if scope_ctx is not None and scope_ctx.scope != "all"
+            else None
+        )
+        try:
+            raw_fts = store.search_fts(query or "", limit=50, scope_where=sw) if sw is not None else store.search_fts(query or "", limit=50)
+        except TypeError:
+            raw_fts = store.search_fts(query or "", limit=50)
         if raw_fts:
             fts_ids = set(raw_fts)
 

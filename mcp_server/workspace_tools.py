@@ -15,12 +15,13 @@ def _enrichment_text(loc, limit: int = 6000) -> Optional[str]:
 
 def _init_payload(loc, res, notes) -> dict:
     ok = res is None or res.ok
+    data = getattr(res, "data", None)
     out = {
         "ok": ok,
         "project": loc.project_id,
         "workspace": loc.ws.workspace_id,
         "notes": list(notes),
-        "init": getattr(res, "data", None),
+        "init": data,
     }
     if not ok:
         out["error"] = res.tail()
@@ -28,6 +29,12 @@ def _init_payload(loc, res, notes) -> dict:
             out["hint"] = (
                 "already initialised? use update_project, or init_project(force=true)"
             )
+        return out
+    if isinstance(data, dict) and data.get("already_initialized"):
+        out["already_initialized"] = True
+        out["hint"] = (
+            "already initialised; use update_project, or init_project(force=true) to rescan"
+        )
         return out
     out["enrichment_brief"] = _enrichment_text(loc)
     out["next_steps"] = (
@@ -37,7 +44,7 @@ def _init_payload(loc, res, notes) -> dict:
     return out
 
 
-def register_workspace_tools(mcp) -> list:
+def register_workspace_tools(mcp, on_workspace=None) -> list:
     def get_context(
         query: Optional[str] = None,
         budget_tokens: int = 2000,
@@ -53,6 +60,8 @@ def register_workspace_tools(mcp) -> list:
             if scope not in SCOPES:
                 return f"MemoryMesh: scope must be one of {list(SCOPES)}"
             loc = locate(path=path, project_id=project)
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
             if refresh:
                 ops.update_project(loc)
             return build_context(
@@ -73,7 +82,10 @@ def register_workspace_tools(mcp) -> list:
     ) -> dict:
         """Scan state of the project: last scan, staleness vs git HEAD, pending count."""
         try:
-            return {"ok": True, **ops.project_status(locate(path=path, project_id=project))}
+            loc = locate(path=path, project_id=project)
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
+            return {"ok": True, **ops.project_status(loc)}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -98,10 +110,14 @@ def register_workspace_tools(mcp) -> list:
                         "error": "; ".join(r.notes) or "could not create workspace",
                     }
                 if "init" in r.actions:
+                    if on_workspace is not None:
+                        on_workspace(r.loc.ws.root)
                     return _init_payload(r.loc, None, r.notes)
                 loc, notes = r.loc, r.notes
             else:
                 loc, notes = locate(path=path, project_id=project), []
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
             return _init_payload(loc, ops.init_project(loc, force=force), notes)
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -115,6 +131,8 @@ def register_workspace_tools(mcp) -> list:
         """Re-scan changed files; new values supersede old, removed facts end. plan=true previews only."""
         try:
             loc = locate(path=path, project_id=project)
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
             res = ops.update_project(loc, plan=plan, force=force, timeout=60)
             return {
                 "ok": res.ok,
@@ -133,7 +151,10 @@ def register_workspace_tools(mcp) -> list:
         """List items needing attention (changed docs, decision candidates from commits). Pass `ack` with
         refs to acknowledge them; use ack=['enrichment'] when first-time doc reading is done."""
         try:
-            return ops.pending(locate(path=path, project_id=project), ack)
+            loc = locate(path=path, project_id=project)
+            if on_workspace is not None:
+                on_workspace(loc.ws.root)
+            return ops.pending(loc, ack)
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 

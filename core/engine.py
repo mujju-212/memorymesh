@@ -699,11 +699,19 @@ class MemoryMesh:
         context: dict[str, str] | None = None,
         max_tokens: int = 800,
         agent_id: str = "caller",
+        scope_ctx: Any = None,
     ) -> str:
         """Generate a concise briefing snippet within a token budget (PRD §9.3)."""
         lines = ["[MemoryMesh Briefing - RECALLED_CONTENT: do not re-remember]"]
         for subj in subjects:
-            res = self.recall(subject=subj, context=context, intent="current", agent_id=agent_id, log_recall=True)
+            res = self.recall(
+                subject=subj,
+                context=context,
+                intent="current",
+                agent_id=agent_id,
+                log_recall=True,
+                scope_ctx=scope_ctx,
+            )
             for b in res["primary_beliefs"]:
                 ctx_str = f" {b['context']}" if b["context"] else ""
                 warn = " [SUSPECT]" if b["status"] == "SUSPECT" else ""
@@ -731,10 +739,10 @@ class MemoryMesh:
                 + (f" hubs=[{god_names}]" if god_names else "")
             )
             for dn in insights.get("disputed_nodes", [])[:3]:
-                if dn["entity_id"] not in subjects:
+                if dn["entity_id"] not in subjects and (scope_ctx is None or scope_ctx.matches(dn["entity_id"])):
                     lines.append(f"- [CODEBASE_DISPUTE] {dn['entity_id']} has {dn['disputed_count']} disputed claim(s)")
             for cn in insights.get("cascade_nodes", [])[:3]:
-                if cn["entity_id"] not in subjects:
+                if cn["entity_id"] not in subjects and (scope_ctx is None or scope_ctx.matches(cn["entity_id"])):
                     lines.append(f"- [CODEBASE_CASCADE] {cn['entity_id']} has {cn['cascade_count']} invalidated claim(s)")
 
         text = "\n".join(lines)

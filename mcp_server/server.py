@@ -16,10 +16,13 @@ except ImportError:
     _MCP_API_VERSION = 1
 
 from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
+from memorymesh.cli_cloud import read_hub_url
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
 from memorymesh.mcp_server.workspace_tools import register_workspace_tools
-from memorymesh.workspace import find_workspace, resolve_db_path
+from memorymesh.registry import ProjectRegistry
+from memorymesh.scope import LEVELS, ScopeContext, normalize_scope, parse_subject, qualify_subject
+from memorymesh.workspace import Workspace, current_project, find_workspace, resolve_db_path
 
 
 def _structured_errors(fn: Any) -> Any:
@@ -49,12 +52,160 @@ def create_mcp_server(
     hub_url: str | None = None,
 ) -> tuple[Any, MemoryMesh]:
     ws_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd())
+    explicit_db = db_path is not None or bool(os.environ.get("MEMORYMESH_DB"))
     resolved_db = db_path or resolve_db_path(None, find_workspace(ws_root), os.environ)
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
     resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
 
     mm = MemoryMesh(db_path=resolved_db)
+    db_cache: dict[str, MemoryMesh] = {}
+    active_ws_root: list[Path | None] = [None]
+
+    orig_close = mm.close
+
+    @functools.wraps(orig_close)
+    def _close_all() -> None:
+        try:
+            orig_close()
+        finally:
+            for extra in list(db_cache.values()):
+                if extra is not mm:
+                    extra.close()
+            db_cache.clear()
+
+    mm.close = _close_all  # type: ignore[method-assign]
+
+    def _on_workspace(root_path: Path) -> None:
+        if not explicit_db:
+            active_ws_root[0] = Path(root_path).resolve()
+
+    def _open_mm(target_db: str) -> MemoryMesh:
+        if resolved_db != ":memory:":
+            try:
+                if Path(target_db).resolve() == Path(resolved_db).resolve():
+                    return mm
+            except OSError:
+                pass
+        key = str(Path(target_db).resolve())
+        cached = db_cache.get(key)
+        if cached is None:
+            cached = MemoryMesh(db_path=key)
+            db_cache[key] = cached
+        return cached
+
+    def _resolve_target(
+        path: str | None = None,
+        *,
+        require_ws_if_missing: bool = False,
+    ) -> tuple[MemoryMesh, Workspace | None, Path | None]:
+        if path is not None:
+            start = Path(path).expanduser().resolve()
+            if start.is_file():
+                start = start.parent
+            ws = find_workspace(start)
+            if ws is None:
+                raise FileNotFoundError(
+                    f"no MemoryMesh workspace at or above {start}; "
+                    f"call init_project(path={str(start)!r}, create_workspace=True) first"
+                )
+            _on_workspace(ws.root)
+            target_db = resolve_db_path(None, ws, os.environ)
+            return _open_mm(target_db), ws, start
+
+        if explicit_db and not require_ws_if_missing:
+            return mm, None, None
+
+        cur_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd()).expanduser().resolve()
+        if cur_root.is_file():
+            cur_root = cur_root.parent
+        ws = find_workspace(cur_root)
+        if ws is not None:
+            _on_workspace(ws.root)
+            target_mm = mm if explicit_db else _open_mm(resolve_db_path(None, ws, os.environ))
+            return target_mm, ws, cur_root
+
+        if not explicit_db and active_ws_root[0] is not None:
+            ws = find_workspace(active_ws_root[0])
+            if ws is not None:
+                return _open_mm(resolve_db_path(None, ws, os.environ)), ws, ws.root
+
+        if require_ws_if_missing:
+            raise FileNotFoundError(
+                "no MemoryMesh workspace found for project/scope routing; pass `path` or run init_project"
+            )
+        return mm, None, None
+
+    def _resolve_project_id(
+        ws: Workspace,
+        target_mm: MemoryMesh,
+        start_dir: Path | None,
+        project: str | None,
+    ) -> str | None:
+        entries = ProjectRegistry(str(target_mm.store.db_path)).list_projects()
+        if project:
+            if not any(e.project_id == project for e in entries):
+                known = ", ".join(e.project_id for e in entries) or "none"
+                raise ValueError(f"unknown project {project!r} (known: {known})")
+            return project
+        cur = current_project(ws, start_dir, entries) if start_dir is not None else None
+        if cur is not None:
+            return cur.project_id
+        if len(entries) == 1:
+            return entries[0].project_id
+        return None
+
+    def _resolve_scope(
+        ws: Workspace | None,
+        target_mm: MemoryMesh,
+        start_dir: Path | None,
+        project: str | None,
+        scope: str | None,
+    ) -> ScopeContext | None:
+        if scope is not None:
+            normalize_scope(scope)
+        if ws is None:
+            return None
+        proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+        eff_scope = scope or ("project" if proj_id else "all")
+        if eff_scope == "project" and not proj_id:
+            raise ValueError(
+                "scope='project' needs a project: pass `path` inside a project directory or explicit `project`"
+            )
+        return ScopeContext(workspace_id=ws.workspace_id, project_id=proj_id, scope=eff_scope)
+
+    def _qualify_subject(
+        subject: str,
+        ws: Workspace | None,
+        target_mm: MemoryMesh,
+        start_dir: Path | None,
+        *,
+        project: str | None,
+        level: str | None,
+    ) -> str:
+        if level is not None and level not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}, got {level!r}")
+        if ws is None:
+            return subject
+        if parse_subject(subject) is not None:
+            return subject.strip()
+        lvl = level or "project"
+        proj_id: str | None = None
+        if lvl == "project":
+            proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+            if proj_id is None:
+                raise ValueError(
+                    "not inside a registered project for bare subject; pass `path` inside a project, "
+                    "`project`, `level='workspace'`, or qualify as `project:<id>/<subject>`"
+                )
+        return qualify_subject(
+            subject,
+            level=lvl,
+            workspace_id=ws.workspace_id,
+            project_id=proj_id,
+            canonicalize=lambda s: target_mm._entity_resolver.resolve(s).entity_id,
+        )
+
     if _MCP_API_VERSION == 2:
         server = _MCPServerBase(
             name="memorymesh",
@@ -83,21 +234,39 @@ def create_mcp_server(
         event_type: str = "STATE",
         confidence_label: str = "EXTRACTED",
         depends_on: list[dict[str, Any]] | None = None,
+        path: str | None = None,
+        project: str | None = None,
+        level: str | None = None,
     ) -> dict[str, Any]:
+        require_ws = bool(project is not None or level is not None)
+        target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
         sc = SourceClass(source_class)
-        if not mm.trust_engine.is_source_class_allowed(resolved_agent, sc):
+        if not target_mm.trust_engine.is_source_class_allowed(resolved_agent, sc):
             return {
                 "error": "source_class_not_allowed",
                 "agent_id": resolved_agent,
                 "source_class": source_class,
             }
         # Rate limit check on rejected claims per agent (single SQL query)
-        rejected_count = mm.store.count_rejected_by_agent(resolved_agent)
-        if rejected_count >= mm.cfg.max_rejected_per_agent:
+        rejected_count = target_mm.store.count_rejected_by_agent(resolved_agent)
+        if rejected_count >= target_mm.cfg.max_rejected_per_agent:
             return {"error": "rate_limit_exceeded", "rejected_count": rejected_count}
 
-        return mm.remember(
-            subject=subject,
+        qualified_subject = (
+            _qualify_subject(
+                subject,
+                ws,
+                target_mm,
+                start_dir,
+                project=project,
+                level=level,
+            )
+            if (ws is not None and (not explicit_db or path is not None or require_ws))
+            else subject
+        )
+
+        return target_mm.remember(
+            subject=qualified_subject,
             predicate=predicate,
             value=value,
             quote=quote,
@@ -126,10 +295,20 @@ def create_mcp_server(
         context: dict[str, str] | None = None,
         include_rejected: bool = False,
         context_mode: str = "applicable",
+        path: str | None = None,
+        project: str | None = None,
+        scope: str | None = None,
     ) -> dict[str, Any]:
         if context_mode not in {"applicable", "filter"}:
             raise ValueError(f"Invalid context_mode: {context_mode!r}")
-        return mm.recall(
+        require_ws = bool(project is not None or scope is not None)
+        target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+        scope_ctx = (
+            _resolve_scope(ws, target_mm, start_dir, project, scope)
+            if (ws is not None and (not explicit_db or path is not None or require_ws))
+            else None
+        )
+        return target_mm.recall(
             subject=subject,
             predicate=predicate,
             query=query,
@@ -140,27 +319,49 @@ def create_mcp_server(
             include_rejected=include_rejected,
             agent_id=resolved_agent,
             context_mode=context_mode,
+            scope_ctx=scope_ctx,
         )
 
     @server.tool(description="Return the full chronological version chain for an entity and optional predicate.")
     @_structured_errors
-    def history(subject: str, predicate: str | None = None) -> dict[str, Any]:
-        return mm.history(subject=subject, predicate=predicate)
+    def history(
+        subject: str,
+        predicate: str | None = None,
+        path: str | None = None,
+        project: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        require_ws = bool(project is not None or scope is not None)
+        target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+        scope_ctx = (
+            _resolve_scope(ws, target_mm, start_dir, project, scope)
+            if (ws is not None and (not explicit_db or path is not None or require_ws))
+            else None
+        )
+        return target_mm.history(subject=subject, predicate=predicate, scope_ctx=scope_ctx)
 
     @server.tool(description="Explain a fact's episode provenance, evidence, graph edges, and decisions.")
     @_structured_errors
-    def explain(fact_id: str) -> dict[str, Any]:
-        return mm.explain(fact_id=fact_id)
+    def explain(fact_id: str, path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.explain(fact_id=fact_id)
 
     @server.tool(description="List open disputes and items in the human review queue.")
     @_structured_errors
-    def list_disputes() -> dict[str, Any]:
-        return mm.list_disputes()
+    def list_disputes(path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.list_disputes()
 
     @server.tool(description="Admin-only: resolve an open dispute by selecting winner and loser claims.")
     @_structured_errors
-    def resolve_dispute(winner_claim_id: str, loser_claim_ids: list[str], reason: str) -> dict[str, Any]:
-        return mm.resolve_dispute(
+    def resolve_dispute(
+        winner_claim_id: str,
+        loser_claim_ids: list[str],
+        reason: str,
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.resolve_dispute(
             winner_claim_id=winner_claim_id,
             loser_claim_ids=loser_claim_ids,
             reason=reason,
@@ -169,22 +370,31 @@ def create_mcp_server(
 
     @server.tool(description="Admin-only: retract an episode and replay to remove its influence.")
     @_structured_errors
-    def retract_episode(episode_id: str, reason: str) -> dict[str, Any]:
-        return mm.retract_episode(episode_id=episode_id, reason=reason, retracted_by=resolved_agent)
+    def retract_episode(episode_id: str, reason: str, path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.retract_episode(episode_id=episode_id, reason=reason, retracted_by=resolved_agent)
 
     @server.tool(description="Admin-only: tombstone an episode (redact raw text while preserving audit hash).")
     @_structured_errors
-    def forget_episode(episode_id: str, reason: str) -> dict[str, Any]:
-        return mm.forget_episode(episode_id=episode_id, reason=reason, redacted_by=resolved_agent)
+    def forget_episode(episode_id: str, reason: str, path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.forget_episode(episode_id=episode_id, reason=reason, redacted_by=resolved_agent)
 
     @server.tool(description="Push local events to and pull remote events from the MemoryMesh hub.")
     @_structured_errors
-    def sync() -> dict[str, Any]:
-        if not resolved_hub:
+    def sync(path: str | None = None) -> dict[str, Any]:
+        target_mm, ws, _ = _resolve_target(path)
+        hub = (
+            resolved_hub
+            or os.environ.get("MEMORYMESH_HUB_URL")
+            or (read_hub_url(ws.mm_dir) if ws is not None else None)
+        )
+        if not hub:
             return {"status": "disabled", "reason": "MEMORYMESH_HUB_URL not set"}
         from memorymesh.sync.client import SyncClient
 
-        client = SyncClient(mm, hub_url=resolved_hub, agent_id=resolved_agent, token=resolved_hub_token)
+        token = resolved_hub_token if resolved_hub_token is not None else os.environ.get("MEMORYMESH_HUB_TOKEN")
+        client = SyncClient(target_mm, hub_url=hub, agent_id=resolved_agent, token=token)
         try:
             return client.sync()
         finally:
@@ -192,13 +402,20 @@ def create_mcp_server(
 
     @server.tool(description="Ingest a JSON/JSONL session transcript file into MemoryMesh.")
     @_structured_errors
-    def ingest_transcript(path: str) -> dict[str, Any]:
-        return _ingest_transcript(mm, path, agent_id=resolved_agent)
+    def ingest_transcript(path: str, workspace_path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(workspace_path)
+        return _ingest_transcript(target_mm, path, agent_id=resolved_agent)
 
     @server.tool(description="Compare belief states between two timestamps (from_time -> to_time).")
     @_structured_errors
-    def diff_beliefs(from_time: str, to_time: str, subject: str | None = None) -> dict[str, Any]:
-        return mm.diff(from_time=from_time, to_time=to_time, subject=subject)
+    def diff_beliefs(
+        from_time: str,
+        to_time: str,
+        subject: str | None = None,
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.diff(from_time=from_time, to_time=to_time, subject=subject)
 
     @server.tool(description="Export the derived memory graph as json, mermaid, graphml, or interactive html.")
     @_structured_errors
@@ -209,8 +426,10 @@ def create_mcp_server(
         include_historical: bool = False,
         layer: str = "all",
         output_path: str | None = None,
+        path: str | None = None,
     ) -> dict[str, Any]:
-        content = mm.export_graph(
+        target_mm, _, _ = _resolve_target(path)
+        content = target_mm.export_graph(
             fmt=fmt,
             subject=subject,
             as_of=as_of,
@@ -235,10 +454,15 @@ def create_mcp_server(
         include_docs: bool = True,
         git_history: int = 0,
         exclude: list[str] | None = None,
+        workspace_path: str | None = None,
     ) -> dict[str, Any]:
-        if update_only and mm.store.list_code_manifest(include_deleted=False):
-            return mm.update_codebase(path, include_docs=include_docs, exclude=exclude)
-        return mm.init_codebase(path, include_docs=include_docs, exclude=exclude, git_history=git_history)
+        ws_arg = workspace_path
+        if ws_arg is None and not explicit_db and find_workspace(Path(path).expanduser().resolve()) is not None:
+            ws_arg = path
+        target_mm, _, _ = _resolve_target(ws_arg)
+        if update_only and target_mm.store.list_code_manifest(include_deleted=False):
+            return target_mm.update_codebase(path, include_docs=include_docs, exclude=exclude)
+        return target_mm.init_codebase(path, include_docs=include_docs, exclude=exclude, git_history=git_history)
 
     @server.tool(description="Analyze graph communities, god nodes, code-chat bridges, and k-hop neighborhood.")
     @_structured_errors
@@ -248,8 +472,10 @@ def create_mcp_server(
         as_of: str | None = None,
         hops: int = 2,
         include_historical: bool = False,
+        path: str | None = None,
     ) -> dict[str, Any]:
-        return mm.analyze_graph(
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.analyze_graph(
             as_of=as_of,
             layer=layer,
             include_historical=include_historical,
@@ -259,8 +485,9 @@ def create_mcp_server(
 
     @server.tool(description="Ask a natural-language question against bi-temporal context-aware memory.")
     @_structured_errors
-    def ask(question: str) -> dict[str, Any]:
-        return mm.ask(question=question, agent_id=resolved_agent)
+    def ask(question: str, path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.ask(question=question, agent_id=resolved_agent)
 
     @server.tool(description="Admin-only: promote an unmapped predicate into the active schema.")
     @_structured_errors
@@ -270,8 +497,10 @@ def create_mcp_server(
         value_type: str = "string",
         aliases: list[str] | None = None,
         half_life_days: float | None = None,
+        path: str | None = None,
     ) -> dict[str, Any]:
-        return mm.promote_predicate(
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.promote_predicate(
             name=name,
             cardinality=cardinality,
             value_type=value_type,
@@ -282,15 +511,21 @@ def create_mcp_server(
 
     @server.tool(description="Admin-only: bind a new alias to a canonical entity.")
     @_structured_errors
-    def register_alias(canonical_entity: str, alias: str, entity_type: str = "Unknown") -> dict[str, Any]:
-        return mm.register_alias(
+    def register_alias(
+        canonical_entity: str,
+        alias: str,
+        entity_type: str = "Unknown",
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.register_alias(
             canonical_entity=canonical_entity,
             alias=alias,
             entity_type=entity_type,
             admin_agent_id=resolved_agent,
         )
 
-    register_workspace_tools(server)
+    register_workspace_tools(server, on_workspace=_on_workspace)
     return server, mm
 
 

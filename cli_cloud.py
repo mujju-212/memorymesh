@@ -14,7 +14,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from memorymesh.harness.ops import CLI_PREFIX, run_cli
-from memorymesh.locate import LocateError, locate
+from memorymesh.locate import LocateError
+from memorymesh.workspace import Workspace, find_workspace, resolve_db_path
 
 HUB_FLAGS = ("--hub", "--hub-url", "--url", "--server")
 TOKEN_FLAGS = ("--token", "--hub-token")
@@ -102,16 +103,19 @@ def fetch_policy(
         return 0, str(e)
 
 
-def _loc_or_err():
-    try:
-        return locate(), None
-    except LocateError as e:
-        return None, str(e)
+def _ws_or_err() -> tuple[Workspace | None, Path | None, str | None]:
+    start = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd()).expanduser().resolve()
+    if start.is_file():
+        start = start.parent
+    ws = find_workspace(start)
+    if ws is None:
+        return None, None, f"no MemoryMesh workspace at or above {start}"
+    return ws, Path(resolve_db_path(None, ws, os.environ)), None
 
 
 def cmd_set_hub(args) -> int:
-    loc, err = _loc_or_err()
-    if err:
+    ws, _db_path, err = _ws_or_err()
+    if err or ws is None:
         print(f"error: {err}", file=sys.stderr)
         return 2
     try:
@@ -125,18 +129,18 @@ def cmd_set_hub(args) -> int:
             file=sys.stderr,
         )
     print(
-        f"wrote {write_hub_url(loc.ws.mm_dir, url)}\n"
+        f"wrote {write_hub_url(ws.mm_dir, url)}\n"
         f"Set the token per machine: {TOKEN_ENV}=<token>"
     )
     return 0
 
 
 def cmd_status(args) -> int:
-    loc, err = _loc_or_err()
-    if err:
+    ws, _db_path, err = _ws_or_err()
+    if err or ws is None:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    hub = read_hub_url(loc.ws.mm_dir)
+    hub = read_hub_url(ws.mm_dir)
     if not hub:
         print("no hub configured (memorymesh cloud set-hub URL)")
         return 1
@@ -157,11 +161,11 @@ def cmd_status(args) -> int:
 
 
 def cmd_sync(args) -> int:
-    loc, err = _loc_or_err()
-    if err:
+    ws, db_path, err = _ws_or_err()
+    if err or ws is None or db_path is None:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    hub, token = read_hub_url(loc.ws.mm_dir), os.environ.get(TOKEN_ENV)
+    hub, token = read_hub_url(ws.mm_dir), os.environ.get(TOKEN_ENV)
     if not hub:
         print(
             "error: no hub configured (memorymesh cloud set-hub URL)",
@@ -171,7 +175,7 @@ def cmd_sync(args) -> int:
     if not token:
         print(f"error: set {TOKEN_ENV}", file=sys.stderr)
         return 2
-    helped = run_cli(["sync", "--help"], cwd=loc.project_dir, timeout=30)
+    helped = run_cli(["sync", "--help"], cwd=ws.root, timeout=30)
     try:
         argv = build_sync_argv(helped.out + helped.err, hub, token)
     except SyncMismatch as e:
@@ -184,10 +188,10 @@ def cmd_sync(args) -> int:
         )
         return 0
     env = dict(
-        os.environ, MEMORYMESH_DB=str(loc.db_path), **{TOKEN_ENV: token}
+        os.environ, MEMORYMESH_DB=str(db_path), **{TOKEN_ENV: token}
     )
     return subprocess.run(
-        [*CLI_PREFIX, *argv], cwd=str(loc.project_dir), env=env
+        [*CLI_PREFIX, *argv], cwd=str(ws.root), env=env
     ).returncode
 
 

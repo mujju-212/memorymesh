@@ -193,6 +193,16 @@ def _load_project(target: Path, root: Path) -> Project:
     return Project(project_id=pid, name=name, rel_path=rel, ignore=tuple(ignore))
 
 
+def load_project(path: Path, ws_root: Optional[Path] = None) -> Optional[Project]:
+    """Load `<path>/.memorymesh/project.toml` if present, otherwise return None."""
+    target = Path(path).resolve()
+    cfg = target / MM_DIRNAME / PROJECT_FILE
+    if not cfg.is_file():
+        return None
+    root = Path(ws_root).resolve() if ws_root is not None else target
+    return _load_project(target, root)
+
+
 def _write_project(target: Path, project: Project) -> None:
     mm_dir = target / MM_DIRNAME
     mm_dir.mkdir(exist_ok=True)

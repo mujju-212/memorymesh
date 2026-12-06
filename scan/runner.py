@@ -69,6 +69,7 @@ class ScanResult:
     files_considered: int
     files_skipped: int
     walked_files: tuple[str, ...]
+    empty_files: tuple[FileScan, ...] = ()
 
     @property
     def finding_count(self) -> int:
@@ -142,6 +143,7 @@ def scan_project(
     walked = list_project_files(root, ignore)
 
     file_scans: list[FileScan] = []
+    empty_scans: list[FileScan] = []
     issues: list[ScanIssue] = []
     considered = 0
     skipped = 0
@@ -190,6 +192,19 @@ def scan_project(
 
             deduped = _dedupe(safe)
             if not deduped:
+                empty_scans.append(
+                    FileScan(
+                        relpath=relpath,
+                        scanner_name=scanner.name,
+                        scanner_version=scanner.version,
+                        source_class=scanner.source_class,
+                        sha256=digest,
+                        size=size,
+                        valid_from=valid_from,
+                        findings=(),
+                        episode_text="",
+                    )
+                )
                 continue
 
             episode_text = _build_episode_text(relpath, deduped)
@@ -215,4 +230,5 @@ def scan_project(
         files_considered=considered,
         files_skipped=skipped,
         walked_files=tuple(walked),
+        empty_files=tuple(empty_scans),
     )

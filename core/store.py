@@ -628,26 +628,54 @@ class MemoryStore:
                     self.conn.rollback()
                 raise
 
-    def search_fts(self, query: str, limit: int = 50) -> list[str]:
+    def search_fts(
+        self,
+        query: str,
+        limit: int = 50,
+        scope_where: tuple[str, Any] | None = None,
+    ) -> list[str]:
         if not query or not query.strip():
             return []
         words = re.findall(r"[a-z0-9_]+(?:[.-][a-z0-9_]+)*", query.lower())
         if not words:
             return []
+        has_scope = bool(scope_where and scope_where[0] and scope_where[0] != "1=1")
         with self._write_lock:
             if self._has_fts5:
                 fts_query = " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
-                rows = self.conn.execute(
-                    "SELECT claim_id FROM claim_fts WHERE claim_fts MATCH ? ORDER BY rank LIMIT ?",
-                    (fts_query, int(limit)),
-                ).fetchall()
+                if has_scope:
+                    assert scope_where is not None
+                    frag, s_params = scope_where
+                    rows = self.conn.execute(
+                        f"SELECT claim_fts.claim_id FROM claim_fts "
+                        f"JOIN facts AS f ON f.fact_id = claim_fts.claim_id "
+                        f"WHERE claim_fts MATCH ? AND {frag} ORDER BY claim_fts.rank LIMIT ?",
+                        (fts_query, *s_params, int(limit)),
+                    ).fetchall()
+                else:
+                    rows = self.conn.execute(
+                        "SELECT claim_id FROM claim_fts WHERE claim_fts MATCH ? ORDER BY rank LIMIT ?",
+                        (fts_query, int(limit)),
+                    ).fetchall()
                 return [str(r["claim_id"]) for r in rows]
-            where = " OR ".join("LOWER(text) LIKE ?" for _ in words)
-            params: list[Any] = [f"%{t}%" for t in words] + [int(limit)]
-            rows = self.conn.execute(
-                f"SELECT claim_id FROM claim_fts_fallback WHERE {where} LIMIT ?",
-                params,
-            ).fetchall()
+            if has_scope:
+                assert scope_where is not None
+                frag, s_params = scope_where
+                where = " OR ".join("LOWER(fts.text) LIKE ?" for _ in words)
+                params: list[Any] = [f"%{t}%" for t in words] + list(s_params) + [int(limit)]
+                rows = self.conn.execute(
+                    f"SELECT fts.claim_id FROM claim_fts_fallback AS fts "
+                    f"JOIN facts AS f ON f.fact_id = fts.claim_id "
+                    f"WHERE ({where}) AND {frag} LIMIT ?",
+                    params,
+                ).fetchall()
+            else:
+                where = " OR ".join("LOWER(text) LIKE ?" for _ in words)
+                params = [f"%{t}%" for t in words] + [int(limit)]
+                rows = self.conn.execute(
+                    f"SELECT claim_id FROM claim_fts_fallback WHERE {where} LIMIT ?",
+                    params,
+                ).fetchall()
             return [str(r["claim_id"]) for r in rows]
 
     def _clear_derived_tables(self) -> None:
