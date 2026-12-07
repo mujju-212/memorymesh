@@ -183,6 +183,7 @@ export function InspectorDrawer({
           <>
             {(() => {
               const ans = state.answer as Record<string, unknown> | undefined;
+              const llmAnswer = typeof ans?.llm_answer === "string" ? ans.llm_answer : "";
               const rewrite = ans?.rewrite as { rewritten?: boolean; original_query?: string; rewritten_query?: string } | undefined;
               const graphPaths = (ans?.graph_paths as Array<{
                 hops: number;
@@ -209,6 +210,24 @@ export function InspectorDrawer({
               }> | undefined) ?? [];
               return (
                 <>
+                  {llmAnswer && (
+                    <div
+                      className="bracket-card corner-marks"
+                      style={{
+                        padding: 12,
+                        borderRadius: "var(--radius-sm)",
+                        background: "#f4fafe",
+                        borderColor: "rgba(0, 126, 167, 0.35)",
+                      }}
+                    >
+                      <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 6 }}>
+                        AI SYNTHESIS (GROUNDED IN MEMORYMESH)
+                      </div>
+                      <div style={{ fontSize: 13, lineHeight: 1.55, color: "var(--ink-black)", whiteSpace: "pre-wrap" }}>
+                        {llmAnswer}
+                      </div>
+                    </div>
+                  )}
                   {evoTimeline.length > 0 && (
                     <div className="bracket-card corner-marks" style={{ padding: 12, borderRadius: "var(--radius-sm)" }}>
                       <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 8 }}>

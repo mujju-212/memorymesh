@@ -741,10 +741,26 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
           >
             <ArrowLeft size={14} /> Home
           </button>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15 }}>
+          <button
+            type="button"
+            onClick={onBackLanding}
+            title="Return to MemoryMesh Landing Page"
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: "#ffffff",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              fontWeight: 700,
+              fontSize: 15,
+            }}
+          >
             <BookOpen size={16} color="#00a8e8" />
             <span className="mono">MemoryMesh Documentation</span>
-          </div>
+          </button>
         </div>
         <button
           type="button"

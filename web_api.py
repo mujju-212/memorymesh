@@ -20,6 +20,7 @@ from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventKind, EventType, EvidenceBasis, Role, SourceClass
 from memorymesh.core.graph_analytics import analyze_graph
 from memorymesh.core.replay import replay_store
+from memorymesh.llm import chat_completion, is_llm_configured
 from memorymesh.locate import Located, locate, resolve_entry_dir
 from memorymesh.registry import ProjectEntry, ProjectRegistry
 from memorymesh.scan import gitinfo
@@ -29,6 +30,7 @@ from memorymesh.scan.update import update_project
 from memorymesh.scan.verify import verify_project
 from memorymesh.scope import ScopeContext, parse_subject, qualify_subject
 from memorymesh.search.hybrid import VectorIndex, hybrid_search
+from memorymesh.sync.github_repo import connect_github_repo, looks_like_github_repo
 from memorymesh.workspace import DEFAULT_IGNORE, Project, Workspace, find_workspace, global_home_dir, load_project, resolve_project_path, slugify
 
 _CONFIG_LOCAL_PREFIXES = (
@@ -125,9 +127,12 @@ class PromotePredicateRequest(BaseModel):
 
 
 class ConnectProjectRequest(BaseModel):
-    path: str
+    path: str = ""
     name: str | None = None
     git_history: int = 30
+    repo_url: str | None = None
+    branch: str | None = None
+    github_token: str | None = None
 
 def _is_file_db(db_path: str | Path) -> bool:
     return bool(db_path) and str(db_path) != ":memory:"
@@ -1211,6 +1216,108 @@ def create_web_router(
                 res["result"]["notes"] = []
             except Exception:
                 pass
+        if is_llm_configured():
+            try:
+                res_obj = res.setdefault("result", {})
+                beliefs = list(res_obj.get("primary_beliefs") or [])
+                disputes = list(res_obj.get("disputes") or [])
+                if len(beliefs) < 6 and not disputes:
+                    q_lower = req.question.lower()
+                    q_tokens = [
+                        tok
+                        for tok in re.findall(r"[a-z0-9_-]{3,}", q_lower)
+                        if tok not in {"what", "does", "this", "that", "with", "uses", "used", "have", "about", "which", "from", "show", "list", "tell"}
+                    ]
+                    q_tok_set = set(q_tokens)
+                    candidates = [
+                        f for f in mm.store.list_facts()
+                        if f.get("status") == "ACTIVE"
+                        and f.get("predicate") not in {"file_language", "file_line_count", "file_status", "file_sha256"}
+                    ]
+                    if pid:
+                        candidates = [f for f in candidates if _match_project(str(f.get("entity_id") or ""), pid)]
+
+                    want_routes = bool(q_tok_set & {"route", "routes", "endpoint", "endpoints", "api", "rest", "flask", "fastapi"})
+                    want_contracts = bool(q_tok_set & {"contract", "contracts", "solidity", "blockchain", "smart", "ethereum", "web3", "sol"})
+                    want_schemas = bool(q_tok_set & {"database", "table", "tables", "sql", "schema", "schemas", "model", "models", "postgres", "postgresql"})
+                    want_ui = bool(q_tok_set & {"frontend", "react", "component", "components", "page", "pages", "ui", "jsx", "tsx"})
+                    want_auth = bool(q_tok_set & {"auth", "authentication", "login", "jwt", "token", "role", "roles"})
+                    want_overview = bool(q_tok_set & {"stack", "tech", "architecture", "overview", "summary", "purpose", "built"})
+
+                    seen_keys = {
+                        (str(b.get("entity") or b.get("entity_id") or ""), str(b.get("predicate") or ""), str(b.get("value") or ""))
+                        for b in beliefs
+                    }
+                    scored: list[tuple[int, dict[str, Any]]] = []
+                    for f in candidates:
+                        ent = str(f.get("entity_id") or "")
+                        fp = str(f.get("predicate") or "")
+                        val = str(f.get("value") or "")
+                        if (ent, fp, val) in seen_keys:
+                            continue
+                        blob = f"{ent} {fp} {val}".lower()
+                        score = sum(2 for tok in q_tokens if tok in blob)
+                        if want_routes and fp == "endpoint":
+                            score += 4
+                        if want_contracts and (".sol" in ent.lower() or "blockchain" in ent.lower() or "contract" in val.lower()):
+                            score += 4
+                        if want_schemas and fp in {"schema", "database"}:
+                            score += 4
+                        if want_ui and fp in {"ui_component", "frontend_framework"}:
+                            score += 4
+                        if want_auth and (fp in {"auth_method", "auth_flow"} or "auth" in ent.lower()):
+                            score += 4
+                        if want_overview and (not ent.startswith("project:") or "/" not in ent):
+                            score += 6
+                            if fp in {"framework", "frontend_framework", "database", "deploy_target", "architecture", "auth_method", "security_policy", "schema", "feature", "unmapped:primary_purpose"}:
+                                score += 2
+                        if score > 0:
+                            scored.append((score, f))
+
+                    if not scored and not beliefs:
+                        for f in candidates:
+                            ent = str(f.get("entity_id") or "")
+                            if not ent.startswith("project:") or "/" not in ent:
+                                scored.append((1, f))
+
+                    scored.sort(key=lambda kv: (-kv[0], str(kv[1].get("entity_id") or "")))
+                    limit_extra = max(0, 18 - len(beliefs))
+                    top_facts = [f for _, f in scored[:limit_extra]]
+                    if top_facts:
+                        ce_map = mm.store.get_events_by_ids([str(f["fact_id"]) for f in top_facts if f.get("fact_id")])
+                        for f in top_facts:
+                            fid = str(f.get("fact_id") or "")
+                            ce = ce_map.get(fid)
+                            qtxt = ""
+                            if ce is not None:
+                                qtxt = str(ce.payload.get("quote") or "")
+                                if not qtxt and ce.payload.get("quote_sha256"):
+                                    qtxt = mm.store.get_blob(str(ce.payload["quote_sha256"])) or ""
+                            beliefs.append({**f, "entity": f.get("entity_id"), "quote": qtxt})
+                        res_obj["primary_beliefs"] = beliefs
+                if beliefs or disputes:
+                    facts_lines = [
+                        f"- {b.get('entity') or b.get('entity_id')}.{b.get('predicate')} = {b.get('value')} (status={b.get('status')})"
+                        + (f" — quote: {b.get('quote')}" if b.get("quote") else "")
+                        for b in beliefs[:20]
+                    ]
+                    disp_lines = [
+                        f"- DISPUTE on {d.get('entity_id')}.{d.get('predicate')}: "
+                        + " vs ".join(str(c.get("value")) for c in (d.get("claims") or []))
+                        for d in disputes[:5]
+                    ]
+                    prompt = (
+                        "Answer the user's question concisely (2-5 sentences or compact bullets) using ONLY the grounded facts and disputes below. "
+                        "If there is a dispute, explicitly state the conflicting values and do not pick a winner.\n\n"
+                        f"Question: {req.question}\n\n"
+                        "Active Beliefs:\n" + ("\n".join(facts_lines) or "(none)") + "\n\n"
+                        "Open Disputes:\n" + ("\n".join(disp_lines) or "(none)")
+                    )
+                    llm_ans = chat_completion([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=1600)
+                    if llm_ans:
+                        res["llm_answer"] = llm_ans
+            except Exception:
+                pass
         return {**res, "project_id": pid, "workspace_id": ws.workspace_id if ws else None}
 
     @router.post("/context")
@@ -1850,6 +1957,253 @@ def create_web_router(
             except Exception:
                 pass
 
+        # Cloud / memory-only fallback: synthesize Overview + Subsystem pages from project:* /code|doc|config claims
+        built_pids = {str(op.get("project_id") or "") for op in overview_pages}
+        for proj_entry in target_projects:
+            pid_code = proj_entry.project_id
+            if pid_code in built_pids:
+                continue
+
+            prefix_root = f"project:{pid_code}/"
+            code_entities: list[tuple[str, str, str, dict[str, Any]]] = []
+            for ent_key, pg in pages_by_entity.items():
+                if not ent_key.startswith(prefix_root):
+                    continue
+                sub = ent_key[len(prefix_root):]
+                for kind_prefix, kind_lbl in (("code:", "code"), ("doc:", "doc"), ("config:", "config")):
+                    if sub.startswith(kind_prefix):
+                        rel = sub[len(kind_prefix):].replace("\\", "/")
+                        code_entities.append((ent_key, kind_lbl, rel, pg))
+                        break
+            if not code_entities:
+                continue
+
+            def _cloud_subsys_key(rel: str) -> str:
+                parts = rel.replace("\\", "/").split("/")
+                if len(parts) == 1:
+                    return "root"
+                if parts[0] in {"src", "backend", "frontend", "app"} and len(parts) >= 3:
+                    return f"{parts[0]}/{parts[1]}"
+                return parts[0]
+
+            subsys_files: dict[str, list[dict[str, Any]]] = {}
+            subsys_syms: dict[str, list[dict[str, Any]]] = {}
+            ent_to_subsys: dict[str, str] = {}
+            out_links: dict[str, dict[str, int]] = {}
+            in_links: dict[str, dict[str, int]] = {}
+            lang_counts: dict[str, int] = {}
+
+            for ent_key, kind_lbl, rel, pg in code_entities:
+                sk = _cloud_subsys_key(rel)
+                ent_to_subsys[ent_key] = sk
+
+            for ent_key, kind_lbl, rel, pg in code_entities:
+                sk = ent_to_subsys[ent_key]
+                facts = pg.get("active_facts", [])
+                lang = next((str(f["value"]) for f in facts if f.get("predicate") == "file_language"), kind_lbl)
+                lang_counts[lang] = lang_counts.get(lang, 0) + 1
+                sym_items = [
+                    f for f in facts
+                    if f.get("predicate") in {"defines_symbol", "ui_component", "endpoint", "schema", "feature"}
+                ]
+                out_imp = [str(f["value"]) for f in facts if f.get("predicate") == "imports_module"]
+                for tgt in out_imp:
+                    d_sub = ent_to_subsys.get(tgt)
+                    if d_sub and d_sub != sk:
+                        out_links.setdefault(sk, {})[d_sub] = out_links.get(sk, {}).get(d_sub, 0) + 1
+                        in_links.setdefault(d_sub, {})[sk] = in_links.get(d_sub, {}).get(sk, 0) + 1
+
+                subsys_files.setdefault(sk, []).append(
+                    {
+                        "node_id": ent_key,
+                        "path": rel,
+                        "name": rel.rsplit("/", 1)[-1],
+                        "lang": lang,
+                        "symbols": len(sym_items),
+                        "out_edges": len(out_imp),
+                        "in_edges": len(incoming_rels.get(ent_key, [])),
+                        "is_test": ("test" in rel.lower().split("/")[-1]) or ("/tests/" in f"/{rel.lower()}"),
+                    }
+                )
+                for sfact in sym_items:
+                    subsys_syms.setdefault(sk, []).append(
+                        {
+                            "node_id": ent_key,
+                            "kind": str(sfact.get("predicate") or "symbol"),
+                            "name": str(sfact.get("value") or ""),
+                            "path": rel,
+                            "lang": lang,
+                            "in_deg": len(incoming_rels.get(ent_key, [])),
+                            "out_deg": len(out_imp),
+                            "score": len(incoming_rels.get(ent_key, [])) * 2 + len(out_imp) + 1,
+                        }
+                    )
+
+            ranked_subs = sorted(subsys_files.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+            top_sub_names = [sk for sk, _ in ranked_subs[:12]]
+            top_sub_set = set(top_sub_names)
+            ov_diag_nodes = [
+                {
+                    "id": f"subsystem:{pid_code}:{sk}",
+                    "label": f"{sk}/" if sk != "root" else "root/",
+                    "files": len(subsys_files[sk]),
+                    "symbols": len(subsys_syms.get(sk, [])),
+                    "role": "core" if len(in_links.get(sk, {})) >= len(out_links.get(sk, {})) else "caller",
+                }
+                for sk in top_sub_names
+            ]
+            ov_diag_edges = []
+            for s_sub, targets in out_links.items():
+                if s_sub not in top_sub_set:
+                    continue
+                for d_sub, cnt in sorted(targets.items(), key=lambda kv: -kv[1])[:5]:
+                    if d_sub in top_sub_set:
+                        ov_diag_edges.append({
+                            "source": f"subsystem:{pid_code}:{s_sub}",
+                            "target": f"subsystem:{pid_code}:{d_sub}",
+                            "count": cnt,
+                        })
+
+            total_files = sum(len(v) for v in subsys_files.values())
+            total_syms = sum(len(v) for v in subsys_syms.values())
+            proj_root_page = pages_by_entity.get(f"project:{pid_code}")
+            cfg_fact_ids = collapsed_config_fact_ids.get(pid_code, set())
+            root_active_facts = [
+                af for af in (proj_root_page["active_facts"] if proj_root_page else [])
+                if str(af.get("fact_id") or "") not in cfg_fact_ids
+            ]
+            proj_mem_pages = [p for p in memory_pages if p.get("project_id") == pid_code]
+            proj_all_facts = [af for p in proj_mem_pages for af in p.get("active_facts", [])]
+            lang_summary = ", ".join(f"{k} ({v})" for k, v in sorted(lang_counts.items(), key=lambda kv: -kv[1])[:6])
+            ov_narrative = (
+                f"{proj_entry.name} (`{pid_code}`) indexes {total_files} source/config/doc files and {total_syms} extracted symbols, routes, contracts, and schemas "
+                f"across {len(subsys_files)} subsystems ({lang_summary}), paired with {len(proj_all_facts)} verified memory beliefs."
+            )
+
+            overview_pages.append(
+                {
+                    "entity_id": f"overview:{pid_code}",
+                    "project_id": pid_code,
+                    "title": f"{proj_entry.name} Overview",
+                    "kind": "overview",
+                    "category": "overview",
+                    "summary": f"{total_files} files · {total_syms} symbols · {len(subsys_files)} subsystems · {len(proj_all_facts)} beliefs",
+                    "narrative": ov_narrative,
+                    "last_scan_at": proj_entry.last_scan_at,
+                    "last_commit": proj_entry.last_commit,
+                    "diagram": {
+                        "title": "Repository Architecture & Subsystem Import Flow",
+                        "caption": "Arrows point from importer to imported subsystem.",
+                        "nodes": ov_diag_nodes,
+                        "edges": ov_diag_edges,
+                    } if ov_diag_nodes else None,
+                    "subsystem_index": [
+                        {
+                            "entity_id": f"subsystem:{pid_code}:{sk}",
+                            "title": f"{sk}/" if sk != "root" else "Repository Root",
+                            "files": len(fl),
+                            "symbols": len(subsys_syms.get(sk, [])),
+                            "langs": sorted({x["lang"] for x in fl}),
+                        }
+                        for sk, fl in ranked_subs
+                    ],
+                    "config_facts": collapsed_configs_by_proj.get(pid_code, [])[:35],
+                    "readme_excerpt": project_readmes.get(f"project:{pid_code}"),
+                    "active_facts": root_active_facts,
+                    "proposals": [],
+                    "decisions": [],
+                    "disputes": proj_root_page["disputes"] if proj_root_page else [],
+                    "historical_facts": proj_root_page["historical_facts"] if proj_root_page else [],
+                    "cascade_warnings": [],
+                }
+            )
+
+            for sk, flist in ranked_subs:
+                if not flist:
+                    continue
+                flist_sorted = sorted(flist, key=lambda x: (-x["in_edges"] - x["out_edges"], x["path"]))
+                syms_sorted = sorted(subsys_syms.get(sk, []), key=lambda s: (-int(s.get("score", 0)), s["path"], s["name"]))
+                langs = sorted({fitem["lang"] for fitem in flist_sorted})
+                imports_from = sorted(out_links.get(sk, {}).keys())
+                used_by = sorted(in_links.get(sk, {}).keys())
+                test_files = [f for f in flist_sorted if f.get("is_test")]
+                impl_files = [f for f in flist_sorted if not f.get("is_test")]
+                hub_files = [f["name"] for f in impl_files[:5]]
+                narr = (
+                    f"`{sk}/` spans {len(flist_sorted)} file(s) ({', '.join(langs)}) and defines "
+                    f"{len(syms_sorted)} indexed symbols, routes, contracts, and components."
+                )
+                if hub_files:
+                    narr += f" Core modules include {', '.join(hub_files)}."
+                if imports_from:
+                    narr += f" Outbound dependencies reach {', '.join(imports_from[:6])}."
+                if used_by:
+                    narr += f" Imported upstream by {', '.join(used_by[:6])}."
+
+                diag_nodes = [{
+                    "id": f"subsystem:{pid_code}:{sk}",
+                    "label": f"{sk}/" if sk != "root" else "root/",
+                    "files": len(flist_sorted),
+                    "symbols": len(syms_sorted),
+                    "role": "focus",
+                }]
+                diag_edges = []
+                for imp in imports_from[:6]:
+                    tid = f"subsystem:{pid_code}:{imp}"
+                    diag_nodes.append({
+                        "id": tid,
+                        "label": f"{imp}/",
+                        "files": len(subsys_files.get(imp, [])),
+                        "symbols": len(subsys_syms.get(imp, [])),
+                        "role": "foundation",
+                    })
+                    diag_edges.append({"source": f"subsystem:{pid_code}:{sk}", "target": tid, "count": out_links[sk][imp]})
+                for caller in used_by[:6]:
+                    if caller == sk:
+                        continue
+                    cid_node = f"subsystem:{pid_code}:{caller}"
+                    if not any(n["id"] == cid_node for n in diag_nodes):
+                        diag_nodes.append({
+                            "id": cid_node,
+                            "label": f"{caller}/",
+                            "files": len(subsys_files.get(caller, [])),
+                            "symbols": len(subsys_syms.get(caller, [])),
+                            "role": "caller",
+                        })
+                    diag_edges.append({"source": cid_node, "target": f"subsystem:{pid_code}:{sk}", "count": in_links[sk][caller]})
+
+                subsystem_pages.append(
+                    {
+                        "entity_id": f"subsystem:{pid_code}:{sk}",
+                        "project_id": pid_code,
+                        "title": f"{sk}/" if sk != "root" else "Repository Root",
+                        "kind": "subsystem",
+                        "category": "subsystem",
+                        "summary": f"{len(flist_sorted)} files · {len(syms_sorted)} symbols · {', '.join(langs)}",
+                        "narrative": narr,
+                        "last_scan_at": proj_entry.last_scan_at,
+                        "last_commit": proj_entry.last_commit,
+                        "agent_article": None,
+                        "source_files": flist_sorted[:60],
+                        "test_files": test_files[:25],
+                        "key_symbols": syms_sorted[:30],
+                        "wiring": {"imports": imports_from, "imported_by": used_by},
+                        "diagram": {
+                            "title": f"{sk}/ Dependency Flow",
+                            "caption": "Arrows point from importer to imported subsystem.",
+                            "nodes": diag_nodes,
+                            "edges": diag_edges,
+                        } if diag_edges else None,
+                        "related_memory": [],
+                        "active_facts": [],
+                        "proposals": [],
+                        "decisions": [],
+                        "disputes": [],
+                        "historical_facts": [],
+                        "cascade_warnings": [],
+                    }
+                )
+
         pages = overview_pages + subsystem_pages + memory_pages
         return {
             "workspace_id": ws.workspace_id if ws else None,
@@ -1894,11 +2248,17 @@ def create_web_router(
                     )
                 )
 
+        llm_fn = None
+        if is_llm_configured():
+            def _cloud_llm_fn(prompt: str) -> str:
+                return chat_completion([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=800) or "[]"
+            llm_fn = _cloud_llm_fn
+
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tmp:
             tmp.write("\n".join(jsonl_lines) + "\n")
             tmp_path = Path(tmp.name)
         try:
-            res = ingest_transcript(mm, tmp_path, agent_id=req.agent_id, occurred_at=occ)
+            res = ingest_transcript(mm, tmp_path, agent_id=req.agent_id, llm_fn=llm_fn, occurred_at=occ)
         finally:
             tmp_path.unlink(missing_ok=True)
         return res
@@ -1916,10 +2276,24 @@ def create_web_router(
         from memorymesh.workspace import _write_project
 
         _guard_write(authorization, x_agent_id)
+        repo_ref = (req.repo_url or "").strip() or req.path.strip()
+        if req.repo_url or (not _is_file_db(db_path) and looks_like_github_repo(repo_ref)):
+            try:
+                return connect_github_repo(
+                    mm,
+                    repo_ref,
+                    name=req.name,
+                    branch=req.branch,
+                    github_token=req.github_token,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Failed to index GitHub repository: {exc}") from exc
         if not _is_file_db(db_path):
             raise HTTPException(
                 status_code=400,
-                detail="Connecting local repositories requires running MemoryMesh locally (`memorymesh ui`), then syncing with `memorymesh cloud sync`.",
+                detail="Enter a GitHub repository URL or `owner/repo` (for example `mujju-212/memorymesh`) in Cloud Mode.",
             )
         repo_path = Path(req.path).expanduser().resolve()
         if not repo_path.is_dir():

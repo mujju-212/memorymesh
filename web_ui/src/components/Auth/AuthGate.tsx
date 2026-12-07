@@ -1,9 +1,8 @@
-import { ArrowLeft, ArrowRight, BookOpen, Cloud, KeyRound, Lock, Mail, Network, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, Cloud, Lock, Mail, Network, ShieldCheck } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import {
   type CloudSession,
   buildOAuthUrl,
-  saveSession,
   signInWithPassword,
   signUpWithPassword,
 } from "../../api/auth";
@@ -25,11 +24,9 @@ export function AuthGate({
   onBackLanding,
   onOpenDocs,
 }: AuthGateProps) {
-  const [tab, setTab] = useState<"account" | "token">("account");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [syncToken, setSyncToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(initialError);
   const [info, setInfo] = useState<string | null>(null);
@@ -39,7 +36,7 @@ export function AuthGate({
     setErr(null);
     setInfo(null);
     if (!supabaseUrl || !supabaseAnonKey) {
-      setErr("Supabase Auth is not configured on this deployment. Sign in with a Personal Sync Token instead.");
+      setErr("Cloud authentication is not configured on this deployment.");
       return;
     }
     if (!email.trim() || !password) {
@@ -59,33 +56,6 @@ export function AuthGate({
           setInfo(res.message);
         }
       }
-    } catch (ex) {
-      setErr(ex instanceof Error ? ex.message : String(ex));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleTokenSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setErr(null);
-    setInfo(null);
-    const tok = syncToken.trim();
-    if (!tok.startsWith("mm_tok_")) {
-      setErr("Personal sync tokens start with mm_tok_...");
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await fetch("/api/overview", {
-        headers: { Authorization: `Bearer ${tok}` },
-      });
-      if (!res.ok) {
-        throw new Error(res.status === 401 ? "Invalid or revoked sync token." : `Verification failed (HTTP ${res.status})`);
-      }
-      const session: CloudSession = { access_token: tok, email: "Sync Token Session", via: "sync_token" };
-      saveSession(session);
-      onAuthenticated(session);
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : String(ex));
     } finally {
@@ -135,22 +105,38 @@ export function AuthGate({
           >
             <ArrowLeft size={13} /> Overview
           </button>
-          <span
+          <button
+            type="button"
+            onClick={onBackLanding}
             style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              background: "linear-gradient(135deg, #007ea7, #00a8e8)",
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: "#ffffff",
+              cursor: "pointer",
               display: "inline-flex",
               alignItems: "center",
-              justifyContent: "center",
+              gap: 8,
             }}
+            title="Return to MemoryMesh Landing Page"
           >
-            <Network size={15} color="#fff" />
-          </span>
-          <span className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
-            MemoryMesh Cloud
-          </span>
+            <span
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                background: "linear-gradient(135deg, #007ea7, #00a8e8)",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Network size={15} color="#fff" />
+            </span>
+            <span className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
+              MemoryMesh Cloud
+            </span>
+          </button>
         </div>
 
         <button
@@ -191,7 +177,9 @@ export function AuthGate({
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <Cloud size={20} style={{ color: "#007ea7" }} />
-              <h1 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.02em" }}>Sign in to MemoryMesh</h1>
+              <h1 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.02em" }}>
+                {authMode === "signin" ? "Sign in to MemoryMesh" : "Create your MemoryMesh account"}
+              </h1>
             </div>
             <span
               className="mono"
@@ -205,6 +193,7 @@ export function AuthGate({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 4,
+                flexShrink: 0,
               }}
             >
               <ShieldCheck size={11} /> RLS Isolated
@@ -214,59 +203,6 @@ export function AuthGate({
           <p style={{ margin: "0 0 18px", fontSize: 13.5, color: "#475569", lineHeight: 1.5 }}>
             Access your synced knowledge graph, Wiki, disputes, and personal laptop tokens across machines.
           </p>
-
-          {/* Auth Method Switcher */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 6,
-              padding: 4,
-              borderRadius: 8,
-              background: "#f4fafe",
-              border: "1px solid rgba(0, 52, 89, 0.12)",
-              marginBottom: 18,
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setTab("account");
-                setErr(null);
-              }}
-              style={{
-                padding: "7px 10px",
-                borderRadius: 6,
-                border: "none",
-                cursor: "pointer",
-                fontWeight: 600,
-                fontSize: 12.5,
-                background: tab === "account" ? "#00171f" : "transparent",
-                color: tab === "account" ? "#ffffff" : "#003459",
-              }}
-            >
-              Supabase Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab("token");
-                setErr(null);
-              }}
-              style={{
-                padding: "7px 10px",
-                borderRadius: 6,
-                border: "none",
-                cursor: "pointer",
-                fontWeight: 600,
-                fontSize: 12.5,
-                background: tab === "token" ? "#00171f" : "transparent",
-                color: tab === "token" ? "#ffffff" : "#003459",
-              }}
-            >
-              Sync Token (mm_tok_)
-            </button>
-          </div>
 
           {err && (
             <div
@@ -300,143 +236,142 @@ export function AuthGate({
             </div>
           )}
 
-          {tab === "account" ? (
-            <>
-              {/* OAuth Providers */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 16 }}>
-                <button
-                  type="button"
-                  disabled={!supabaseUrl}
-                  onClick={() => supabaseUrl && (window.location.href = buildOAuthUrl(supabaseUrl, "github"))}
-                  className="btn"
-                  style={{ justifyContent: "center", padding: "9px 12px", fontWeight: 600 }}
-                >
-                  Continue with GitHub
-                </button>
-                <button
-                  type="button"
-                  disabled={!supabaseUrl}
-                  onClick={() => supabaseUrl && (window.location.href = buildOAuthUrl(supabaseUrl, "google"))}
-                  className="btn"
-                  style={{ justifyContent: "center", padding: "9px 12px", fontWeight: 600 }}
-                >
-                  Continue with Google
-                </button>
-              </div>
-
-              <div
+          {/* OAuth Providers */}
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
+            <button
+              type="button"
+              disabled={!supabaseUrl}
+              onClick={() => supabaseUrl && (window.location.href = buildOAuthUrl(supabaseUrl, "github"))}
+              className="btn"
+              style={{ justifyContent: "center", padding: "10px 12px", fontWeight: 600 }}
+            >
+              Continue with GitHub
+            </button>
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              title="Google sign-in is coming soon"
+              className="btn"
+              style={{
+                justifyContent: "space-between",
+                padding: "10px 12px",
+                fontWeight: 600,
+                opacity: 0.6,
+                cursor: "not-allowed",
+              }}
+            >
+              <span>Continue with Google</span>
+              <span
+                className="mono"
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  margin: "12px 0 16px",
-                  color: "#64748b",
-                  fontSize: 11.5,
+                  fontSize: 10,
+                  padding: "2px 7px",
+                  borderRadius: 999,
+                  background: "#f1f5f9",
+                  color: "#475569",
+                  border: "1px solid #cbd5e1",
                 }}
               >
-                <div style={{ flex: 1, height: 1, background: "#e2e8f0" }} />
-                <span className="mono">OR EMAIL</span>
-                <div style={{ flex: 1, height: 1, background: "#e2e8f0" }} />
-              </div>
+                Coming soon
+              </span>
+            </button>
+          </div>
 
-              <form onSubmit={handleAccountSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 600 }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <Mail size={13} /> Email
-                  </span>
-                  <input
-                    type="email"
-                    className="input-ctl"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@domain.com"
-                    required
-                  />
-                </label>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              margin: "12px 0 16px",
+              color: "#64748b",
+              fontSize: 11.5,
+            }}
+          >
+            <div style={{ flex: 1, height: 1, background: "#e2e8f0" }} />
+            <span className="mono">OR EMAIL</span>
+            <div style={{ flex: 1, height: 1, background: "#e2e8f0" }} />
+          </div>
 
-                <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 600 }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <Lock size={13} /> Password
-                  </span>
-                  <input
-                    type="password"
-                    className="input-ctl"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    required
-                  />
-                </label>
+          <form onSubmit={handleAccountSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 600 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <Mail size={13} /> Email
+              </span>
+              <input
+                type="email"
+                className="input-ctl"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@domain.com"
+                required
+              />
+            </label>
 
+            <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 600 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <Lock size={13} /> Password
+              </span>
+              <input
+                type="password"
+                className="input-ctl"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                required
+              />
+            </label>
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy}
+              style={{ justifyContent: "center", padding: "10px 14px", marginTop: 4 }}
+            >
+              {busy
+                ? authMode === "signin"
+                  ? "Signing in..."
+                  : "Creating account..."
+                : authMode === "signin"
+                ? "Sign In to Cloud Workspace"
+                : "Create Cloud Account"}
+              <ArrowRight size={14} />
+            </button>
+          </form>
+
+          <div style={{ marginTop: 14, textAlign: "center", fontSize: 12.5, color: "#475569" }}>
+            {authMode === "signin" ? (
+              <>
+                New to MemoryMesh Cloud?{" "}
                 <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={busy}
-                  style={{ justifyContent: "center", padding: "10px 14px", marginTop: 4 }}
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("signup");
+                    setErr(null);
+                    setInfo(null);
+                  }}
+                  style={{ background: "none", border: "none", color: "#007ea7", fontWeight: 700, cursor: "pointer", padding: 0 }}
                 >
-                  {busy
-                    ? "Signing in..."
-                    : authMode === "signin"
-                    ? "Sign In to Cloud Workspace"
-                    : "Create Cloud Account"}
-                  <ArrowRight size={14} />
+                  Create an account
                 </button>
-              </form>
-
-              <div style={{ marginTop: 14, textAlign: "center", fontSize: 12.5, color: "#475569" }}>
-                {authMode === "signin" ? (
-                  <>
-                    New to MemoryMesh Cloud?{" "}
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode("signup")}
-                      style={{ background: "none", border: "none", color: "#007ea7", fontWeight: 700, cursor: "pointer", padding: 0 }}
-                    >
-                      Create an account
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    Already have an account?{" "}
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode("signin")}
-                      style={{ background: "none", border: "none", color: "#007ea7", fontWeight: 700, cursor: "pointer", padding: 0 }}
-                    >
-                      Sign in
-                    </button>
-                  </>
-                )}
-              </div>
-            </>
-          ) : (
-            <form onSubmit={handleTokenSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, fontWeight: 600 }}>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <KeyRound size={13} /> Personal Sync Token
-                </span>
-                <input
-                  type="password"
-                  className="input-ctl mono"
-                  value={syncToken}
-                  onChange={(e) => setSyncToken(e.target.value)}
-                  placeholder="mm_tok_..."
-                  required
-                />
-              </label>
-              <p style={{ margin: 0, fontSize: 12, color: "#64748b", lineHeight: 1.5 }}>
-                Paste any active device token generated in <strong>Connect &amp; Sync</strong> to open your synced workspace directly.
-              </p>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={busy}
-                style={{ justifyContent: "center", padding: "10px 14px", marginTop: 4 }}
-              >
-                {busy ? "Verifying token..." : "Unlock Workspace"} <ArrowRight size={14} />
-              </button>
-            </form>
-          )}
+              </>
+            ) : (
+              <>
+                Already have an account?{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("signin");
+                    setErr(null);
+                    setInfo(null);
+                  }}
+                  style={{ background: "none", border: "none", color: "#007ea7", fontWeight: 700, cursor: "pointer", padding: 0 }}
+                >
+                  Sign in
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </main>
     </div>

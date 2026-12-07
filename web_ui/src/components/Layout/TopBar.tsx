@@ -45,15 +45,33 @@ export function TopBar({
           <Menu size={16} />
         </button>
 
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Network size={15} />
-          </span>
-          <span>MemoryMesh</span>
-          {overview?.workspace_id && (
-            <span className="pill-badge pill-neutral workspace-badge">{overview.workspace_id}</span>
-          )}
-        </div>
+        {onOpenLanding ? (
+          <button
+            type="button"
+            className="brand"
+            onClick={onOpenLanding}
+            title="Return to MemoryMesh Landing Page"
+            style={{ background: "none", border: "none", padding: 0, cursor: "pointer", font: "inherit" }}
+          >
+            <span className="brand-mark" aria-hidden="true">
+              <Network size={15} />
+            </span>
+            <span>MemoryMesh</span>
+            {overview?.workspace_id && (
+              <span className="pill-badge pill-neutral workspace-badge">{overview.workspace_id}</span>
+            )}
+          </button>
+        ) : (
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <Network size={15} />
+            </span>
+            <span>MemoryMesh</span>
+            {overview?.workspace_id && (
+              <span className="pill-badge pill-neutral workspace-badge">{overview.workspace_id}</span>
+            )}
+          </div>
+        )}
 
         {onOpenLanding && (
           <button

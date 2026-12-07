@@ -284,7 +284,8 @@ export default function App() {
               Static deploy mode — no local workspace API attached on this origin. Run <code>memorymesh ui</code> locally to inspect live repo graphs &amp; facts.
             </div>
           )}
-          <div className="stage-body">
+          <div className="stage-workspace">
+            <div className="stage-body">
             {mode === "graph" && (
             <GraphCanvas
               data={graphData}
@@ -363,16 +364,17 @@ export default function App() {
           )}
           </div>
 
+            <InspectorDrawer
+              state={drawer}
+              editMode={editMode}
+              onClose={() => setDrawer({ kind: "closed" })}
+              onFocusNode={focusNodeById}
+              onMutated={reloadAll}
+            />
+          </div>
+
           <QueryBar onSubmitQuery={handleQuery} loading={queryBusy} />
         </main>
-
-        <InspectorDrawer
-          state={drawer}
-          editMode={editMode}
-          onClose={() => setDrawer({ kind: "closed" })}
-          onFocusNode={focusNodeById}
-          onMutated={reloadAll}
-        />
       </div>
 
       <RememberModal
@@ -390,6 +392,7 @@ export default function App() {
 
       <ConnectRepoModal
         open={connectRepoOpen}
+        isCloud={modeInfo?.mode === "cloud"}
         onClose={() => setConnectRepoOpen(false)}
         onSuccess={reloadAll}
       />

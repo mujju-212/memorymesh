@@ -118,6 +118,34 @@
   border-color: var(--fresh-sky);
 }
 
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-solid);
+  background: var(--white);
+  color: var(--deep-space-blue);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--cerulean);
+  background: var(--bg-tint-sky);
+  color: var(--ink-black);
+}
+
+.btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .workspace-body {
   display: flex;
   width: 100%;
@@ -223,6 +251,16 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.stage-workspace {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
 }
 
 .stage-body {
@@ -338,6 +376,7 @@
   border-radius: var(--radius-lg);
   padding: 6px 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   box-shadow: 0 6px 18px rgba(0, 23, 31, 0.08);
@@ -385,7 +424,7 @@
 }
 
 .query-dock input {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   border: none;
   background: transparent;

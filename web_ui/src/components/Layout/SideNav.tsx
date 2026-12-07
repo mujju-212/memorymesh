@@ -54,7 +54,7 @@ export function SideNav({
   const [copied, setCopied] = useState(false);
 
   const copyMcpCmd = () => {
-    navigator.clipboard?.writeText("memorymesh setup antigravity");
+    navigator.clipboard?.writeText("memorymesh setup antigravity --global");
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -149,8 +149,16 @@ export function SideNav({
             {workspaceRoot}
           </div>
         )}
-        <button type="button" className="btn" style={{ width: "100%", justifyContent: "space-between" }} onClick={copyMcpCmd}>
-          <span className="mono" style={{ fontSize: 11 }}>$ memorymesh setup</span>
+        <button
+          type="button"
+          className="btn"
+          style={{ width: "100%", justifyContent: "space-between" }}
+          onClick={copyMcpCmd}
+          title="Copy: memorymesh setup antigravity --global"
+        >
+          <span className="mono" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {copied ? "Copied!" : "$ memorymesh setup --global"}
+          </span>
           {copied ? <Check size={13} /> : <Copy size={13} />}
         </button>
       </div>

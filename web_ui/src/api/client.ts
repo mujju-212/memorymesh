@@ -84,13 +84,21 @@ export const api = {
       }
     ),
 
-  connectProject: (body: { path: string; name?: string; git_history?: number }) =>
+  connectProject: (body: {
+    path?: string;
+    repo_url?: string;
+    branch?: string;
+    github_token?: string;
+    name?: string;
+    git_history?: number;
+  }) =>
     req<{
       ok: boolean;
       project_id: string;
       path: string;
       files_scanned: number;
       claims_stored: number;
+      llm_claims?: number;
       commits_replayed?: number;
       historical_transitions?: number;
       codegraph: Record<string, unknown>;

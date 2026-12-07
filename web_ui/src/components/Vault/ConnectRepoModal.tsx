@@ -1,15 +1,18 @@
-import { FolderGit2, X } from "lucide-react";
+import { FolderGit2, GitBranch, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 
 export interface ConnectRepoModalProps {
   open: boolean;
+  isCloud?: boolean;
   onClose: () => void;
   onSuccess: () => void;
 }
 
-export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalProps) {
-  const [repoPath, setRepoPath] = useState("");
+export function ConnectRepoModal({ open, isCloud = false, onClose, onSuccess }: ConnectRepoModalProps) {
+  const [repoInput, setRepoInput] = useState("");
+  const [branch, setBranch] = useState("");
+  const [githubToken, setGithubToken] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -26,25 +29,39 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
   if (!open) return null;
 
   const submit = async () => {
-    if (!repoPath.trim()) return;
+    if (!repoInput.trim()) return;
     setBusy(true);
     setStatus(null);
     try {
-      const res = await api.connectProject({ path: repoPath.trim(), name: name.trim() || undefined });
+      const payload = isCloud
+        ? {
+            repo_url: repoInput.trim(),
+            branch: branch.trim() || undefined,
+            github_token: githubToken.trim() || undefined,
+            name: name.trim() || undefined,
+          }
+        : {
+            path: repoInput.trim(),
+            name: name.trim() || undefined,
+          };
+      const res = await api.connectProject(payload);
       const histMsg =
         (res.commits_replayed ?? 0) > 0
           ? `, replayed ${res.commits_replayed} commits (${res.historical_transitions ?? 0} historical transitions)`
           : "";
+      const llmMsg = (res.llm_claims ?? 0) > 0 ? `, +${res.llm_claims} LLM-extracted doc facts` : "";
       setStatus(
-        `Connected '${res.project_id}': scanned ${res.files_scanned} files, stored ${res.claims_stored} claims${histMsg}.`
+        `Connected '${res.project_id}': scanned ${res.files_scanned} files, stored ${res.claims_stored} claims${histMsg}${llmMsg}.`
       );
       onSuccess();
       setTimeout(() => {
-        setRepoPath("");
+        setRepoInput("");
+        setBranch("");
+        setGithubToken("");
         setName("");
         setStatus(null);
         onClose();
-      }, 1000);
+      }, 1100);
     } catch (err) {
       setStatus(`Error: ${String(err)}`);
     } finally {
@@ -56,7 +73,7 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Connect local repository"
+      aria-label={isCloud ? "Connect GitHub repository" : "Connect local repository"}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -77,7 +94,8 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16, color: "var(--deep-space-blue)" }}>
-            <FolderGit2 size={18} style={{ color: "var(--fresh-sky)" }} /> Connect Local Repository
+            {isCloud ? <GitBranch size={18} style={{ color: "var(--fresh-sky)" }} /> : <FolderGit2 size={18} style={{ color: "var(--fresh-sky)" }} />}
+            {isCloud ? "Connect GitHub Repository" : "Connect Local Repository"}
           </div>
           <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer" }} aria-label="Close">
             <X size={18} />
@@ -85,30 +103,69 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
         </div>
 
         <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--text-secondary)" }}>
-          Point MemoryMesh at any local folder on your machine. It indexes structure, configuration, and Python AST
-          imports completely offline—no cloud upload.
+          {isCloud
+            ? "Paste a GitHub repository URL or owner/repo. MemoryMesh Cloud fetches a snapshot, indexes its configuration and docs, and syncs the claims to your account."
+            : "Point MemoryMesh at any local folder on your machine. It indexes structure, configuration, and Python AST imports completely offline—no cloud upload."}
         </p>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <label style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
-            Local Folder Path
+            {isCloud ? "GitHub Repository URL or owner/repo" : "Local Folder Path"}
             <input
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-              placeholder="/path/to/your/project"
+              value={repoInput}
+              onChange={(e) => setRepoInput(e.target.value)}
+              placeholder={isCloud ? "https://github.com/owner/repo or owner/repo" : "/path/to/your/project"}
               className="mono"
               style={{ width: "100%", marginTop: 4, padding: "8px 10px", border: "1px solid var(--border-solid)", borderRadius: 6 }}
             />
           </label>
-          <label style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
-            Project Name (optional)
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Defaults to folder name"
-              style={{ width: "100%", marginTop: 4, padding: "8px 10px", border: "1px solid var(--border-solid)", borderRadius: 6 }}
-            />
-          </label>
+          {isCloud && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
+                Branch (optional)
+                <input
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  placeholder="Default branch"
+                  className="mono"
+                  style={{ width: "100%", marginTop: 4, padding: "8px 10px", border: "1px solid var(--border-solid)", borderRadius: 6 }}
+                />
+              </label>
+              <label style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
+                Project Name (optional)
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Defaults to repo name"
+                  style={{ width: "100%", marginTop: 4, padding: "8px 10px", border: "1px solid var(--border-solid)", borderRadius: 6 }}
+                />
+              </label>
+            </div>
+          )}
+          {!isCloud && (
+            <label style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
+              Project Name (optional)
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Defaults to folder name"
+                style={{ width: "100%", marginTop: 4, padding: "8px 10px", border: "1px solid var(--border-solid)", borderRadius: 6 }}
+              />
+            </label>
+          )}
+          {isCloud && (
+            <label style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
+              GitHub Token (optional — private repos only, not stored)
+              <input
+                type="password"
+                value={githubToken}
+                onChange={(e) => setGithubToken(e.target.value)}
+                placeholder="ghp_... (leave blank for public repos)"
+                className="mono"
+                style={{ width: "100%", marginTop: 4, padding: "8px 10px", border: "1px solid var(--border-solid)", borderRadius: 6 }}
+              />
+            </label>
+          )}
         </div>
 
         {status && (
@@ -119,26 +176,22 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 18 }}>
           <button
+            type="button"
             onClick={onClose}
-            style={{ padding: "8px 14px", borderRadius: 6, border: "1px solid var(--border-solid)", background: "var(--white)", cursor: "pointer" }}
+            className="btn"
           >
             Cancel
           </button>
           <button
+            type="button"
             onClick={submit}
-            disabled={busy || !repoPath.trim()}
+            disabled={busy || !repoInput.trim()}
+            className="btn btn-primary"
             style={{
-              padding: "8px 16px",
-              borderRadius: 6,
-              border: "none",
-              background: "var(--deep-space-blue)",
-              color: "var(--white)",
-              fontWeight: 600,
               cursor: busy ? "wait" : "pointer",
-              opacity: busy || !repoPath.trim() ? 0.6 : 1,
             }}
           >
-            {busy ? "Scanning & Building Graph…" : "Connect & Index Repo"}
+            {busy ? "Scanning & Indexing…" : isCloud ? "Connect & Index GitHub Repo" : "Connect & Index Repo"}
           </button>
         </div>
       </div>
