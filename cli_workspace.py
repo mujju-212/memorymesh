@@ -22,7 +22,7 @@ from memorymesh.workspace import (
     find_workspace,
     init_workspace,
     require_workspace,
-    resolve_db_path,
+    resolve_runtime_db_path,
 )
 
 
@@ -42,7 +42,7 @@ def _guard(fn: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Namesp
 
 
 def _registry(args: argparse.Namespace, ws: Workspace) -> ProjectRegistry:
-    return ProjectRegistry(resolve_db_path(getattr(args, "db", None), ws))
+    return ProjectRegistry(resolve_runtime_db_path(getattr(args, "db", None), ws))
 
 
 # ------------------------------------------------------------- commands
@@ -133,7 +133,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if ws is None:
         print("no workspace here; run 'memorymesh workspace init'")
         return 1
-    db_path = resolve_db_path(getattr(args, "db", None), ws)
+    db_path = resolve_runtime_db_path(getattr(args, "db", None), ws)
     entries = ProjectRegistry(db_path).list_projects()
     cur = current_project(ws, Path.cwd(), entries)
     counts = _count_rows(db_path, ("events", "facts"))

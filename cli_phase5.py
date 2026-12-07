@@ -16,14 +16,14 @@ from memorymesh.workspace import (
     DEFAULT_IGNORE,
     load_project,
     require_workspace,
-    resolve_db_path,
+    resolve_runtime_db_path,
     resolve_project_path,
 )
 
 
 def _resolve_ws_db(args: argparse.Namespace):
     ws = require_workspace()
-    db = resolve_db_path(getattr(args, "db", None), ws)
+    db = resolve_runtime_db_path(getattr(args, "db", None), ws)
     reg = ProjectRegistry(db)
     return ws, db, reg
 

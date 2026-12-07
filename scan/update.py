@@ -254,6 +254,8 @@ def update_project(
     version = scanner_set_version(scanners)
 
     # Optional git-history backfill for missed commits between last_commit and HEAD (or full history)
+    head = gitinfo.head_commit(root)
+    already_backfilled = bool(registry.get_meta(f"history_backfilled:{project_id}"))
     if not plan and backfill_history > 0 and gitinfo.is_repo(root):
         own_bf_gw = gateway is None
         bf_gw = gateway if gateway is not None else gateway_factory()  # type: ignore[misc]
@@ -266,21 +268,22 @@ def update_project(
                 ignore=ignore,
                 scanners=scanners,
                 max_commits=backfill_history,
-                since=entry.last_commit,
+                since=entry.last_commit if already_backfilled else None,
                 scrub=scrubber,
             )
             if bf_rep.pair_states:
                 registry.commit_pairs(project_id, list(bf_rep.pair_states.values()))
                 report.facts_added += bf_rep.claims_emitted
                 report.facts_updated += bf_rep.historical_transitions
+            registry.set_meta(f"history_backfilled:{project_id}", head or "1")
         finally:
             if own_bf_gw and hasattr(bf_gw, "close"):
                 bf_gw.close()
 
     # Fast path: clean git tree at the exact already-scanned commit + scanner versions.
-    head = gitinfo.head_commit(root)
     if (
         not force
+        and (already_backfilled or backfill_history <= 0)
         and head
         and entry.last_commit == head
         and entry.scanner_version == version

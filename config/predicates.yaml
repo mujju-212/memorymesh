@@ -533,12 +533,21 @@ predicates:
     aliases:
       - security
       - security_rule
+      - tenant_isolation
+      - multi_tenant
   performance_fix:
     cardinality: multi
     type: string
     aliases:
       - perf_fix
       - optimization
+      - performance_optimizations
+  supported_languages:
+    cardinality: single
+    type: string
+    aliases:
+      - languages
+      - target_languages
   auth_flow:
     cardinality: multi
     type: string

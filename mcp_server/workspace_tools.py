@@ -9,14 +9,32 @@ from memorymesh.locate import LocateError, NoWorkspace, locate
 from memorymesh.scope_sql import SCOPES
 
 _PKG_ROOT = Path(__file__).resolve().parent.parent
+_STALE_IGNORE_DIRS = {
+    "node_modules",
+    "web_ui",
+    "web_static",
+    "__pycache__",
+    ".pytest_cache",
+    ".hypothesis",
+    ".git",
+    ".mypy_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+}
 
 
 def _latest_pkg_mtime() -> float:
     latest = 0.0
-    for ext in ("*.py", "*.yaml"):
-        for p in _PKG_ROOT.rglob(ext):
+    for dirpath, dirnames, filenames in os.walk(_PKG_ROOT):
+        dirnames[:] = [
+            d for d in dirnames if d not in _STALE_IGNORE_DIRS and not d.endswith(".egg-info")
+        ]
+        for fname in filenames:
+            if not fname.endswith((".py", ".yaml")):
+                continue
             try:
-                mt = p.stat().st_mtime
+                mt = (Path(dirpath) / fname).stat().st_mtime
                 if mt > latest:
                     latest = mt
             except OSError:
@@ -160,13 +178,20 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
         project: Optional[str] = None,
         plan: bool = False,
         force: bool = False,
+        backfill_history: int = 30,
     ) -> dict:
         """Re-scan changed files; new values supersede old, removed facts end. plan=true previews only."""
         try:
             loc = locate(path=path, project_id=project)
             if on_workspace is not None:
                 on_workspace(loc.ws.root)
-            res = ops.update_project(loc, plan=plan, force=force, timeout=60)
+            res = ops.update_project(
+                loc,
+                plan=plan,
+                force=force,
+                backfill_history=backfill_history,
+                timeout=60,
+            )
             return {
                 "ok": res.ok,
                 "code": res.code,

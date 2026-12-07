@@ -12,8 +12,8 @@ from memorymesh.workspace import (
     Workspace,
     current_project,
     find_workspace,
-    resolve_db_path,
     resolve_project_path,
+    resolve_runtime_db_path,
 )
 
 
@@ -79,7 +79,7 @@ def locate(
     ws = find_workspace(start)
     if ws is None:
         raise NoWorkspace(f"no MemoryMesh workspace at or above {start}")
-    db_path = Path(resolve_db_path(None, ws, env))
+    db_path = Path(resolve_runtime_db_path(None, ws, env))
     projects = list(ProjectRegistry(db_path).list_projects())
 
     pid = project_id or env.get("MEMORYMESH_PROJECT")

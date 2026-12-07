@@ -190,6 +190,52 @@ _DEP_PYTHON_RE = re.compile(
     r"\b(?:requires|depends\s+on|built\s+for|targets)\s+Python\s+v?(?P<val>\d+\.\d+(?:\.\d+)?)\b",
     re.I,
 )
+_RUMOR_RE = re.compile(
+    r"\b(?:never\s+confirmed|unconfirmed|not\s+confirmed|someone\s+in\s+slack|rumor(?:ed)?)\b",
+    re.I,
+)
+_INFRA_SUBJECT_RE = re.compile(
+    r"\b(Server\s+[A-Za-z0-9_-]+|srv_[A-Za-z0-9_-]+|db-\d+|api-gateway)\b"
+)
+_BUILDING_STACK_RE = re.compile(
+    r"\b(?:we\s+are|we're|we\s+are\s+currently)?\s*building\s+(?:the\s+|a\s+|an\s+)?"
+    r"(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*(?:\s+[a-zA-Z][a-zA-Z0-9_.-]*){0,2}?)\s+"
+    r"(?:on|with|using)\s+(?P<val>(?:Next\.js|React|Vue|Angular|SvelteKit?|FastAPI|Django|Flask|Express|Rails|Go|Rust|Python)(?:\s+\d+(?:\.\d+)*)?)\b",
+    re.I,
+)
+_NODE_VER_IS_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?Node(?:\.js)?\s+version(?:\s+[^.!?]*?)?\s+(?:is|:|=)\s*v?(?P<val>\d+(?:\.\d+)*)\b",
+    re.I,
+)
+_DEPLOY_TARGET_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?deploy(?:ment)?\s+target\s+(?:is|:|=)\s*(?P<val>[A-Za-z0-9_.+-]+)\b",
+    re.I,
+)
+_PAREN_DB_RE = re.compile(
+    r"\b(?P<subj>db-\d+|[A-Za-z0-9_-]+)\s*\(\s*(?P<val>(?:Postgres(?:QL)?|MySQL|MariaDB|SQLite|Redis|MongoDB|Oracle|SQL\s+Server)(?:\s+\d+(?:\.\d+)*)?)\s*\)",
+    re.I,
+)
+_ON_CALL_RE = re.compile(
+    r"\b(?:(?P<subj>db-\d+|api-gateway|[A-Za-z0-9_-]+)\s+)?on[- ]call\s+(?:is|was|:|=)\s*(?P<val>[A-Za-z0-9_.-]+)\b",
+    re.I,
+)
+_RATE_LIMIT_RAISED_RE = re.compile(
+    r"\b(?:raised|increased|decreased|lowered|updated|changed|set)\s+(?:the\s+)?"
+    r"(?P<subj>api-gateway|Server\s+[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+)\s+"
+    r"(?:(?:prod(?:uction)?|staging|dev(?:elopment)?)\s+)?rate[- ]limit\s+to\s+(?P<val>\d+(?:\.\d+)?)\b",
+    re.I,
+)
+_RATE_LIMIT_FOR_RE = re.compile(
+    r"\brate[- ]limit\s+(?:for|on)\s+(?P<subj>api-gateway|Server\s+[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+)\s+"
+    r"(?:is|was|:|=)\s*(?P<val>\d+(?:\.\d+)?)\b",
+    re.I,
+)
+_RATE_LIMIT_SUBJ_RE = re.compile(
+    r"\b(?P<subj>api-gateway|Server\s+[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+)\s+"
+    r"(?:(?:prod(?:uction)?|staging|dev(?:elopment)?)\s+)?rate[- ]limit\s+"
+    r"(?:is|was|:|=)\s*(?P<val>\d+(?:\.\d+)?)\b",
+    re.I,
+)
 _ATTR_TO_PRED = {
     "python": "python_version",
     "python version": "python_version",
@@ -382,15 +428,20 @@ def extract_claims_rule_based(
                 )
                 continue
 
-        # 3. Drop questions, hypotheticals, conditionals, negations, and future statements (PRD §9.4)
+        # 3. Drop questions, hypotheticals, conditionals, negations, unconfirmed rumors, and future statements (PRD §9.4)
         if (
             sent.endswith("?")
             or _HYPOTHETICAL_RE.search(sent)
             or _CONDITIONAL_RE.search(sent)
             or _NEGATION_RE.search(sent)
+            or _RUMOR_RE.search(sent)
             or _FUTURE_RE.search(sent)
         ):
             continue
+
+        m_infra = _INFRA_SUBJECT_RE.search(sent)
+        if m_infra:
+            active_subject = " ".join(m_infra.group(1).split())
 
         ev_type = EventType.STATE
         if _CORRECTION_RE.search(sent):
@@ -571,5 +622,61 @@ def extract_claims_rule_based(
                     seen_keys,
                     depends_on=sent_deps or None,
                 )
+
+        # 4e. Conversational build stack, Node version, deploy target, inline DB, on-call, and rate limits
+        for m in _BUILDING_STACK_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                _emit(subj, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _NODE_VER_IS_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                active_subject = subj
+                _emit(subj, "node_version", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _DEPLOY_TARGET_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                active_subject = subj
+                _emit(subj, "deploy_target", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _PAREN_DB_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                active_subject = subj
+                _emit(subj, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _ON_CALL_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                _emit(subj, "on_call", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        rl_matched = False
+        for m in _RATE_LIMIT_RAISED_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                rl_matched = True
+                active_subject = subj
+                _emit(subj, "rate_limit", val, sent_ctx, EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+        if not rl_matched:
+            for pat in (_RATE_LIMIT_FOR_RE, _RATE_LIMIT_SUBJ_RE):
+                for m in pat.finditer(sent):
+                    subj = _clean_entity(m.group("subj"))
+                    val = _clean_entity(m.group("val"))
+                    if subj and val:
+                        rl_matched = True
+                        active_subject = subj
+                        _emit(subj, "rate_limit", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
     return results

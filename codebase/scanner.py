@@ -50,6 +50,8 @@ _POLYGLOT_EXTENSIONS: dict[str, str] = {
     ".jsx": "javascript",
     ".mjs": "javascript",
     ".cjs": "javascript",
+    ".sol": "solidity",
+    ".sql": "sql",
     ".go": "go",
     ".rs": "rust",
     ".java": "java",

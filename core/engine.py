@@ -60,7 +60,8 @@ class MemoryMesh:
 
     def _read_data_version(self) -> int:
         try:
-            row = self.store.conn.execute("PRAGMA data_version").fetchone()
+            with self.store._write_lock:
+                row = self.store.conn.execute("PRAGMA data_version").fetchone()
             return int(row[0]) if row else 0
         except Exception:
             return 0
@@ -69,33 +70,36 @@ class MemoryMesh:
         try:
             import json as _json
 
+            with self.store._write_lock:
+                rows = self.store.list_runtime_schema()
             return tuple(
                 (k, n, _json.dumps(s, sort_keys=True))
-                for k, n, s in self.store.list_runtime_schema()
+                for k, n, s in rows
             )
         except Exception:
             return ()
 
     def _sync_runtime_schema_if_needed(self) -> bool:
         """Reload runtime predicates/aliases if another connection updated `runtime_schema`."""
-        cur_ver = self._read_data_version()
-        if cur_ver == self._last_data_version:
-            return False
-        self._last_data_version = cur_ver
-        sig = self._read_runtime_schema_sig()
-        if sig == self._runtime_schema_sig:
-            return False
-        self.cfg = load_policy_config(None)
-        for kind, name, spec in self.store.list_runtime_schema():
-            if kind == "predicate":
-                self.cfg.predicates.setdefault("predicates", {})[name] = spec
-            elif kind == "entity":
-                self.cfg.aliases.setdefault("entities", {})[name] = spec
-        self.trust_engine = TrustEngine(self.cfg)
-        self._entity_resolver = EntityResolver(self.cfg.aliases)
-        self._predicate_registry = PredicateRegistry(self.cfg.predicates)
-        self._runtime_schema_sig = sig
-        return True
+        with self.store._write_lock:
+            cur_ver = self._read_data_version()
+            if cur_ver == self._last_data_version:
+                return False
+            self._last_data_version = cur_ver
+            sig = self._read_runtime_schema_sig()
+            if sig == self._runtime_schema_sig:
+                return False
+            self.cfg = load_policy_config(None)
+            for kind, name, spec in self.store.list_runtime_schema():
+                if kind == "predicate":
+                    self.cfg.predicates.setdefault("predicates", {})[name] = spec
+                elif kind == "entity":
+                    self.cfg.aliases.setdefault("entities", {})[name] = spec
+            self.trust_engine = TrustEngine(self.cfg)
+            self._entity_resolver = EntityResolver(self.cfg.aliases)
+            self._predicate_registry = PredicateRegistry(self.cfg.predicates)
+            self._runtime_schema_sig = sig
+            return True
 
     def close(self) -> None:
         self.store.close()
@@ -472,13 +476,15 @@ class MemoryMesh:
         return {k: v for k, v in bundle.items() if not k.startswith("_")}
 
     def replay(self) -> dict[str, Any]:
-        self._sync_runtime_schema_if_needed()
-        return replay_store(self.store, self.cfg, persist=True)
+        with self.store._write_lock:
+            self._sync_runtime_schema_if_needed()
+            return replay_store(self.store, self.cfg, persist=True)
 
     def rebuild(self) -> dict[str, Any]:
-        self._sync_runtime_schema_if_needed()
-        self.store.clear_derived_tables()
-        return replay_store(self.store, self.cfg, persist=True)
+        with self.store._write_lock:
+            self._sync_runtime_schema_if_needed()
+            self.store.clear_derived_tables()
+            return replay_store(self.store, self.cfg, persist=True)
 
     def recall(
         self,
@@ -1215,30 +1221,42 @@ class MemoryMesh:
                     if b.get("fact_id") not in {x.get("fact_id") for x in res.get("primary_beliefs", [])}:
                         res.setdefault("primary_beliefs", []).append(b)
 
-        # If subject is a project:<id> root, also aggregate sub-entities project:<id>/*
-        # when empty OR when asking project-wide history/open-ended questions.
+        # If subject is within a project:<id> hierarchy, also aggregate sibling project:<id>/*
+        # sub-entities when empty OR when asking project-wide history/open/Python questions.
         subj_str = str(parsed.get("subject") or "")
-        should_include_sub_entities = (
-            subj_str.startswith("project:")
-            and "/" not in subj_str
-            and (
-                (not res.get("primary_beliefs") and not res.get("disputes"))
-                or parsed["intent"] == "history"
-                or parsed.get("predicate") is None
-                or pred_list == ["python_version"]
-            )
+        project_root = subj_str.split("/", 1)[0] if subj_str.startswith("project:") else ""
+        should_include_sub_entities = bool(project_root) and (
+            (not res.get("primary_beliefs") and not res.get("disputes"))
+            or parsed["intent"] == "history"
+            or parsed.get("predicate") is None
+            or pred_list == ["python_version"]
         )
         if should_include_sub_entities:
-            sub_ents = sorted(
-                {f["entity_id"] for f in all_facts if str(f["entity_id"]).startswith(subj_str + "/")}
-            )
-            seen_sub_fids: set[str] = {b.get("fact_id") for b in res.get("primary_beliefs", []) if b.get("fact_id")}
             sub_preds = (
                 ["python_version", "python_requires", "python_version_pin", "ci_python_matrix", "docker_base_image"]
                 if pred_list == ["python_version"]
                 else pred_list
             )
-            for sub_ent in sub_ents[:48]:
+            sub_pred_set = set(sub_preds)
+            accepts_any_pred = None in sub_pred_set
+            target_ents = []
+            if project_root != subj_str and any(
+                f["entity_id"] == project_root and (accepts_any_pred or f.get("predicate") in sub_pred_set)
+                for f in all_facts
+            ):
+                target_ents.append(project_root)
+            target_ents.extend(
+                sorted(
+                    {
+                        f["entity_id"]
+                        for f in all_facts
+                        if str(f["entity_id"]).startswith(project_root + "/")
+                        and (accepts_any_pred or f.get("predicate") in sub_pred_set)
+                    }
+                )
+            )
+            seen_sub_fids: set[str] = {b.get("fact_id") for b in res.get("primary_beliefs", []) if b.get("fact_id")}
+            for sub_ent in target_ents:
                 for p_item in sub_preds:
                     sub_res = self.recall(
                         subject=sub_ent,
@@ -1264,26 +1282,64 @@ class MemoryMesh:
 
         # Chronological ordering & structured transition summary for history intent
         evolution_timeline: list[dict[str, Any]] = []
-        if parsed["intent"] == "history" and res.get("primary_beliefs"):
-            beliefs = res["primary_beliefs"]
+        if parsed["intent"] == "history":
+            beliefs = res.get("primary_beliefs") or []
             beliefs.sort(key=lambda b: (str(b.get("valid_from") or ""), str(b.get("entity") or ""), str(b.get("predicate") or "")))
+            seen_tl: set[tuple[str, str, str, str]] = set()
             for b in beliefs:
                 st = str(b.get("status") or "")
                 if st in {"HISTORICAL", "INVALIDATED_BY_CASCADE"} or b.get("predicate") in {
                     "branch_merged", "decision", "python_requires", "python_version_pin",
                     "python_version", "docker_base_image", "framework", "frontend_framework", "database",
                 }:
-                    evolution_timeline.append(
-                        {
-                            "entity": b.get("entity"),
-                            "predicate": b.get("predicate"),
-                            "value": b.get("value"),
-                            "status": st,
-                            "status_reason": b.get("status_reason"),
-                            "valid_from": b.get("valid_from"),
-                            "valid_to": b.get("valid_to"),
-                        }
+                    tk = (
+                        str(b.get("entity") or ""),
+                        str(b.get("predicate") or ""),
+                        str(b.get("value") or ""),
+                        str(b.get("valid_from") or ""),
                     )
+                    if tk not in seen_tl:
+                        seen_tl.add(tk)
+                        evolution_timeline.append(
+                            {
+                                "entity": b.get("entity"),
+                                "predicate": b.get("predicate"),
+                                "value": b.get("value"),
+                                "status": st,
+                                "status_reason": b.get("status_reason"),
+                                "valid_from": b.get("valid_from"),
+                                "valid_to": b.get("valid_to"),
+                            }
+                        )
+            if project_root:
+                for f in all_facts:
+                    ent_s = str(f.get("entity_id") or "")
+                    if ent_s != project_root and not ent_s.startswith(project_root + "/"):
+                        continue
+                    st = str(f.get("status") or "")
+                    pred_s = str(f.get("predicate") or "")
+                    if st in {"HISTORICAL", "INVALIDATED_BY_CASCADE"} or pred_s in {"branch_merged", "decision"}:
+                        tk = (ent_s, pred_s, str(f.get("value") or ""), str(f.get("valid_from") or ""))
+                        if tk not in seen_tl:
+                            seen_tl.add(tk)
+                            evolution_timeline.append(
+                                {
+                                    "entity": ent_s,
+                                    "predicate": pred_s,
+                                    "value": f.get("value"),
+                                    "status": st,
+                                    "status_reason": f.get("status_reason"),
+                                    "valid_from": f.get("valid_from"),
+                                    "valid_to": f.get("valid_to"),
+                                }
+                            )
+            evolution_timeline.sort(
+                key=lambda item: (
+                    str(item.get("valid_from") or ""),
+                    str(item.get("entity") or ""),
+                    str(item.get("predicate") or ""),
+                )
+            )
 
         # Narrow broad subject-only recall when the user asked about a specific unmapped topic
         topic_terms = parsed.get("topic_terms") or []

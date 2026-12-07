@@ -27,11 +27,11 @@ from memorymesh.cli_workspace import (
     scope_context_from_args,
 )
 from memorymesh.core.engine import MemoryMesh
-from memorymesh.workspace import WorkspaceError, find_workspace, resolve_db_path
+from memorymesh.workspace import WorkspaceError, find_workspace, resolve_runtime_db_path
 
 
 def _db(args: argparse.Namespace) -> str:
-    return resolve_db_path(getattr(args, "db", None), find_workspace())
+    return resolve_runtime_db_path(getattr(args, "db", None), find_workspace())
 
 
 def _agent(args: argparse.Namespace) -> str:

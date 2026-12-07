@@ -385,40 +385,41 @@ def build_unified_graph(
 
     # Merge CodeGraphStore AST nodes/edges and claim bridges when present
     try:
-        has_cg = store.conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ws_code_nodes'"
-        ).fetchone()
-        if has_cg:
-            if project_id:
-                cg_nodes = store.conn.execute(
-                    "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=? AND kind='file'",
-                    (project_id,),
-                ).fetchall()
-                cg_edges = store.conn.execute(
-                    "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','tests','references')",
-                    (project_id,),
-                ).fetchall()
-                cg_refs = store.conn.execute(
-                    "SELECT fact_id, node_id, reason FROM ws_claim_refs WHERE project_id=?",
-                    (project_id,),
-                ).fetchall()
-                cg_all_nodes = store.conn.execute(
-                    "SELECT node_id, path FROM ws_code_nodes WHERE project_id=?",
-                    (project_id,),
-                ).fetchall()
-            else:
-                cg_nodes = store.conn.execute(
-                    "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE kind='file'"
-                ).fetchall()
-                cg_edges = store.conn.execute(
-                    "SELECT src, dst, kind FROM ws_code_edges WHERE kind IN ('imports','tests','references')"
-                ).fetchall()
-                cg_refs = store.conn.execute(
-                    "SELECT fact_id, node_id, reason FROM ws_claim_refs"
-                ).fetchall()
-                cg_all_nodes = store.conn.execute(
-                    "SELECT node_id, path FROM ws_code_nodes"
-                ).fetchall()
+        with store._write_lock:
+            has_cg = store.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ws_code_nodes'"
+            ).fetchone()
+            if has_cg:
+                if project_id:
+                    cg_nodes = store.conn.execute(
+                        "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=? AND kind='file'",
+                        (project_id,),
+                    ).fetchall()
+                    cg_edges = store.conn.execute(
+                        "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','tests','references')",
+                        (project_id,),
+                    ).fetchall()
+                    cg_refs = store.conn.execute(
+                        "SELECT fact_id, node_id, reason FROM ws_claim_refs WHERE project_id=?",
+                        (project_id,),
+                    ).fetchall()
+                    cg_all_nodes = store.conn.execute(
+                        "SELECT node_id, path FROM ws_code_nodes WHERE project_id=?",
+                        (project_id,),
+                    ).fetchall()
+                else:
+                    cg_nodes = store.conn.execute(
+                        "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE kind='file'"
+                    ).fetchall()
+                    cg_edges = store.conn.execute(
+                        "SELECT src, dst, kind FROM ws_code_edges WHERE kind IN ('imports','tests','references')"
+                    ).fetchall()
+                    cg_refs = store.conn.execute(
+                        "SELECT fact_id, node_id, reason FROM ws_claim_refs"
+                    ).fetchall()
+                    cg_all_nodes = store.conn.execute(
+                        "SELECT node_id, path FROM ws_code_nodes"
+                    ).fetchall()
 
             raw_to_file_ast: dict[str, str] = {}
             path_to_file_ast: dict[str, str] = {}

@@ -21,7 +21,7 @@ from memorymesh.workspace import (
     init_workspace,
     load_project,
     require_workspace,
-    resolve_db_path,
+    resolve_runtime_db_path,
     slugify,
     validate_id,
 )
@@ -335,7 +335,7 @@ def init_project(
             project_id=pid,
             project_root=target,
             workspace_id=ws.workspace_id if ws else None,
-            db_path=resolve_db_path(opts.db_path, ws) if (ws or opts.db_path) else None,
+            db_path=resolve_runtime_db_path(opts.db_path, ws) if (ws or opts.db_path) else None,
             dry_run=True,
             already_initialized=False,
             commit=commit,
@@ -352,7 +352,7 @@ def init_project(
             ws = require_workspace(target)
 
     project = add_project(ws, target, name=opts.name, project_id=opts.project_id)
-    db_path = resolve_db_path(opts.db_path, ws)
+    db_path = resolve_runtime_db_path(opts.db_path, ws)
     reg = ProjectRegistry(db_path)
     entry = reg.register(project)
     reg.set_meta(f"project_root:{project.project_id}", str(target))

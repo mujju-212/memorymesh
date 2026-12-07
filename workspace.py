@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -135,6 +136,9 @@ def global_home_dir(env: Optional[Mapping[str, str]] = None) -> Path:
     raw = source_env.get("MEMORYMESH_HOME")
     if raw:
         return Path(raw).expanduser().resolve()
+    home_override = source_env.get("HOME")
+    if home_override and (os.name != "nt" or Path(home_override).drive or not home_override.startswith("/")):
+        return (Path(home_override).expanduser() / MM_DIRNAME).resolve()
     return (Path.home() / MM_DIRNAME).resolve()
 
 
@@ -152,7 +156,16 @@ def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
         cur = cur.parent
     real_home_mm = (Path.home() / MM_DIRNAME).resolve()
     eff_home_mm = global_home_dir()
+    temp_root: Optional[Path] = None
+    try:
+        cand_tmp = Path(tempfile.gettempdir()).resolve()
+        if cur == cand_tmp or cand_tmp in cur.parents:
+            temp_root = cand_tmp
+    except OSError:
+        temp_root = None
     for directory in (cur, *cur.parents):
+        if temp_root is not None and directory in temp_root.parents:
+            break
         if (directory / MM_DIRNAME).resolve() == real_home_mm and eff_home_mm != real_home_mm:
             continue
         cfg = directory / MM_DIRNAME / WORKSPACE_FILE
@@ -340,24 +353,65 @@ def _db_is_empty(db_path: Path) -> bool:
         conn.close()
 
 
+def _is_under_temp(path: Path) -> bool:
+    try:
+        cand_tmp = Path(tempfile.gettempdir()).resolve()
+        res = path.resolve()
+        return res == cand_tmp or cand_tmp in res.parents
+    except OSError:
+        return False
+
+
+def _same_env_tier_for_home(ws: Workspace, home_mm: Path, env: Optional[Mapping[str, str]]) -> bool:
+    """Allow central home DB sharing unless a temp-dir workspace is paired with the real user home."""
+    source_env = os.environ if env is None else env
+    if source_env.get("MEMORYMESH_HOME") or source_env.get("HOME"):
+        return True
+    if _is_under_temp(ws.root) and not _is_under_temp(home_mm):
+        return False
+    return True
+
+
 # ----------------------------------------------------------------- db path
 def resolve_db_path(
     explicit: Optional[str],
     ws: Optional[Workspace],
     env: Optional[Mapping[str, str]] = None,
 ) -> str:
-    """Precedence: --db > $MEMORYMESH_DB > workspace DB > ./memorymesh.db"""
+    """Precedence: --db > $MEMORYMESH_DB > workspace DB > memorymesh.db"""
     if explicit:
         return explicit
     env_value = (env if env is not None else os.environ).get("MEMORYMESH_DB")
     if env_value:
         return env_value
     if ws is not None:
-        home_mm = global_home_dir(env)
-        if (home_mm / WORKSPACE_FILE).is_file() and (home_mm / DB_FILENAME).is_file():
-            if not ws.db_path.is_file() or (ws.mm_dir.resolve() != home_mm and _db_is_empty(ws.db_path)):
-                return str(home_mm / DB_FILENAME)
         return str(ws.db_path)
+    return "memorymesh.db"
+
+
+def resolve_runtime_db_path(
+    explicit: Optional[str],
+    ws: Optional[Workspace],
+    env: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Runtime DB resolution supporting central ~/.memorymesh/memory.db routing."""
+    if explicit:
+        return explicit
+    env_value = (env if env is not None else os.environ).get("MEMORYMESH_DB")
+    if env_value:
+        return env_value
     home_mm = global_home_dir(env)
-    home_mm.mkdir(parents=True, exist_ok=True)
-    return str(home_mm / "memory.db")
+    home_db = home_mm / DB_FILENAME
+    if ws is not None:
+        if (
+            _same_env_tier_for_home(ws, home_mm, env)
+            and (home_mm / WORKSPACE_FILE).is_file()
+            and home_db.is_file()
+            and ws.mm_dir.resolve() != home_mm
+            and (not ws.db_path.is_file() or _db_is_empty(ws.db_path))
+        ):
+            return str(home_db)
+        return str(ws.db_path)
+    if (home_mm / WORKSPACE_FILE).is_file() or home_db.is_file():
+        return str(home_db)
+    return "memorymesh.db"

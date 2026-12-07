@@ -23,7 +23,7 @@ from memorymesh.mcp_server.workspace_tools import register_workspace_tools
 from memorymesh.registry import ProjectRegistry
 from memorymesh.scan.injection import detect_injections
 from memorymesh.scope import LEVELS, ScopeContext, normalize_scope, parse_subject, qualify_subject
-from memorymesh.workspace import Workspace, current_project, find_workspace, resolve_db_path
+from memorymesh.workspace import Workspace, current_project, find_workspace, resolve_runtime_db_path
 
 
 def _structured_errors(fn: Any) -> Any:
@@ -54,7 +54,7 @@ def create_mcp_server(
 ) -> tuple[Any, MemoryMesh]:
     ws_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd())
     explicit_db = db_path is not None or bool(os.environ.get("MEMORYMESH_DB"))
-    resolved_db = db_path or resolve_db_path(None, find_workspace(ws_root), os.environ)
+    resolved_db = db_path or resolve_runtime_db_path(None, find_workspace(ws_root), os.environ)
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
     resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
@@ -111,7 +111,7 @@ def create_mcp_server(
                     f"call init_project(path={str(start)!r}, create_workspace=True) first"
                 )
             _on_workspace(ws.root)
-            target_db = resolve_db_path(None, ws, os.environ)
+            target_db = resolve_runtime_db_path(None, ws, os.environ)
             return _open_mm(target_db), ws, start
 
         if explicit_db and not require_ws_if_missing:
@@ -123,13 +123,13 @@ def create_mcp_server(
         ws = find_workspace(cur_root)
         if ws is not None:
             _on_workspace(ws.root)
-            target_mm = mm if explicit_db else _open_mm(resolve_db_path(None, ws, os.environ))
+            target_mm = mm if explicit_db else _open_mm(resolve_runtime_db_path(None, ws, os.environ))
             return target_mm, ws, cur_root
 
         if not explicit_db and active_ws_root[0] is not None:
             ws = find_workspace(active_ws_root[0])
             if ws is not None:
-                return _open_mm(resolve_db_path(None, ws, os.environ)), ws, ws.root
+                return _open_mm(resolve_runtime_db_path(None, ws, os.environ)), ws, ws.root
 
         if require_ws_if_missing:
             raise FileNotFoundError(

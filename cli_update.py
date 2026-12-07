@@ -19,18 +19,18 @@ from memorymesh.scan.hooks import (
 )
 from memorymesh.scan.lock import UpdateLock, run_locked
 from memorymesh.scan.update import NotInitialised, update_project
+from memorymesh.locate import resolve_entry_dir
 from memorymesh.workspace import (
     WorkspaceError,
     add_project,
     require_workspace,
-    resolve_db_path,
-    resolve_project_path,
+    resolve_runtime_db_path,
 )
 
 
 def _project(args: argparse.Namespace):
     ws = require_workspace()
-    db = resolve_db_path(getattr(args, "db", None), ws)
+    db = resolve_runtime_db_path(getattr(args, "db", None), ws)
     reg = ProjectRegistry(db)
     pid = _resolve_project_id(args, ws, reg)
     if pid is None:
@@ -38,7 +38,7 @@ def _project(args: argparse.Namespace):
     entry = reg.get(pid)
     if entry is None:
         raise WorkspaceError(f"unknown project {pid!r}")
-    return ws, db, reg, pid, resolve_project_path(ws, entry.rel_path)
+    return ws, db, reg, pid, resolve_entry_dir(ws, db, entry)
 
 
 def _print_report(r) -> None:

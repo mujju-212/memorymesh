@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.harness.ops import CLI_PREFIX, run_cli
-from memorymesh.workspace import Workspace, ensure_global_workspace, find_workspace, global_home_dir, resolve_db_path
+from memorymesh.workspace import Workspace, ensure_global_workspace, find_workspace, global_home_dir, resolve_runtime_db_path
 
 HUB_FLAGS = ("--hub", "--hub-url", "--url", "--server")
 TOKEN_FLAGS = ("--token", "--hub-token")
@@ -289,7 +289,7 @@ def _ws_or_err() -> tuple[Workspace | None, Path | None, str | None]:
     ws = find_workspace(start)
     if ws is None:
         ws = ensure_global_workspace()
-    return ws, Path(resolve_db_path(None, ws, os.environ)), None
+    return ws, Path(resolve_runtime_db_path(None, ws, os.environ)), None
 
 
 def cmd_login(args) -> int:
