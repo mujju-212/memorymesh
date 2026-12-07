@@ -13,7 +13,16 @@ def is_dockerfile(relpath: str) -> bool:
     p = PurePosixPath(relpath)
     name = p.name
     named = name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
-    return named and (len(p.parts) == 1 or (len(p.parts) == 2 and p.parts[0] in ("docker", "deploy")))
+    if not named:
+        return False
+    parents_low = [part.lower() for part in p.parts[:-1]]
+    if any(part in {"docs", "doc", "examples", "tests", "test"} for part in parents_low):
+        return False
+    return (
+        len(p.parts) == 1
+        or len(p.parts) == 2
+        or (len(p.parts) >= 3 and any(part in ("docker", "deploy") for part in parents_low))
+    )
 
 
 def scan_dockerfile(text: str, ctx: ScanCtx) -> list:
@@ -49,7 +58,8 @@ _COMPOSE_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "c
 
 
 def is_compose(relpath: str) -> bool:
-    return relpath in _COMPOSE_FILES
+    p = PurePosixPath(relpath)
+    return len(p.parts) <= 2 and p.name in _COMPOSE_FILES
 
 
 def _service_line(text: str, service: str) -> int:

@@ -37,6 +37,21 @@ _KEY_NPM_PACKAGES = {
     "react-router-dom",
     "recharts",
     "jspdf",
+    "zustand",
+    "redux",
+    "@reduxjs/toolkit",
+    "framer-motion",
+    "lucide-react",
+    "socket.io-client",
+    "vitest",
+    "jest",
+    "eslint",
+    "prettier",
+    "zod",
+    "react-hook-form",
+    "clsx",
+    "sass",
+    "three",
 }
 
 
@@ -44,7 +59,7 @@ def is_package_json(relpath: str) -> bool:
     p = PurePosixPath(relpath)
     if "node_modules" in p.parts:
         return False
-    return p.name == "package.json" and len(p.parts) <= 2
+    return p.name == "package.json" and len(p.parts) <= 3
 
 
 def scan_package_json(text: str, ctx: ScanCtx) -> list[Finding]:
@@ -56,7 +71,7 @@ def scan_package_json(text: str, ctx: ScanCtx) -> list[Finding]:
         return []
 
     p = PurePosixPath(ctx.relpath)
-    group = "npm" if len(p.parts) == 1 else f"npm-{p.parts[0]}"
+    group = "npm" if len(p.parts) == 1 else f"npm-{'-'.join(p.parts[:-1])}"
     out: list[Finding] = []
 
     name = data.get("name")

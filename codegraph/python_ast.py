@@ -145,30 +145,84 @@ def _resolve_relative(importer_mod: str, relpath: str, target_mod: str, level: i
     return ".".join(prefix)
 
 
+def _non_pkg_ancestors(relpath: str, pkg_dirs: set[str]) -> list[str]:
+    """Return non-package ancestor directories for `relpath` from innermost to repo root."""
+    ancestors: list[str] = []
+    cur = PurePosixPath(relpath).parent
+    while True:
+        d = "" if str(cur) in {".", ""} else cur.as_posix()
+        if d not in pkg_dirs:
+            ancestors.append(d)
+        if d == "":
+            break
+        cur = cur.parent
+    return ancestors
+
+
 def resolve_import_edges(
     project_id: str,
     parsed_files: Iterable[FileParseResult],
     *,
     package_prefix: str | None = None,
+    source_roots: Iterable[str] | None = None,
 ) -> list[CodeEdge]:
-    """Second pass: resolve raw imports to internal project file nodes (imports + tests)."""
+    """Second pass: resolve raw imports to internal project file nodes (imports + tests).
+
+    Supports:
+      - Repo-root packages (`pkg/core.py` -> `pkg.core`)
+      - `src/` and `<subproj>/src/` layouts (`src/svc/db.py` -> `svc.db`)
+      - Monorepo subdirectory source roots (`backend/app/models/x.py` -> `app.models.x`)
+      - Flat-package repos (`package_prefix`)
+      - Multi-submodule imports (`from app.models import a, b`)
+    """
     parsed = list(parsed_files)
     mod_to_file: dict[str, str] = {}
+    pkg_dirs: set[str] = set()
     for pf in parsed:
         if pf.module_name:
             mod_to_file[pf.module_name] = pf.file_node_id
-    # Support src/<pkg>/... layouts without shadowing explicit top-level modules
-    for pf in parsed:
-        if pf.module_name.startswith("src."):
-            short = pf.module_name[4:]
-            if short and short not in mod_to_file:
-                mod_to_file[short] = pf.file_node_id
+        p = PurePosixPath(pf.relpath)
+        if p.name == "__init__.py":
+            parent = p.parent.as_posix()
+            pkg_dirs.add("" if parent == "." else parent)
+
     # Support flat-package repos where project root itself is <package_prefix>/__init__.py
     if package_prefix:
         for pf in parsed:
             prefixed = f"{package_prefix}.{pf.module_name}" if pf.module_name else package_prefix
             if prefixed not in mod_to_file:
                 mod_to_file[prefixed] = pf.file_node_id
+
+    # Collect candidate source roots (directories without __init__.py that host Python packages/code)
+    detected_roots: set[str] = {""}
+    for sr in source_roots or ():
+        norm_sr = str(sr).replace("\\", "/").strip("/")
+        if norm_sr not in pkg_dirs:
+            detected_roots.add(norm_sr)
+    for pd in pkg_dirs:
+        if not pd:
+            continue
+        parent = PurePosixPath(pd).parent.as_posix()
+        parent_norm = "" if parent == "." else parent
+        if parent_norm not in pkg_dirs:
+            detected_roots.add(parent_norm)
+    for pf in parsed:
+        parts = PurePosixPath(pf.relpath).parts
+        for idx, part in enumerate(parts[:-1]):
+            if part == "src":
+                cand = "/".join(parts[: idx + 1])
+                if cand not in pkg_dirs:
+                    detected_roots.add(cand)
+
+    global_roots = sorted(
+        detected_roots,
+        key=lambda d: (
+            0 if d == "" else 1,
+            0 if PurePosixPath(d).name == "src" else 1,
+            len(PurePosixPath(d).parts) if d else 0,
+            d,
+        ),
+    )
 
     edges: list[CodeEdge] = []
     seen: set[tuple[str, str, str]] = set()
@@ -181,35 +235,79 @@ def resolve_import_edges(
             seen.add(k)
             edges.append(CodeEdge(project_id, src, dst, kind))  # type: ignore[arg-type]
 
-    for pf in parsed:
-        is_test = is_test_file(pf.relpath)
-        for imp in pf.raw_imports:
-            resolved_mod = (
-                _resolve_relative(pf.module_name, pf.relpath, imp.module, imp.level)
-                if imp.level > 0
-                else imp.module
-            )
-            candidates: list[str] = []
-            if resolved_mod:
-                candidates.append(resolved_mod)
-            for name in imp.names:
-                if name != "*":
-                    candidates.append(f"{resolved_mod}.{name}" if resolved_mod else name)
+    def _lookup_in_prefix(mod: str, sr_prefix: str) -> str | None:
+        if not mod:
+            return None
+        full = f"{sr_prefix}.{mod}" if sr_prefix else mod
+        return mod_to_file.get(full)
 
-            matched_target: str | None = None
-            for cand in candidates:
-                if cand in mod_to_file:
-                    matched_target = mod_to_file[cand]
-                    break
-            if matched_target is None and resolved_mod:
+    def _resolve_mod_targets(
+        resolved_mod: str,
+        names: tuple[str, ...],
+        prefixes: list[str],
+    ) -> list[str]:
+        targets: list[str] = []
+        for sr_prefix in prefixes:
+            matched_submodules: list[str] = []
+            has_unmatched_name = False
+            for name in names:
+                if name == "*":
+                    has_unmatched_name = True
+                    continue
+                sub_mod = f"{resolved_mod}.{name}" if resolved_mod else name
+                hit = _lookup_in_prefix(sub_mod, sr_prefix)
+                if hit is not None:
+                    matched_submodules.append(hit)
+                else:
+                    has_unmatched_name = True
+            if matched_submodules:
+                targets.extend(matched_submodules)
+                if has_unmatched_name and resolved_mod:
+                    base_hit = _lookup_in_prefix(resolved_mod, sr_prefix)
+                    if base_hit is not None:
+                        targets.append(base_hit)
+                return targets
+
+            if resolved_mod:
+                hit = _lookup_in_prefix(resolved_mod, sr_prefix)
+                if hit is not None:
+                    return [hit]
                 parts = resolved_mod.split(".")
                 for i in range(len(parts) - 1, 0, -1):
                     parent = ".".join(parts[:i])
-                    if parent in mod_to_file:
-                        matched_target = mod_to_file[parent]
-                        break
+                    parent_hit = _lookup_in_prefix(parent, sr_prefix)
+                    if parent_hit is not None:
+                        return [parent_hit]
+        return targets
 
-            if matched_target is not None:
+    for pf in parsed:
+        is_test = is_test_file(pf.relpath)
+        local_ancestors = _non_pkg_ancestors(pf.relpath, pkg_dirs)
+        # Prioritize enclosing source roots (and their /src child) before global roots
+        ordered_roots: list[str] = []
+        seen_roots: set[str] = set()
+        for anc in local_ancestors:
+            if anc not in seen_roots:
+                seen_roots.add(anc)
+                ordered_roots.append(anc)
+            src_child = f"{anc}/src" if anc else "src"
+            if src_child in detected_roots and src_child not in seen_roots:
+                seen_roots.add(src_child)
+                ordered_roots.append(src_child)
+        for gr in global_roots:
+            if gr not in seen_roots:
+                seen_roots.add(gr)
+                ordered_roots.append(gr)
+        abs_prefixes = [r.replace("/", ".") if r else "" for r in ordered_roots]
+
+        for imp in pf.raw_imports:
+            if imp.level > 0:
+                resolved_mod = _resolve_relative(pf.module_name, pf.relpath, imp.module, imp.level)
+                targets = _resolve_mod_targets(resolved_mod, imp.names, [""])
+            else:
+                targets = _resolve_mod_targets(imp.module, imp.names, abs_prefixes)
+
+            for matched_target in targets:
                 _add(pf.file_node_id, matched_target, "imports")
                 if is_test:
                     _add(pf.file_node_id, matched_target, "tests")

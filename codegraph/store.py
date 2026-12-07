@@ -63,6 +63,58 @@ def _connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
 
 
 
+def _detect_source_roots(root: Path, relpaths: Iterable[str]) -> list[str]:
+    """Detect Python source roots in a monorepo (subdirectories with manifests/entry scripts/src)."""
+    markers = {
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "requirements.txt",
+        "pipfile",
+        "poetry.lock",
+        "uv.lock",
+        "manage.py",
+        "run.py",
+        "wsgi.py",
+        "asgi.py",
+    }
+    roots: set[str] = set()
+    for rel in relpaths:
+        parts = rel.split("/")
+        fname = parts[-1].lower()
+        parent = "/".join(parts[:-1])
+        if fname in markers and parent:
+            roots.add(parent)
+        if fname == "pyproject.toml":
+            try:
+                import tomllib
+                data = tomllib.loads((root / rel).read_text(encoding="utf-8"))
+                tool = data.get("tool") or {}
+                pkg_dir = (tool.get("setuptools") or {}).get("package-dir") or {}
+                if isinstance(pkg_dir, dict):
+                    for pkg_name, mapped in pkg_dir.items():
+                        if str(pkg_name).strip() == "" and str(mapped).strip() not in {".", "", "./"}:
+                            sub = str(mapped).strip().strip("./")
+                            cand = f"{parent}/{sub}" if parent else sub
+                            roots.add(cand)
+                find_where = ((tool.get("setuptools") or {}).get("packages") or {}).get("find", {}).get("where")
+                pytest_pp = (tool.get("pytest") or {}).get("ini_options", {}).get("pythonpath")
+                ruff_src = (tool.get("ruff") or {}).get("src")
+                isort_src = (tool.get("isort") or {}).get("src_paths")
+                pyright_ep = (tool.get("pyright") or {}).get("extraPaths")
+                mypy_path = (tool.get("mypy") or {}).get("mypy_path")
+                for raw_list in (find_where, pytest_pp, ruff_src, isort_src, pyright_ep, mypy_path):
+                    items = [raw_list] if isinstance(raw_list, str) else (raw_list if isinstance(raw_list, list) else [])
+                    for item in items:
+                        if isinstance(item, str):
+                            sub = item.replace("\\", "/").strip().strip("./")
+                            if sub and sub != ".":
+                                roots.add(f"{parent}/{sub}" if parent else sub)
+            except Exception:
+                pass
+    return sorted(roots)
+
+
 def _detect_package_prefix(root: Path) -> str | None:
     """Detect Python import package prefix from pyproject.toml package-dir/project.name or folder name."""
     pyproject = root / "pyproject.toml"
@@ -293,7 +345,8 @@ class CodeGraphStore:
             all_nodes.extend(pf.nodes)
             all_edges.extend(pf.local_edges)
         pkg_prefix = _detect_package_prefix(root)
-        all_edges.extend(resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix))
+        src_roots = _detect_source_roots(root, all_rel_files)
+        all_edges.extend(resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots))
         poly_nodes, poly_edges = _index_polyglot_files(project_id, root, all_rel_files)
         all_nodes.extend(poly_nodes)
         all_edges.extend(poly_edges)
@@ -325,7 +378,7 @@ class CodeGraphStore:
         }
 
     def link_claims(self, project_id: str, facts: Iterable[dict]) -> int:
-        """Link MemoryMesh facts to code nodes when subject/value references a file or module."""
+        """Link MemoryMesh facts to code nodes when subject/value/quote references a file, module, or class."""
         with _connect(self.db_path) as conn:
             node_rows = conn.execute(
                 "SELECT node_id, kind, path, name FROM ws_code_nodes "
@@ -337,6 +390,31 @@ class CodeGraphStore:
         seen: set[tuple[str, str]] = set()
         prefix = f"project:{project_id}/"
 
+        # Precompute normalized path & source-root-stripped module aliases per node
+        prepared_nodes: list[tuple[str, str, list[str], list[str], str]] = []
+        for nr in node_rows:
+            nid = str(nr["node_id"])
+            kind = str(nr["kind"])
+            path_l = str(nr["path"]).lower()
+            name_l = str(nr["name"]).lower()
+            path_variants = [path_l] if path_l else []
+            if "/" in path_l:
+                # e.g. backend/app/models/ai_documents.py -> also match app/models/ai_documents.py
+                parts = path_l.split("/")
+                for i in range(1, len(parts) - 1):
+                    sub_p = "/".join(parts[i:])
+                    if len(sub_p) >= 8:
+                        path_variants.append(sub_p)
+            mod_variants: list[str] = []
+            if kind == "module" and name_l:
+                mod_variants.append(name_l)
+                mparts = name_l.split(".")
+                for i in range(1, len(mparts)):
+                    sub_m = ".".join(mparts[i:])
+                    if len(sub_m) >= 5 and "." in sub_m:
+                        mod_variants.append(sub_m)
+            prepared_nodes.append((nid, kind, path_variants, mod_variants, name_l))
+
         for f in facts:
             ent = str(f.get("entity_id") or f.get("entity") or "")
             if ent.startswith("project:") and ent != f"project:{project_id}" and not ent.startswith(prefix):
@@ -345,17 +423,14 @@ class CodeGraphStore:
             if not fid:
                 continue
             local_ent = ent[len(prefix) :] if ent.startswith(prefix) else ("" if ent == f"project:{project_id}" else ent)
-            hay = f"{local_ent} {f.get('value', '')}".lower()
-            for nr in node_rows:
-                nid = str(nr["node_id"])
-                path_l = str(nr["path"]).lower()
-                name_l = str(nr["name"]).lower()
+            hay = f"{local_ent} {f.get('value', '')} {f.get('quote', '')}".lower()
+            for nid, kind, path_variants, mod_variants, name_l in prepared_nodes:
                 matched_reason: str | None = None
-                if path_l and path_l in hay:
+                if any(pv in hay for pv in path_variants):
                     matched_reason = "path_match"
-                elif nr["kind"] == "module" and len(name_l) >= 4 and name_l in hay:
+                elif kind == "module" and any(len(mv) >= 4 and mv in hay for mv in mod_variants):
                     matched_reason = "module_match"
-                elif nr["kind"] == "class" and len(name_l) >= 4 and re.search(rf"\b{re.escape(name_l)}\b", hay):
+                elif kind == "class" and len(name_l) >= 4 and re.search(rf"\b{re.escape(name_l)}\b", hay):
                     matched_reason = "symbol_match"
                 if matched_reason and (fid, nid) not in seen:
                     seen.add((fid, nid))

@@ -9,8 +9,9 @@ from memorymesh.registry import FileEntry, PairState, ProjectRegistry, StoredFin
 from memorymesh.scan import gitinfo
 from memorymesh.scan.commits import mine
 from memorymesh.scan.diff import ChangeSet, diff_findings, key_of
-from memorymesh.scan.emit import Gateway, GatewayMismatch
+from memorymesh.scan.emit import EmitItem, Gateway, GatewayMismatch
 from memorymesh.scan.enrich import DOC_SCANNER, DocCandidate, find_docs
+from memorymesh.scan.history import attach_manifest_dependencies, backfill_manifest_history
 from memorymesh.scan.model import Finding, Scanner
 from memorymesh.scan.runner import FileScan, load_scrubber, scan_project
 from memorymesh.scan.scanners import SCANNERS, scanner_set_version
@@ -66,6 +67,7 @@ def _apply_file(
     gateway: Gateway,
     project_id: str,
     report: UpdateReport,
+    deps_map: Optional[dict[tuple[str, str, str], tuple[dict, ...]]] = None,
 ) -> PairState:
     """Emit survivors and deltas first, then retract obsolete episodes."""
     rel = fs.relpath
@@ -105,12 +107,27 @@ def _apply_file(
     new_rows: list[StoredFinding] = []
     accepted_keys: set[tuple[str, str, str]] = set()
     if cs.emit:
+        updated_slots = {(n.local, n.predicate) for _, n in cs.updated}
+        use_rich = bool(deps_map) and any(key_of(f) in deps_map for f in cs.emit)
+        items_arg: Sequence = (
+            [
+                EmitItem(
+                    finding=f,
+                    valid_from=fs.valid_from,
+                    event_type="UPDATE" if (f.local, f.predicate) in updated_slots else "STATE",
+                    depends_on=deps_map.get(key_of(f), ()),
+                )
+                for f in cs.emit
+            ]
+            if use_rich
+            else [(f, fs.valid_from) for f in cs.emit]
+        )
         res = gateway.emit_items(
             project_id=project_id,
             relpath=rel,
             source_class=fs.source_class,
             occurred_at=fs.valid_from,
-            items=[(f, fs.valid_from) for f in cs.emit],
+            items=items_arg,
             scanner_name=fs.scanner_name,
             scanner_version=fs.scanner_version,
             sha256=fs.sha256,
@@ -222,6 +239,7 @@ def update_project(
     force: bool = False,
     scanners: Sequence[Scanner] = SCANNERS,
     scrubber: Optional[Callable[[str], str]] = None,
+    backfill_history: int = 0,
 ) -> UpdateReport:
     if gateway is None and gateway_factory is None and not plan:
         raise ValueError("a gateway or gateway_factory is required unless plan=True")
@@ -234,6 +252,30 @@ def update_project(
             f"project {project_id!r} has not been scanned yet; run 'memorymesh init'"
         )
     version = scanner_set_version(scanners)
+
+    # Optional git-history backfill for missed commits between last_commit and HEAD (or full history)
+    if not plan and backfill_history > 0 and gitinfo.is_repo(root):
+        own_bf_gw = gateway is None
+        bf_gw = gateway if gateway is not None else gateway_factory()  # type: ignore[misc]
+        try:
+            bf_rep = backfill_manifest_history(
+                root,
+                project_id,
+                gateway=bf_gw,
+                registry=registry,
+                ignore=ignore,
+                scanners=scanners,
+                max_commits=backfill_history,
+                since=entry.last_commit,
+                scrub=scrubber,
+            )
+            if bf_rep.pair_states:
+                registry.commit_pairs(project_id, list(bf_rep.pair_states.values()))
+                report.facts_added += bf_rep.claims_emitted
+                report.facts_updated += bf_rep.historical_transitions
+        finally:
+            if own_bf_gw and hasattr(bf_gw, "close"):
+                bf_gw.close()
 
     # Fast path: clean git tree at the exact already-scanned commit + scanner versions.
     head = gitinfo.head_commit(root)
@@ -298,6 +340,8 @@ def update_project(
         for pair in gone:
             report.files_deleted.append(_label(*pair))
             report.facts_removed += len(old.get(pair, []))
+        if not work and not gone and not report.errors:
+            report.up_to_date = True
         return report
 
     owns_gateway = False
@@ -309,13 +353,17 @@ def update_project(
         owns_gateway = True
 
     try:
+        deps_map = attach_manifest_dependencies(
+            project_id,
+            {(fs.relpath, fs.scanner_name): list(fs.findings) for fs in result.files},
+        )
         if active_gw is not None and (work or gone):
             before = active_gw.dispute_count()
         for fs, cs, kind, prior in work:
             assert active_gw is not None
             label = _label(fs.relpath, fs.scanner_name)
             try:
-                state = _apply_file(fs, cs, prior, active_gw, project_id, report)
+                state = _apply_file(fs, cs, prior, active_gw, project_id, report, deps_map=deps_map)
             except GatewayMismatch:
                 raise
             except Exception as exc:
@@ -355,6 +403,7 @@ def update_project(
     registry.upsert_files(project_id, doc_rows)
     registry.mark_pairs_deleted(project_id, doc_gone)
     registry.add_pending(project_id, tasks)
+    registry.set_meta(f"project_root:{project_id}", str(root))
     if commit:
         registry.set_meta(f"mined:{project_id}", commit)
     registry.mark_scanned(
@@ -362,4 +411,26 @@ def update_project(
         commit=None if report.errors else commit,
         scanner_version=version,
     )
+    # Keep CodeGraphStore synced when backed by a file DB
+    db_str = str(getattr(registry, "db_path", "") or "")
+    if db_str and db_str != ":memory:" and (work or gone):
+        try:
+            from memorymesh.codegraph.store import CodeGraphStore
+
+            cg = CodeGraphStore(db_str)
+            cg.build_project(project_id, root, ignore=ignore)
+            if active_gw is not None and getattr(active_gw, "engine", None) is not None:
+                cg.link_claims(project_id, active_gw.engine.store.list_facts())
+        except Exception:
+            pass
+    if (
+        not report.errors
+        and not report.files_added
+        and not report.files_changed
+        and not report.files_deleted
+        and report.facts_added == 0
+        and report.facts_updated == 0
+        and report.facts_removed == 0
+    ):
+        report.up_to_date = True
     return report

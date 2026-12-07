@@ -81,6 +81,15 @@ def _extract_id(obj: Any) -> str:
 
 
 @dataclass(frozen=True)
+class EmitItem:
+    finding: Finding
+    valid_from: str
+    event_type: str = "STATE"
+    polarity: bool = True
+    depends_on: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
 class EmitResult:
     relpath: str = ""
     scanner_name: str = ""
@@ -108,7 +117,7 @@ class Gateway(Protocol):
         relpath: str,
         source_class: str,
         occurred_at: str,
-        items: Sequence[tuple[Finding, str]],
+        items: Sequence[tuple[Finding, str] | EmitItem],
         scanner_name: str = "",
         scanner_version: str = "",
         sha256: str = "",
@@ -172,13 +181,13 @@ class MemoryMeshGateway:
         relpath: str,
         source_class: str,
         occurred_at: str,
-        items: Sequence[tuple[Finding, str]],
+        items: Sequence[tuple[Finding, str] | EmitItem],
         scanner_name: str = "",
         scanner_version: str = "",
         sha256: str = "",
         size: int = 0,
     ) -> EmitResult:
-        """Emit a single quote-only episode plus one claim per (Finding, valid_from) item."""
+        """Emit a single quote-only episode plus one claim per item."""
         if not items:
             return EmitResult(
                 relpath=relpath,
@@ -188,9 +197,14 @@ class MemoryMeshGateway:
                 size=size,
             )
 
+        norm_items: list[EmitItem] = [
+            it if isinstance(it, EmitItem) else EmitItem(finding=it[0], valid_from=it[1])
+            for it in items
+        ]
+
         src = f"file:{project_id}/{relpath}"
         role = _role_for(source_class)
-        raw_text = episode_text(relpath, [f for f, _ in items])
+        raw_text = episode_text(relpath, [it.finding for it in norm_items])
 
         ep_kwargs: dict[str, Any] = {
             "raw_text": raw_text,
@@ -220,7 +234,9 @@ class MemoryMeshGateway:
         duplicates = 0
         ext_ver = f"{scanner_name}-v{scanner_version}" if scanner_name else "scanner-v1"
 
-        for f, valid_from in items:
+        for it in norm_items:
+            f = it.finding
+            valid_from = it.valid_from
             subject = qualify("project", project_id, f.local)
             rem_kwargs: dict[str, Any] = {
                 "subject": subject,
@@ -241,7 +257,11 @@ class MemoryMeshGateway:
             if "evidence_basis" in self._rem_params:
                 rem_kwargs["evidence_basis"] = "OBSERVED"
             if "event_type" in self._rem_params:
-                rem_kwargs["event_type"] = "STATE"
+                rem_kwargs["event_type"] = it.event_type
+            if "polarity" in self._rem_params and not it.polarity:
+                rem_kwargs["polarity"] = False
+            if "depends_on" in self._rem_params and it.depends_on:
+                rem_kwargs["depends_on"] = list(it.depends_on)
             if "occurred_at" in self._rem_params:
                 rem_kwargs["occurred_at"] = valid_from
 

@@ -297,22 +297,58 @@ class CodebaseExtractor:
         # Build lookup from alias / dotted suffix -> canonical symbol ID across batch + known DB symbols
         sym_lookup: dict[str, str] = dict(known_symbol_index or {})
         module_sym_sets: dict[str, set[str]] = {}
+        pkg_dirs: set[str] = set()
+        for info in parsed_py:
+            if info.is_pkg_init and "/" in info.file.rel_path:
+                pkg_dirs.add(info.file.rel_path.rsplit("/", 1)[0])
+        source_prefixes: set[str] = set()
+        for pd in pkg_dirs:
+            parent_dir = pd.rsplit("/", 1)[0] if "/" in pd else ""
+            if parent_dir and parent_dir not in pkg_dirs:
+                source_prefixes.add(parent_dir.replace("/", "."))
+        for info in parsed_py:
+            parts = info.file.rel_path.split("/")
+            for idx, part in enumerate(parts[:-1]):
+                if part == "src":
+                    cand = "/".join(parts[: idx + 1])
+                    if cand not in pkg_dirs:
+                        source_prefixes.add(cand.replace("/", "."))
+
         for info in parsed_py:
             mod_id = f"code:module:{info.module_name}"
             sym_lookup[info.module_name] = mod_id
+            for sp in source_prefixes:
+                if info.module_name.startswith(sp + "."):
+                    short_mod = info.module_name[len(sp) + 1 :]
+                    sym_lookup.setdefault(short_mod, mod_id)
             s_names: set[str] = set()
             for sym in info.symbols:
                 qual = sym["qualname"]
                 cid = f"code:symbol:{info.module_name}.{qual}"
                 s_names.add(qual)
                 sym_lookup[f"{info.module_name}.{qual}"] = cid
+                for sp in source_prefixes:
+                    if info.module_name.startswith(sp + "."):
+                        short_mod = info.module_name[len(sp) + 1 :]
+                        sym_lookup.setdefault(f"{short_mod}.{qual}", cid)
                 if qual not in sym_lookup:
                     sym_lookup[qual] = cid
             module_sym_sets[info.module_name] = s_names
 
         out: list[ExtractedFile] = []
         for info in parsed_py:
-            out.append(self._finalize_python(info, sym_lookup, module_sym_sets))
+            # Build per-file scoped lookup prioritizing enclosing source root over global fallback
+            local_lookup = sym_lookup
+            rel_dir = info.file.rel_path.rsplit("/", 1)[0] if "/" in info.file.rel_path else ""
+            matching_sps = [sp for sp in sorted(source_prefixes, key=len, reverse=True) if rel_dir.replace("/", ".").startswith(sp)]
+            if matching_sps:
+                local_lookup = dict(sym_lookup)
+                for sp in matching_sps:
+                    prefix_dot = sp + "."
+                    for k, v in sym_lookup.items():
+                        if k.startswith(prefix_dot):
+                            local_lookup[k[len(prefix_dot) :]] = v
+            out.append(self._finalize_python(info, local_lookup, module_sym_sets))
 
         # Populate file path aliases for doc cross-referencing
         doc_ref_targets: dict[str, str] = dict(sym_lookup)

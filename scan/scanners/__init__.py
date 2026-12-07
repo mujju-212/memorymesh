@@ -18,15 +18,15 @@ from memorymesh.scan.scanners.requirements import (
 SOURCE_CLASS = "VERIFIED_TOOL"
 
 SCANNERS: tuple[Scanner, ...] = (
-    Scanner("pyproject", "1", SOURCE_CLASS, lambda rp: rp == "pyproject.toml", scan_pyproject),
-    Scanner("requirements", "1", SOURCE_CLASS, is_requirements_file, scan_requirements),
-    Scanner("python_version", "1", SOURCE_CLASS, is_python_version_file, scan_python_version),
-    Scanner("dockerfile", "1", SOURCE_CLASS, is_dockerfile, scan_dockerfile),
-    Scanner("compose", "1", SOURCE_CLASS, is_compose, scan_compose),
+    Scanner("pyproject", "2", SOURCE_CLASS, lambda rp: rp == "pyproject.toml" or (rp.count("/") == 1 and rp.endswith("/pyproject.toml")), scan_pyproject),
+    Scanner("requirements", "3", SOURCE_CLASS, is_requirements_file, scan_requirements),
+    Scanner("python_version", "2", SOURCE_CLASS, is_python_version_file, scan_python_version),
+    Scanner("dockerfile", "3", SOURCE_CLASS, is_dockerfile, scan_dockerfile),
+    Scanner("compose", "2", SOURCE_CLASS, is_compose, scan_compose),
     Scanner("github_actions", "1", SOURCE_CLASS, is_workflow, scan_github_actions),
     Scanner("makefile", "1", SOURCE_CLASS, is_makefile, scan_makefile),
     Scanner("env_example", "1", SOURCE_CLASS, is_env_example, scan_env_example),
-    Scanner("package_json", "1", SOURCE_CLASS, is_package_json, scan_package_json),
+    Scanner("package_json", "2", SOURCE_CLASS, is_package_json, scan_package_json),
 )
 
 

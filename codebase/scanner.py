@@ -223,11 +223,13 @@ class CodebaseScanner:
                 except ValueError:
                     continue
 
-                if entry.is_symlink():
-                    res.skipped_ignored.append(rel_posix)
+                try:
+                    if entry.is_symlink():
+                        res.skipped_ignored.append(rel_posix)
+                        continue
+                    is_dir = entry.is_dir()
+                except OSError:
                     continue
-
-                is_dir = entry.is_dir()
                 if _is_sensitive_path(rel_posix):
                     res.skipped_sensitive.append(rel_posix)
                     continue

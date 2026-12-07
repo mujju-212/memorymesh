@@ -81,7 +81,10 @@ def list_project_files(root: Path, ignore: Iterable[str]) -> list[str]:
         if is_sensitive(rel):
             continue
         full = root / rel
-        if full.is_symlink() or not full.is_file():
+        try:
+            if full.is_symlink() or not full.is_file():
+                continue
+        except OSError:
             continue
         kept.append(rel)
     return sorted(kept)

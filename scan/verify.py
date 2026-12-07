@@ -17,6 +17,69 @@ from memorymesh.workspace import DEFAULT_IGNORE
 
 _SCANNER_PREDS = frozenset(PREDICATES.keys())
 
+_ROOT_SCANNER_PREDS = frozenset(
+    {
+        "project_name",
+        "project_version",
+        "build_backend",
+        "license",
+        "python_version_pin",
+    }
+)
+_PREFIX_SCANNER_PREDS: dict[str, str] = {
+    "docker_base_image": "dockerfile:",
+    "exposes_port": "dockerfile:",
+    "compose_image": "compose:",
+    "publishes_port": "compose:",
+    "ci_configured": "ci:",
+    "ci_python_matrix": "ci:",
+    "ci_test_command": "ci:",
+    "make_target_command": "make:",
+    "env_var_declared": "env:",
+    "dependency_spec": "dep.",
+    "requirements_spec": "dep.",
+}
+
+
+def _is_scanner_subject(project_id: str, entity_id: str, predicate: str) -> bool:
+    """Return True only if `entity_id` matches the subject namespace scanners emit for `predicate`."""
+    prefix = f"project:{project_id}"
+    if entity_id == prefix:
+        local = ""
+    elif entity_id.startswith(prefix + "/"):
+        local = entity_id[len(prefix) + 1 :]
+    else:
+        return False
+
+    if predicate in _ROOT_SCANNER_PREDS:
+        return local == ""
+    if predicate == "python_requires":
+        return local == "" or (":" not in local and "/" not in local)
+    if predicate == "entrypoint":
+        return local.startswith("script:") or ":script:" in local
+    if predicate == "tool_configured":
+        return local.startswith("tool:") or ":tool:" in local
+    expected_prefix = _PREFIX_SCANNER_PREDS.get(predicate)
+    if expected_prefix is not None:
+        return local.startswith(expected_prefix)
+    return False
+
+
+def _is_scanner_provenance(claim_ev: object, project_id: str) -> bool:
+    """Return True when the underlying CLAIM event came from a scanner or verified tool."""
+    if claim_ev is None:
+        return False
+    agent_id = str(getattr(claim_ev, "agent_id", "") or "")
+    payload = getattr(claim_ev, "payload", None) or {}
+    source_id = str(payload.get("source_id") or "")
+    source_class = str(payload.get("source_class") or "")
+    return (
+        agent_id == "scanner@memorymesh"
+        or source_class == "VERIFIED_TOOL"
+        or source_id == "scanner"
+        or source_id.startswith(f"{project_id}:")
+    )
+
 
 @dataclass(frozen=True)
 class DriftItem:
@@ -99,10 +162,20 @@ def verify_project(
     for f in all_facts:
         if f["status"] == "DISPUTED":
             disputes += 1
-        if str(f["predicate"]).startswith("unmapped:"):
+        if str(f["predicate"]).startswith("unmapped:") and getattr(mesh.cfg, "strict_predicates", False):
             unmapped.add(str(f["predicate"]))
-        if f["status"] in {"ACTIVE", "SUSPECT"} and f["predicate"] in _SCANNER_PREDS:
+        if (
+            f["status"] in {"ACTIVE", "SUSPECT"}
+            and bool(f.get("polarity", True))
+            and f["predicate"] in _SCANNER_PREDS
+            and _is_scanner_subject(project_id, str(f["entity_id"]), str(f["predicate"]))
+        ):
             active_scanner.setdefault((str(f["entity_id"]), str(f["predicate"])), []).append(f)
+
+    candidate_claim_ids = [
+        str(f["fact_id"]) for flist in active_scanner.values() for f in flist if f.get("fact_id")
+    ]
+    claim_events = mesh.store.get_events_by_ids(candidate_claim_ids) if candidate_claim_ids else {}
 
     report.open_disputes = disputes
     report.unmapped_predicates = sorted(unmapped)
@@ -120,7 +193,10 @@ def verify_project(
                 report.drifts.append(DriftItem("UNTRACKED", subj, pred, None, val, rp, None))
         elif mem_set and not live_set:
             for f in mem_facts:
-                report.drifts.append(DriftItem("ORPHAN", subj, pred, str(f["value"]), None, None, f["fact_id"]))
+                if _is_scanner_provenance(claim_events.get(str(f["fact_id"])), project_id):
+                    report.drifts.append(
+                        DriftItem("ORPHAN", subj, pred, str(f["value"]), None, None, f["fact_id"])
+                    )
         elif live_set != mem_set:
             rp = live_vals[0][1] if live_vals else None
             fid = mem_facts[0]["fact_id"] if mem_facts else None

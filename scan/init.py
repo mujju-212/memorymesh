@@ -6,9 +6,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from memorymesh.registry import PairState, ProjectRegistry, StoredFinding
-from memorymesh.scan.emit import EmitReceipt, Gateway, MemoryMeshGateway
+from memorymesh.scan import gitinfo
+from memorymesh.scan.diff import diff_findings, key_of
+from memorymesh.scan.emit import EmitItem, EmitReceipt, Gateway, MemoryMeshGateway
 from memorymesh.scan.enrich import DOC_SCANNER, discover_docs, find_docs
 from memorymesh.scan.gitinfo import head_commit
+from memorymesh.scan.history import attach_manifest_dependencies, backfill_manifest_history
 from memorymesh.scan.runner import ScanResult, scan_project
 from memorymesh.workspace import (
     DEFAULT_IGNORE,
@@ -34,6 +37,7 @@ class InitOptions:
     dry_run: bool = False
     init_workspace_if_missing: bool = True
     max_files: Optional[int] = None
+    git_history: int = 30
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,8 @@ class InitReport:
     receipts: tuple[EmitReceipt, ...]
     docs: tuple[str, ...]
     last_scan_at: Optional[str] = None
+    commits_replayed: int = 0
+    historical_transitions: int = 0
 
     @property
     def claims_written(self) -> int:
@@ -67,12 +73,140 @@ def _emit_and_commit(
     gateway: Gateway,
     registry: ProjectRegistry,
     commit: Optional[str],
-) -> tuple[list[EmitReceipt], tuple[str, ...]]:
+    ignore: Iterable[str] = DEFAULT_IGNORE,
+    git_history: int = 0,
+    scrubber: Optional[Callable[[str], str]] = None,
+) -> tuple[list[EmitReceipt], tuple[str, ...], int, int]:
     receipts: list[EmitReceipt] = []
     pair_states: list[PairState] = []
+    commits_replayed = 0
+    historical_transitions = 0
+    hist_states: dict[tuple[str, str], PairState] = {}
+
+    if git_history > 0 and gitinfo.is_repo(target):
+        hist_rep = backfill_manifest_history(
+            target,
+            project_id,
+            gateway=gateway,
+            registry=registry,
+            ignore=ignore,
+            max_commits=git_history,
+            scrub=scrubber,
+        )
+        receipts.extend(hist_rep.receipts)
+        hist_states = hist_rep.pair_states
+        commits_replayed = hist_rep.commits_replayed
+        historical_transitions = hist_rep.historical_transitions
+
+    deps_map = attach_manifest_dependencies(
+        project_id,
+        {(fs.relpath, fs.scanner_name): list(fs.findings) for fs in scan.files},
+    )
 
     for fs in scan.files:
-        receipt = gateway.emit_file(project_id, fs)
+        pair = (fs.relpath, fs.scanner_name)
+        prior_hist = hist_states.get(pair)
+        if (
+            prior_hist is not None
+            and prior_hist.sha256 == fs.sha256
+            and prior_hist.scanner_version == fs.scanner_version
+        ):
+            pair_states.append(prior_hist)
+            continue
+
+        has_deps = any(key_of(f) in deps_map for f in fs.findings)
+        if prior_hist is not None:
+            cs = diff_findings(prior_hist.findings, fs.findings)
+            updated_slots = {(n.local, n.predicate) for _, n in cs.updated}
+            emit_items_list = [
+                EmitItem(
+                    finding=f,
+                    valid_from=fs.valid_from,
+                    event_type="UPDATE" if (f.local, f.predicate) in updated_slots else "STATE",
+                    polarity=True,
+                    depends_on=deps_map.get(key_of(f), ()),
+                )
+                for f in cs.emit
+            ]
+            for old_r in cs.removed:
+                from memorymesh.scan.model import Finding as _Finding
+
+                emit_items_list.append(
+                    EmitItem(
+                        finding=_Finding(
+                            old_r.subject_local, old_r.predicate, old_r.value, old_r.quote, old_r.line
+                        ),
+                        valid_from=fs.valid_from,
+                        event_type="UPDATE",
+                        polarity=False,
+                    )
+                )
+            if emit_items_list:
+                receipt = gateway.emit_items(
+                    project_id=project_id,
+                    relpath=fs.relpath,
+                    source_class=fs.source_class,
+                    occurred_at=fs.valid_from,
+                    items=emit_items_list,
+                    scanner_name=fs.scanner_name,
+                    scanner_version=fs.scanner_version,
+                    sha256=fs.sha256,
+                    size=fs.size,
+                )
+                receipts.append(receipt)
+                historical_transitions += len(cs.updated) + len(cs.removed)
+                stored = list(cs.kept) + [
+                    StoredFinding(
+                        path=fs.relpath,
+                        scanner=fs.scanner_name,
+                        subject_local=f.local,
+                        predicate=f.predicate,
+                        value=f.value,
+                        quote=f.quote,
+                        line=f.line,
+                        valid_from=vf,
+                        episode_id=receipt.episode_id,
+                    )
+                    for f, vf in receipt.accepted
+                    if any(it.polarity and key_of(it.finding) == key_of(f) for it in emit_items_list)
+                ]
+                pair_states.append(
+                    PairState(
+                        path=fs.relpath,
+                        scanner=fs.scanner_name,
+                        sha256=fs.sha256,
+                        size=fs.size,
+                        scanner_version=fs.scanner_version,
+                        episode_id=receipt.episode_id or prior_hist.episode_id,
+                        findings=tuple(stored),
+                    )
+                )
+            else:
+                pair_states.append(prior_hist)
+            continue
+
+        if has_deps:
+            receipt = gateway.emit_items(
+                project_id=project_id,
+                relpath=fs.relpath,
+                source_class=fs.source_class,
+                occurred_at=fs.valid_from,
+                items=[
+                    EmitItem(
+                        finding=f,
+                        valid_from=fs.valid_from,
+                        event_type="STATE",
+                        depends_on=deps_map.get(key_of(f), ()),
+                    )
+                    for f in fs.findings
+                ],
+                scanner_name=fs.scanner_name,
+                scanner_version=fs.scanner_version,
+                sha256=fs.sha256,
+                size=fs.size,
+            )
+        else:
+            receipt = gateway.emit_file(project_id, fs)
         receipts.append(receipt)
         stored = tuple(
             StoredFinding(
@@ -120,7 +254,23 @@ def _emit_and_commit(
     )
     if commit:
         registry.set_meta(f"mined:{project_id}", commit)
-    return receipts, tuple(d.relpath for d in doc_candidates)
+    # Build Python/polyglot code graph and link claims when backed by a file DB
+    engine = getattr(gateway, "mesh", None) or getattr(gateway, "engine", None)
+    db_str = (
+        getattr(engine, "_db_path_str", None)
+        or (str(getattr(engine.store, "db_path", "")) if getattr(engine, "store", None) is not None else None)
+        or getattr(registry, "db_path", None)
+    )
+    if db_str and db_str != ":memory:" and engine is not None:
+        try:
+            from memorymesh.codegraph.store import CodeGraphStore
+
+            cg = CodeGraphStore(db_str)
+            cg.build_project(project_id, target)
+            cg.link_claims(project_id, engine.store.list_facts())
+        except Exception:
+            pass
+    return receipts, tuple(d.relpath for d in doc_candidates), commits_replayed, historical_transitions
 
 
 def run_init(
@@ -132,6 +282,7 @@ def run_init(
     registry: ProjectRegistry,
     scrubber: Optional[Callable[[str], str]] = None,
     max_files: Optional[int] = None,
+    git_history: int = 0,
 ) -> ScanResult:
     """Scan and store initial findings/docs for an already-registered project."""
     target = Path(root).resolve()
@@ -146,6 +297,9 @@ def run_init(
         gateway=gateway,
         registry=registry,
         commit=commit,
+        ignore=ignore,
+        git_history=git_history,
+        scrubber=scrubber,
     )
     return scan
 
@@ -201,6 +355,7 @@ def init_project(
     db_path = resolve_db_path(opts.db_path, ws)
     reg = ProjectRegistry(db_path)
     entry = reg.register(project)
+    reg.set_meta(f"project_root:{project.project_id}", str(target))
 
     if entry.last_scan_at is not None and not opts.force:
         return InitReport(
@@ -224,13 +379,15 @@ def init_project(
     owns_gw = mesh is None
     gw = MemoryMeshGateway(mesh) if mesh is not None else gateway_factory(db_path)
     try:
-        receipts, docs = _emit_and_commit(
+        receipts, docs, commits_replayed, hist_transitions = _emit_and_commit(
             target,
             project.project_id,
             scan,
             gateway=gw,
             registry=reg,
             commit=commit,
+            ignore=project.ignore,
+            git_history=opts.git_history,
         )
     finally:
         if owns_gw:
@@ -249,4 +406,6 @@ def init_project(
         receipts=tuple(receipts),
         docs=docs,
         last_scan_at=updated.last_scan_at if updated else None,
+        commits_replayed=commits_replayed,
+        historical_transitions=hist_transitions,
     )
