@@ -83,6 +83,7 @@ def create_hub_app(
     agent_tokens: dict[str, str] | None = None,
     insecure_dev: bool = False,
     solo_token: str | None = None,
+    include_web_ui: bool = True,
 ) -> tuple[FastAPI, MemoryMesh]:
     """Create a FastAPI hub app wrapping a MemoryMesh node."""
     tokens = agent_tokens or {}
@@ -429,5 +430,11 @@ def create_hub_app(
             "policy_version": mm.cfg.policy_version,
             "policy_bundle": mm.cfg.raw_bundle,
         }
+
+    if include_web_ui:
+        from memorymesh.web_api import mount_web_ui
+
+        auth_guard = _authenticate if (tokens or solo) else None
+        mount_web_ui(app, mm, db_path, auth_guard=auth_guard)
 
     return app, mm

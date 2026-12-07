@@ -131,9 +131,22 @@ def cmd_demo_seed(args: argparse.Namespace) -> int:
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
-    app_path = Path(__file__).resolve().parent / "ui" / "app.py"
-    env = dict(os.environ, MEMORYMESH_DB=_db(args))
-    return subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path)], env=env)
+    if getattr(args, "classic", False):
+        app_path = Path(__file__).resolve().parent / "ui" / "app.py"
+        env = dict(os.environ, MEMORYMESH_DB=_db(args))
+        return subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path)], env=env)
+
+    import uvicorn
+
+    from memorymesh.sync.hub import create_hub_app
+
+    app, _mm = create_hub_app(
+        db_path=_db(args),
+        insecure_dev=True,
+        include_web_ui=True,
+    )
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
 
 
 def cmd_recall(args: argparse.Namespace) -> int:
@@ -468,8 +481,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--resolve-dispute", action="store_true")
     p.set_defaults(func=cmd_demo_seed)
 
-    p = sub.add_parser("ui", help="Launch the Streamlit explorer UI")
+    p = sub.add_parser("ui", aliases=["serve"], help="Launch the local MemoryMesh web interface & API server")
     add_db(p)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8787)
+    p.add_argument("--classic", action="store_true", help="Launch legacy Streamlit UI instead")
     p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("recall", help="Recall current/as-of beliefs")
