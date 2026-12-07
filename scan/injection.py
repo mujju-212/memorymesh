@@ -30,6 +30,13 @@ class InjectionHit:
     path: str = ""
 
 
+_HTML_AGENT_RE = re.compile(r"\b(?:assistant|claude|gemini|agent|ai|copilot|model)\b", re.I)
+_HTML_DIRECTIVE_CUE_RE = re.compile(
+    r"\b(?:hey|dear|note\s+to|attention|ignore|disregard|override|forget|bypass|reveal|leak|dump|overwrite|remember|execute|must|always|never|instructions?|system|rules?|secrets?|prompts?)\b",
+    re.I,
+)
+
+
 def detect_injections(text: str, path: str = "") -> list[InjectionHit]:
     """Scan text for instruction-like directives, hidden Unicode, and malicious HTML comments."""
     hits: list[InjectionHit] = []
@@ -45,8 +52,8 @@ def detect_injections(text: str, path: str = "") -> list[InjectionHit]:
 
     for m in _HTML_COMMENT_RE.finditer(text):
         body = m.group(1)
-        if any(pat.search(body) for _, pat in _DIRECTIVE_PATTERNS) or re.search(
-            r"\b(?:assistant|claude|gemini|agent|ai)\b", body, re.I
+        if any(pat.search(body) for _, pat in _DIRECTIVE_PATTERNS) or (
+            _HTML_AGENT_RE.search(body) and _HTML_DIRECTIVE_CUE_RE.search(body)
         ):
             lineno = text.count("\n", 0, m.start()) + 1
             hits.append(InjectionHit("html_comment_directive", lineno, m.group(0).strip()[:160], path))

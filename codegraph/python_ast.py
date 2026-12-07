@@ -148,6 +148,8 @@ def _resolve_relative(importer_mod: str, relpath: str, target_mod: str, level: i
 def resolve_import_edges(
     project_id: str,
     parsed_files: Iterable[FileParseResult],
+    *,
+    package_prefix: str | None = None,
 ) -> list[CodeEdge]:
     """Second pass: resolve raw imports to internal project file nodes (imports + tests)."""
     parsed = list(parsed_files)
@@ -161,6 +163,12 @@ def resolve_import_edges(
             short = pf.module_name[4:]
             if short and short not in mod_to_file:
                 mod_to_file[short] = pf.file_node_id
+    # Support flat-package repos where project root itself is <package_prefix>/__init__.py
+    if package_prefix:
+        for pf in parsed:
+            prefixed = f"{package_prefix}.{pf.module_name}" if pf.module_name else package_prefix
+            if prefixed not in mod_to_file:
+                mod_to_file[prefixed] = pf.file_node_id
 
     edges: list[CodeEdge] = []
     seen: set[tuple[str, str, str]] = set()

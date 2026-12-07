@@ -36,3 +36,7 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Frontend build deps & local workspace state
+web_ui/node_modules/
+.memorymesh/

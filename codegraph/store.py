@@ -115,7 +115,8 @@ class CodeGraphStore:
         for pf in parsed:
             all_nodes.extend(pf.nodes)
             all_edges.extend(pf.local_edges)
-        all_edges.extend(resolve_import_edges(project_id, parsed))
+        pkg_prefix = root.name if (root / "__init__.py").is_file() else None
+        all_edges.extend(resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix))
 
         with _connect(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -158,12 +159,13 @@ class CodeGraphStore:
 
         for f in facts:
             ent = str(f.get("entity_id") or f.get("entity") or "")
-            if ent.startswith("project:") and not ent.startswith(prefix):
+            if ent.startswith("project:") and ent != f"project:{project_id}" and not ent.startswith(prefix):
                 continue
             fid = str(f.get("fact_id") or "")
             if not fid:
                 continue
-            hay = f"{ent} {f.get('predicate', '')} {f.get('value', '')}".lower()
+            local_ent = ent[len(prefix) :] if ent.startswith(prefix) else ("" if ent == f"project:{project_id}" else ent)
+            hay = f"{local_ent} {f.get('value', '')}".lower()
             for nr in node_rows:
                 nid = str(nr["node_id"])
                 path_l = str(nr["path"]).lower()

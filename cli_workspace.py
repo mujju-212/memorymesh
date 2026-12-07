@@ -175,9 +175,32 @@ def _resolve_project_id(
     return cur.project_id if cur else None
 
 
+def _workspace_for_args(args: argparse.Namespace) -> Optional[Workspace]:
+    """Resolve workspace for CLI commands, ignoring ambient CWD workspace when targeting an outside --db."""
+    ws = find_workspace()
+    if ws is None:
+        return None
+    explicit_db = getattr(args, "db", None) or os.environ.get("MEMORYMESH_DB")
+    has_scope_flag = any(
+        getattr(args, attr, None) is not None
+        for attr in ("mm_project", "mm_scope", "mm_level")
+    )
+    if explicit_db and not has_scope_flag:
+        if explicit_db == ":memory:":
+            return None
+        try:
+            db_res = Path(explicit_db).resolve()
+            ws_root = ws.root.resolve()
+            if db_res != ws.db_path.resolve() and not db_res.is_relative_to(ws_root):
+                return None
+        except OSError:
+            return None
+    return ws
+
+
 def scope_context_from_args(args: argparse.Namespace) -> Optional[ScopeContext]:
     """None when there is no workspace, so non-workspace usage behaves exactly as before."""
-    ws = find_workspace()
+    ws = _workspace_for_args(args)
     if ws is None:
         return None
     requested = getattr(args, "mm_scope", None)
@@ -200,7 +223,7 @@ def qualify_for_cli(
     canonicalize: Optional[Callable[[str], str]] = None,
 ) -> str:
     """Qualify a subject for `remember`. Outside a workspace the subject is unchanged."""
-    ws = find_workspace()
+    ws = _workspace_for_args(args)
     if ws is None:
         return subject
     level = getattr(args, "mm_level", None) or "project"
