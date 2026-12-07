@@ -21,7 +21,7 @@ from memorymesh.core.events import EventKind, EventType, EvidenceBasis, Role, So
 from memorymesh.core.graph_analytics import analyze_graph
 from memorymesh.core.replay import replay_store
 from memorymesh.locate import Located, locate, resolve_entry_dir
-from memorymesh.registry import ProjectRegistry
+from memorymesh.registry import ProjectEntry, ProjectRegistry
 from memorymesh.scan import gitinfo
 from memorymesh.scan.injection import detect_injections
 from memorymesh.scan.runner import load_scrubber
@@ -176,17 +176,38 @@ def _classify_workspace_layer(entity_id: str, default_layer: str) -> str:
     return default_layer
 
 
+def derive_memory_projects(mm: MemoryMesh) -> list[ProjectEntry]:
+    """Derive virtual project entries from synced `project:<id>/...` subjects in `:memory:` mode."""
+    seen: dict[str, ProjectEntry] = {}
+    for f in mm.store.list_facts():
+        parsed = parse_subject(str(f.get("entity_id") or ""))
+        if parsed and parsed.kind == "project" and parsed.owner_id not in seen:
+            pid = parsed.owner_id
+            seen[pid] = ProjectEntry(
+                project_id=pid,
+                name=pid,
+                rel_path=".",
+                created_at="",
+                last_scan_at=None,
+                last_commit=None,
+                scanner_version=None,
+            )
+    return sorted(seen.values(), key=lambda e: e.project_id)
+
+
 def _scope_for(
     ws: Workspace | None,
     entries: list[Any],
     project: str | None,
     scope: str = "project",
 ) -> ScopeContext | None:
-    if ws is None:
-        return None
     pid = project
     if pid is None and len(entries) == 1:
         pid = entries[0].project_id
+    if ws is None:
+        if not pid:
+            return None
+        return ScopeContext(workspace_id="cloud", project_id=pid, scope=scope)
     eff = scope if (pid or scope != "project") else "all"
     return ScopeContext(workspace_id=ws.workspace_id, project_id=pid, scope=eff)
 
@@ -222,9 +243,9 @@ def create_web_router(
         return x_agent_id or "web-ui"
 
     def _projects() -> tuple[Workspace | None, list[Any]]:
-        ws = _resolve_workspace(db_path)
         if not _is_file_db(db_path):
-            return ws, []
+            return None, derive_memory_projects(mm)
+        ws = _resolve_workspace(db_path)
         try:
             return ws, list(ProjectRegistry(db_path).list_projects())
         except Exception:
@@ -865,14 +886,6 @@ def create_web_router(
     @router.get("/verify")
     def api_verify(project: str | None = None) -> dict[str, Any]:
         ws, entries = _projects()
-        if project:
-            entry = next((e for e in entries if e.project_id == project), None)
-            if entry is None:
-                raise HTTPException(status_code=404, detail=f"Unknown project {project!r}")
-            targets = [entry]
-        else:
-            targets = list(entries)
-
         open_disputes = len(mm.list_disputes().get("disputes", []))
         if project:
             open_disputes = len(
@@ -882,6 +895,28 @@ def create_web_router(
                     if any(_match_project(str(c.get("entity", "")), project) for c in d.get("claims", []))
                 ]
             )
+
+        if not _is_file_db(db_path):
+            return {
+                "project_id": project,
+                "ok": open_disputes == 0,
+                "commit_stale": False,
+                "drifts": [],
+                "injections": [],
+                "open_disputes": open_disputes,
+                "unmapped_predicates": [],
+                "warnings": [
+                    "Repository drift verification runs locally (`memorymesh verify`); showing synced disputes in cloud mode."
+                ],
+            }
+
+        if project:
+            entry = next((e for e in entries if e.project_id == project), None)
+            if entry is None:
+                raise HTTPException(status_code=404, detail=f"Unknown project {project!r}")
+            targets = [entry]
+        else:
+            targets = list(entries)
 
         if not targets:
             return {
@@ -1074,13 +1109,13 @@ def create_web_router(
 
         ws, entries = _projects()
         subject = req.subject.strip()
-        if ws is not None and parse_subject(subject) is None:
+        if parse_subject(subject) is None:
             pid = req.project or (entries[0].project_id if len(entries) == 1 else None)
-            if req.level == "workspace" or (req.level == "project" and pid):
+            if (req.level == "workspace" and ws is not None) or (req.level == "project" and pid):
                 subject = qualify_subject(
                     subject,
                     level=req.level,
-                    workspace_id=ws.workspace_id,
+                    workspace_id=ws.workspace_id if ws else "cloud",
                     project_id=pid,
                     canonicalize=lambda s: mm._entity_resolver.resolve(s).entity_id,
                 )
@@ -1181,7 +1216,43 @@ def create_web_router(
     @router.post("/context")
     def api_context(req: ContextRequest) -> dict[str, Any]:
         ws, entries = _projects()
-        if not _is_file_db(db_path) or ws is None or not entries:
+        if not _is_file_db(db_path):
+            from memorymesh.tokens import estimate_tokens, truncate_to_tokens
+
+            pid = req.project or (entries[0].project_id if len(entries) == 1 else "cloud")
+            s_ctx = _scope_for(ws, entries, req.project, scope=req.scope if req.project else "all")
+            rec = mm.recall(query=req.query or "", intent="current", scope_ctx=s_ctx)
+            beliefs = rec.get("primary_beliefs") or []
+            disputes = mm.list_disputes().get("disputes") or []
+            if req.project:
+                disputes = [
+                    d
+                    for d in disputes
+                    if any(_match_project(str(c.get("entity", "")), req.project) for c in d.get("claims", []))
+                ]
+            lines = [f"# MemoryMesh Cloud Context ({pid})"]
+            if disputes:
+                lines.append(f"\n## Open disputes ({len(disputes)})")
+                for d in disputes[:10]:
+                    claims = d.get("claims") or []
+                    vals = " vs ".join(str(c.get("value", "")) for c in claims[:3])
+                    lines.append(f"- {d.get('entity_id', '')}.{d.get('predicate', '')}: {vals}")
+            if beliefs:
+                lines.append(f"\n## Active beliefs ({len(beliefs)})")
+                for b in beliefs[:40]:
+                    ent = b.get("entity") or b.get("entity_id") or ""
+                    lines.append(f"- {ent}.{b.get('predicate', '')} = {b.get('value', '')}")
+            text = truncate_to_tokens("\n".join(lines), max(200, int(req.budget_tokens)))
+            return {
+                "text": text,
+                "tokens": estimate_tokens(text),
+                "budget": max(200, int(req.budget_tokens)),
+                "project_id": pid,
+                "included": ["disputes", "facts"] if beliefs else ["disputes"],
+                "omitted": {},
+                "diagnostics": ["Cloud mode context preview built from synced Supabase events."],
+            }
+        if ws is None or not entries:
             raise HTTPException(status_code=400, detail="Context preview requires an initialized workspace project")
         pid = req.project or entries[0].project_id
         entry = next((e for e in entries if e.project_id == pid), None)
@@ -1845,6 +1916,11 @@ def create_web_router(
         from memorymesh.workspace import _write_project
 
         _guard_write(authorization, x_agent_id)
+        if not _is_file_db(db_path):
+            raise HTTPException(
+                status_code=400,
+                detail="Connecting local repositories requires running MemoryMesh locally (`memorymesh ui`), then syncing with `memorymesh cloud sync`.",
+            )
         repo_path = Path(req.path).expanduser().resolve()
         if not repo_path.is_dir():
             raise HTTPException(status_code=400, detail=f"Directory not found: {repo_path}")

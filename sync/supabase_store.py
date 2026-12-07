@@ -134,34 +134,59 @@ class SupabaseCloudStore:
         )
         return r.status_code in (200, 204)
 
-    def fetch_events(self, user_id: str, since_iso: str | None = None) -> list[dict[str, Any]]:
-        params: dict[str, str] = {
-            "user_id": f"eq.{user_id}",
-            "select": "event_id,kind,payload,agent_id,recorded_at,origin",
-            "order": "recorded_at.asc",
-        }
-        if since_iso:
-            params["recorded_at"] = f"gt.{since_iso}"
-        r = httpx.get(f"{self.url}/rest/v1/mm_events", headers=self._admin_headers(), params=params, timeout=self.timeout)
-        r.raise_for_status()
-        return r.json()
+    def fetch_events(self, user_id: str, since_iso: str | None = None, page_size: int = 1000) -> list[dict[str, Any]]:
+        """Fetch all user events from Supabase PostgREST with offset pagination."""
+        all_rows: list[dict[str, Any]] = []
+        offset = 0
+        limit = max(1, int(page_size))
+        while True:
+            params: dict[str, str] = {
+                "user_id": f"eq.{user_id}",
+                "select": "event_id,kind,payload,agent_id,recorded_at,origin",
+                "order": "recorded_at.asc,event_id.asc",
+                "limit": str(limit),
+                "offset": str(offset),
+            }
+            if since_iso:
+                params["recorded_at"] = f"gt.{since_iso}"
+            r = httpx.get(
+                f"{self.url}/rest/v1/mm_events",
+                headers=self._admin_headers(),
+                params=params,
+                timeout=self.timeout,
+            )
+            r.raise_for_status()
+            page = r.json()
+            if not page:
+                break
+            all_rows.extend(page)
+            if len(page) < limit:
+                break
+            offset += len(page)
+        return all_rows
 
-    def upsert_events(self, user_id: str, events: list[dict[str, Any]]) -> int:
+    def upsert_events(self, user_id: str, events: list[dict[str, Any]], batch_size: int = 500) -> int:
+        """Upsert events into Supabase PostgREST in bounded batches, ignoring duplicates."""
         if not events:
             return 0
-        rows = [
-            {
-                "user_id": user_id,
-                "event_id": str(ev["event_id"]),
-                "kind": str(ev["kind"]),
-                "payload": ev["payload"],
-                "agent_id": str(ev.get("agent_id") or "sync"),
-                "recorded_at": str(ev["recorded_at"]),
-                "origin": str(ev.get("origin") or "cloud"),
-            }
-            for ev in events
-        ]
+        total_inserted = 0
+        step = max(1, int(batch_size))
         headers = {**self._admin_headers(), "Prefer": "resolution=ignore-duplicates,return=representation"}
-        r = httpx.post(f"{self.url}/rest/v1/mm_events", headers=headers, json=rows, timeout=self.timeout)
-        r.raise_for_status()
-        return len(r.json())
+        for i in range(0, len(events), step):
+            chunk = events[i : i + step]
+            rows = [
+                {
+                    "user_id": user_id,
+                    "event_id": str(ev["event_id"]),
+                    "kind": str(ev["kind"]),
+                    "payload": ev["payload"],
+                    "agent_id": str(ev.get("agent_id") or "sync"),
+                    "recorded_at": str(ev["recorded_at"]),
+                    "origin": str(ev.get("origin") or "cloud"),
+                }
+                for ev in chunk
+            ]
+            r = httpx.post(f"{self.url}/rest/v1/mm_events", headers=headers, json=rows, timeout=self.timeout)
+            r.raise_for_status()
+            total_inserted += len(r.json())
+        return total_inserted
