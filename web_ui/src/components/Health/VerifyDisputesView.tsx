@@ -32,13 +32,20 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
     checked_active_facts: number;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingVerify, setLoadingVerify] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const load = () => {
     setErr(null);
     if (mode === "verify") {
-      api.verify(project).then(setVerifyRep).catch((e) => setErr(String(e)));
+      setLoadingVerify(true);
+      setVerifyRep(null);
+      api
+        .verify(project)
+        .then(setVerifyRep)
+        .catch((e) => setErr(String(e)))
+        .finally(() => setLoadingVerify(false));
     } else {
       api.disputes(project).then(setDisputesData).catch((e) => setErr(String(e)));
       api
@@ -104,11 +111,33 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
           </div>
         </div>
 
-        {err && <div className="pill-badge pill-REJECTED" style={{ marginBottom: 12 }}>{err}</div>}
-        {statusMsg && <div className="pill-badge pill-ACTIVE" style={{ marginBottom: 12 }}>{statusMsg}</div>}
+        {err && <div className="pill-badge pill-REJECTED" style={{ marginBottom: 12, whiteSpace: "normal" }}>{err}</div>}
+        {statusMsg && <div className="pill-badge pill-ACTIVE" style={{ marginBottom: 12, whiteSpace: "normal" }}>{statusMsg}</div>}
+
+        {loadingVerify && (
+          <div className="bracket-card corner-marks" style={{ padding: 18, marginBottom: 16, color: "var(--text-secondary)" }}>
+            Verifying repository files &amp; scanning docs for drift and prompt injections…
+          </div>
+        )}
+
+        {!loadingVerify && !verifyRep && err && (
+          <div className="bracket-card" style={{ padding: 18, borderColor: "rgba(185, 28, 28, 0.35)", color: "#991b1b" }}>
+            Verification failed to load. Check that the local MemoryMesh server is running and click <strong>Re-verify</strong> to retry.
+          </div>
+        )}
 
         {verifyRep && (
           <>
+            {verifyRep.error && (
+              <div className="pill-badge pill-DISPUTED" style={{ marginBottom: 12, whiteSpace: "normal" }}>
+                {verifyRep.error}
+              </div>
+            )}
+            {(verifyRep.warnings ?? []).length > 0 && !verifyRep.error && (
+              <div className="pill-badge pill-DISPUTED" style={{ marginBottom: 12, whiteSpace: "normal" }}>
+                {verifyRep.warnings!.join(" · ")}
+              </div>
+            )}
             <div className="bracket-card corner-marks" style={{ padding: 16, marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 {verifyRep.ok ? (
@@ -276,13 +305,13 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
           <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--text-secondary)" }}>
             Paste any drafted answer to check for superseded stale values or policy contradictions before sending.
           </p>
-          <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
             <input
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
-              placeholder="e.g. CampusConnect currently runs on Flask and uses HTTP-only cookies."
+              placeholder="e.g. The backend service currently runs on FastAPI with MySQL."
               className="input-ctl"
-              style={{ flex: 1 }}
+              style={{ flex: "1 1 260px", minWidth: 0 }}
             />
             <button
               type="button"
@@ -325,50 +354,121 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
           )}
         </div>
 
+        {(disputesData?.unmapped_predicates ?? []).length > 0 && (
+          <div className="bracket-card" style={{ padding: 14, marginTop: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--deep-space-blue)" }}>
+                CUSTOM / UNMAPPED PREDICATES ({disputesData!.unmapped_predicates!.length})
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!editMode || busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    for (const up of disputesData!.unmapped_predicates!) {
+                      await api.promotePredicate(up.name, "single", up.inferred_type || "string");
+                    }
+                    onMutated();
+                    load();
+                  } catch (ex) {
+                    setErr(String(ex));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Promote All ({disputesData!.unmapped_predicates!.length})
+              </button>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {disputesData!.unmapped_predicates!.map((up) => (
+                <div key={up.name} className="bracket-card" style={{ padding: "8px 10px", display: "flex", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{up.name}</span>
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 6 }}>
+                      ({up.count}× · {up.inferred_type})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!editMode || busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await api.promotePredicate(up.name, "single", up.inferred_type || "string");
+                        onMutated();
+                        load();
+                      } catch (ex) {
+                        setErr(String(ex));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Promote
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {(disputesData?.review_queue ?? []).length > 0 && (
           <div style={{ marginTop: 12 }}>
             <div className="mono" style={{ fontSize: 11, marginBottom: 6 }}>
               SCHEMA &amp; ENTITY REVIEW QUEUE ({disputesData!.review_queue.length})
             </div>
-            <table className="data-table">
-              <thead><tr><th>Kind</th><th>Claim ID</th><th>Detail</th><th>Action</th></tr></thead>
-              <tbody>
-                {disputesData!.review_queue.map((rq) => {
-                  const det = (rq.detail as Record<string, unknown> | undefined) ?? {};
-                  const predName = String(det.raw_predicate || det.predicate || "");
-                  return (
-                    <tr key={rq.item_id}>
-                      <td><span className="pill-badge pill-neutral">{rq.kind}</span></td>
-                      <td className="mono" style={{ fontSize: 11 }}>{rq.claim_id.slice(0, 12)}…</td>
-                      <td className="mono" style={{ fontSize: 11 }}>{JSON.stringify(rq.detail)}</td>
-                      <td>
-                        {rq.kind === "UNMAPPED_PREDICATE" && predName ? (
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={!editMode || busy}
-                            onClick={async () => {
-                              setBusy(true);
-                              try {
-                                await api.promotePredicate(predName);
-                                onMutated();
-                                load();
-                              } finally {
-                                setBusy(false);
-                              }
-                            }}
-                          >
-                            Promote
-                          </button>
-                        ) : (
-                          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>tracked</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div style={{ overflowX: "auto" }}>
+              <table className="data-table" style={{ tableLayout: "fixed", width: "100%", minWidth: 0 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: "19%" }}>Kind</th>
+                    <th style={{ width: "16%" }}>Claim ID</th>
+                    <th style={{ width: "49%" }}>Detail</th>
+                    <th style={{ width: "16%" }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {disputesData!.review_queue.map((rq) => {
+                    const det = (rq.detail as Record<string, unknown> | undefined) ?? {};
+                    const predName = String(det.raw_predicate || det.predicate || "");
+                    return (
+                      <tr key={rq.item_id}>
+                        <td><span className="pill-badge pill-neutral" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{rq.kind}</span></td>
+                        <td className="mono" style={{ fontSize: 11, overflowWrap: "anywhere" }}>{rq.claim_id.slice(0, 12)}…</td>
+                        <td className="mono" style={{ fontSize: 11, overflowWrap: "anywhere", wordBreak: "break-word" }}>{JSON.stringify(rq.detail)}</td>
+                        <td>
+                          {rq.kind === "UNMAPPED_PREDICATE" && predName ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!editMode || busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                try {
+                                  await api.promotePredicate(predName);
+                                  onMutated();
+                                  load();
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              Promote
+                            </button>
+                          ) : (
+                            <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>tracked</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

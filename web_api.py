@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import dataclasses
+import html
+import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,15 +20,16 @@ from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventKind, EventType, EvidenceBasis, Role, SourceClass
 from memorymesh.core.graph_analytics import analyze_graph
 from memorymesh.core.replay import replay_store
-from memorymesh.locate import locate
+from memorymesh.locate import Located, locate, resolve_entry_dir
 from memorymesh.registry import ProjectRegistry
+from memorymesh.scan import gitinfo
 from memorymesh.scan.injection import detect_injections
 from memorymesh.scan.runner import load_scrubber
 from memorymesh.scan.update import update_project
 from memorymesh.scan.verify import verify_project
 from memorymesh.scope import ScopeContext, parse_subject, qualify_subject
 from memorymesh.search.hybrid import VectorIndex, hybrid_search
-from memorymesh.workspace import DEFAULT_IGNORE, Workspace, find_workspace, load_project, resolve_project_path
+from memorymesh.workspace import DEFAULT_IGNORE, Project, Workspace, find_workspace, global_home_dir, load_project, resolve_project_path, slugify
 
 _CONFIG_LOCAL_PREFIXES = (
     "dep.",
@@ -96,6 +99,8 @@ class ContextRequest(BaseModel):
 
 class ProjectActionRequest(BaseModel):
     project: str | None = None
+    backfill_history: int = 0
+    force: bool = False
 
 
 
@@ -122,14 +127,32 @@ class PromotePredicateRequest(BaseModel):
 class ConnectProjectRequest(BaseModel):
     path: str
     name: str | None = None
+    git_history: int = 30
 
 def _is_file_db(db_path: str | Path) -> bool:
     return bool(db_path) and str(db_path) != ":memory:"
 
 
+def _is_global_home_ws(ws: Workspace | None) -> bool:
+    if ws is None:
+        return False
+    try:
+        return ws.mm_dir.resolve() == global_home_dir()
+    except OSError:
+        return False
+
+
 def _resolve_workspace(db_path: str | Path) -> Workspace | None:
     if _is_file_db(db_path):
         p = Path(db_path).resolve()
+        try:
+            in_global_home = p.parent.resolve() == global_home_dir()
+        except OSError:
+            in_global_home = False
+        if in_global_home:
+            cwd_ws = find_workspace(Path.cwd())
+            if cwd_ws is not None and not _is_global_home_ws(cwd_ws):
+                return cwd_ws
         ws = find_workspace(p.parent)
         if ws is not None:
             return ws
@@ -207,10 +230,56 @@ def create_web_router(
         except Exception:
             return ws, []
 
-    def _resolve_proj_dir(ws: Workspace | None, entry: Any) -> Path:
+    def _resolve_proj_dir(ws: Workspace | None, entry: Any) -> Path | None:
+        raw = Path(entry.rel_path)
+        if raw.is_absolute():
+            return raw.resolve()
+        if _is_file_db(db_path):
+            try:
+                saved_root = ProjectRegistry(db_path).get_meta(f"project_root:{entry.project_id}")
+                if saved_root:
+                    cand = Path(saved_root).resolve()
+                    if cand.is_dir():
+                        return cand
+            except Exception:
+                pass
+        if ws is not None and not _is_global_home_ws(ws):
+            try:
+                return resolve_project_path(ws, entry.rel_path)
+            except Exception:
+                return None
+        # Global home workspace (~/.memorymesh): never scan Path.home() unless a matching project.toml lives there.
+        cwd_ws = find_workspace(Path.cwd())
+        if cwd_ws is not None and not _is_global_home_ws(cwd_ws):
+            try:
+                cand = resolve_project_path(cwd_ws, entry.rel_path)
+                cfg = load_project(cand, cwd_ws.root)
+                if cfg is not None and cfg.project_id == entry.project_id:
+                    return cand
+            except Exception:
+                pass
+        cwd_cfg = load_project(Path.cwd(), None)
+        if cwd_cfg is not None and cwd_cfg.project_id == entry.project_id:
+            return Path.cwd().resolve()
         if ws is not None:
-            return resolve_project_path(ws, entry.rel_path)
-        return Path(entry.rel_path).resolve()
+            try:
+                cand = resolve_project_path(ws, entry.rel_path)
+                cfg = load_project(cand, ws.root)
+                if cfg is not None and cfg.project_id == entry.project_id:
+                    return cand
+            except Exception:
+                pass
+        return None
+
+    def _load_proj_cfg(ws: Workspace | None, proj_dir: Path) -> Project | None:
+        ws_root = None
+        if ws is not None:
+            try:
+                proj_dir.resolve().relative_to(ws.root.resolve())
+                ws_root = ws.root
+            except ValueError:
+                ws_root = None
+        return load_project(proj_dir, ws_root)
 
     @router.get("/overview")
     def api_overview() -> dict[str, Any]:
@@ -290,13 +359,19 @@ def create_web_router(
             raw_deg = raw_bundle.get("_degrees", {})
             mem_nodes: list[dict[str, Any]] = []
             for nid, m in raw_meta.items():
+                if nid.startswith("ast:"):
+                    continue
                 node = dict(m)
                 node["id"] = nid
                 node["degree"] = max(int(node.get("degree", 0)), int(raw_deg.get(nid, 0)))
                 node["layer"] = _classify_workspace_layer(nid, str(node.get("layer", "chat")))
                 node["graph_kind"] = "memory"
                 mem_nodes.append(node)
-            mem_edges = [dict(e) for e in raw_bundle.get("_edges", [])]
+            mem_edges = [
+                dict(e)
+                for e in raw_bundle.get("_edges", [])
+                if not str(e.get("source", "")).startswith("ast:") and not str(e.get("target", "")).startswith("ast:")
+            ]
 
             if project or (layer and layer != "all"):
                 allowed = {
@@ -392,23 +467,50 @@ def create_web_router(
         ast_nodes: list[dict[str, Any]] = []
         ast_edges: list[dict[str, Any]] = []
         claim_refs: list[dict[str, Any]] = []
-        if kind in {"code", "unified"} and _is_file_db(db_path) and pid:
+        if kind in {"code", "unified"} and _is_file_db(db_path) and (kind == "code" or layer in {"all", "code"}):
             try:
                 CodeGraphStore(db_path)
                 conn = mm.store.conn
                 kind_filter = "('file','class','function','module')" if include_symbols else "('file')"
-                raw_nodes = conn.execute(
-                    f"SELECT node_id, kind, path, name, sha, lang FROM ws_code_nodes "
-                    f"WHERE project_id=? AND kind IN {kind_filter} ORDER BY path, kind, name",
-                    (pid,),
-                ).fetchall()
-                node_set = set()
+                with mm.store._write_lock:
+                    if project:
+                        raw_nodes = conn.execute(
+                            f"SELECT project_id, node_id, kind, path, name, sha, lang FROM ws_code_nodes "
+                            f"WHERE project_id=? AND kind IN {kind_filter} ORDER BY path, kind, name",
+                            (project,),
+                        ).fetchall()
+                        raw_edges = conn.execute(
+                            "SELECT project_id, src, dst, kind FROM ws_code_edges WHERE project_id=?",
+                            (project,),
+                        ).fetchall()
+                        raw_refs = conn.execute(
+                            "SELECT project_id, fact_id, node_id, reason FROM ws_claim_refs WHERE project_id=?",
+                            (project,),
+                        ).fetchall()
+                    else:
+                        raw_nodes = conn.execute(
+                            f"SELECT project_id, node_id, kind, path, name, sha, lang FROM ws_code_nodes "
+                            f"WHERE kind IN {kind_filter} ORDER BY project_id, path, kind, name"
+                        ).fetchall()
+                        raw_edges = conn.execute(
+                            "SELECT project_id, src, dst, kind FROM ws_code_edges"
+                        ).fetchall()
+                        raw_refs = conn.execute(
+                            "SELECT project_id, fact_id, node_id, reason FROM ws_claim_refs"
+                        ).fetchall()
+                node_set: set[tuple[str, str]] = set()
+                ast_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+                distinct_projs = {str(r["project_id"]) for r in raw_nodes}
+                multi_proj = not project and (len(distinct_projs) > 1 or len(entries) > 1)
                 for r in raw_nodes:
-                    nid = f"ast:{r['node_id']}"
-                    node_set.add(str(r["node_id"]))
-                    ast_nodes.append({
+                    r_pid = str(r["project_id"])
+                    raw_nid = str(r["node_id"])
+                    nid = f"ast:{r_pid}:{raw_nid}" if multi_proj else f"ast:{raw_nid}"
+                    node_set.add((r_pid, raw_nid))
+                    item = {
                         "id": nid,
-                        "raw_node_id": str(r["node_id"]),
+                        "raw_node_id": raw_nid,
+                        "project_id": r_pid,
                         "label": str(r["path"]) if r["kind"] == "file" else str(r["name"]),
                         "path": str(r["path"]),
                         "kind": str(r["kind"]),
@@ -421,33 +523,30 @@ def create_web_router(
                         "cascade_count": 0,
                         "historical_count": 0,
                         "degree": 0,
-                    })
+                    }
+                    ast_nodes.append(item)
+                    ast_by_key[(r_pid, raw_nid)] = item
 
-                raw_edges = conn.execute(
-                    "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=?",
-                    (pid,),
-                ).fetchall()
                 for e in raw_edges:
-                    if str(e["src"]) in node_set and str(e["dst"]) in node_set:
+                    r_pid = str(e["project_id"])
+                    s_key = (r_pid, str(e["src"]))
+                    d_key = (r_pid, str(e["dst"]))
+                    if s_key in node_set and d_key in node_set:
                         ast_edges.append({
-                            "source": f"ast:{e['src']}",
-                            "target": f"ast:{e['dst']}",
+                            "source": ast_by_key[s_key]["id"],
+                            "target": ast_by_key[d_key]["id"],
                             "type": str(e["kind"]),
                             "status": "ACTIVE",
                             "confidence": "EXTRACTED",
                             "graph_kind": "code",
                         })
 
-                raw_refs = conn.execute(
-                    "SELECT fact_id, node_id, reason FROM ws_claim_refs WHERE project_id=?",
-                    (pid,),
-                ).fetchall()
                 facts_by_id = {f["fact_id"]: f for f in mm.store.list_facts()}
-                ast_by_raw = {n["raw_node_id"]: n for n in ast_nodes}
                 for rr in raw_refs:
                     fact = facts_by_id.get(str(rr["fact_id"]))
                     if fact is None:
                         continue
+                    target_ast = ast_by_key.get((str(rr["project_id"]), str(rr["node_id"])))
                     claim_refs.append({
                         "fact_id": str(rr["fact_id"]),
                         "node_id": str(rr["node_id"]),
@@ -456,7 +555,6 @@ def create_web_router(
                         "value": str(fact["value"]),
                         "reason": str(rr["reason"]),
                     })
-                    target_ast = ast_by_raw.get(str(rr["node_id"]))
                     if target_ast is not None:
                         target_ast["facts"].append(fact)
                         if fact["status"] == "ACTIVE":
@@ -482,12 +580,30 @@ def create_web_router(
             linked_pairs = {
                 (e["source"], e["target"]) for e in mem_bundle["edges"]
             } | {(e["target"], e["source"]) for e in mem_bundle["edges"]}
-            for n in mem_bundle["nodes"]:
+            for n in list(mem_bundle["nodes"]):
                 nid = n["id"]
                 parsed = parse_subject(nid)
                 if parsed and parsed.kind == "project" and parsed.local:
                     root_id = f"project:{parsed.owner_id}"
+                    if root_id not in present_ids and layer in {"all", "config"}:
+                        present_ids.add(root_id)
+                        mem_bundle["nodes"].append({
+                            "id": root_id,
+                            "label": parsed.owner_id,
+                            "layer": "config",
+                            "cluster": parsed.owner_id,
+                            "graph_kind": "memory",
+                            "facts": [],
+                            "active_count": 0,
+                            "historical_count": 0,
+                            "disputed_count": 0,
+                            "cascade_count": 0,
+                            "degree": 0,
+                            "summary": f"Project hub: {parsed.owner_id}",
+                        })
                     if root_id in present_ids and (nid, root_id) not in linked_pairs:
+                        linked_pairs.add((root_id, nid))
+                        linked_pairs.add((nid, root_id))
                         mem_bundle["edges"].append({
                             "source": root_id,
                             "target": nid,
@@ -634,11 +750,25 @@ def create_web_router(
         return mm.history(subject=subject, predicate=predicate, scope_ctx=ctx)
 
     @router.get("/diff")
-    def api_diff(from_time: str, to_time: str, subject: str | None = None) -> dict[str, Any]:
+    def api_diff(
+        from_time: str,
+        to_time: str,
+        subject: str | None = None,
+        project: str | None = None,
+    ) -> dict[str, Any]:
         try:
-            return mm.diff(from_time=from_time, to_time=to_time, subject=subject or None)
+            res = mm.diff(from_time=from_time, to_time=to_time, subject=subject or None)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if project:
+            for key in ("added", "superseded", "newly_disputed", "cascade_invalidated", "retracted", "status_changed"):
+                if isinstance(res.get(key), list):
+                    res[key] = [
+                        item for item in res[key]
+                        if _match_project(str(item.get("entity_id", "")), project)
+                    ]
+        res["project"] = project
+        return res
 
     @router.get("/search")
     def api_search(
@@ -715,7 +845,17 @@ def create_web_router(
         if entry is None:
             raise HTTPException(status_code=404, detail=f"Unknown project {pid!r}")
         proj_dir = _resolve_proj_dir(ws, entry)
-        proj_cfg = load_project(proj_dir, ws.root if ws else None)
+        if proj_dir is None or not proj_dir.is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Project directory for {entry.project_id!r} could not be resolved on disk",
+            )
+        if _is_file_db(db_path):
+            try:
+                ProjectRegistry(db_path).set_meta(f"project_root:{entry.project_id}", str(proj_dir))
+            except Exception:
+                pass
+        proj_cfg = _load_proj_cfg(ws, proj_dir)
         ignore = proj_cfg.ignore if proj_cfg else DEFAULT_IGNORE
         cg = CodeGraphStore(db_path)
         stats = cg.build_project(entry.project_id, proj_dir, ignore, full_rebuild=True)
@@ -725,23 +865,83 @@ def create_web_router(
     @router.get("/verify")
     def api_verify(project: str | None = None) -> dict[str, Any]:
         ws, entries = _projects()
-        pid = project or (entries[0].project_id if len(entries) == 1 else None)
-        entry = next((e for e in entries if e.project_id == pid), None)
-        if entry is None:
+        if project:
+            entry = next((e for e in entries if e.project_id == project), None)
+            if entry is None:
+                raise HTTPException(status_code=404, detail=f"Unknown project {project!r}")
+            targets = [entry]
+        else:
+            targets = list(entries)
+
+        open_disputes = len(mm.list_disputes().get("disputes", []))
+        if project:
+            open_disputes = len(
+                [
+                    d
+                    for d in mm.list_disputes().get("disputes", [])
+                    if any(_match_project(str(c.get("entity", "")), project) for c in d.get("claims", []))
+                ]
+            )
+
+        if not targets:
             return {
-                "project_id": pid,
+                "project_id": project,
                 "ok": True,
                 "commit_stale": False,
                 "drifts": [],
                 "injections": [],
-                "open_disputes": len(mm.list_disputes().get("disputes", [])),
+                "open_disputes": open_disputes,
                 "unmapped_predicates": [],
             }
-        proj_dir = _resolve_proj_dir(ws, entry)
-        proj_cfg = load_project(proj_dir, ws.root if ws else None)
-        ignore = proj_cfg.ignore if proj_cfg else DEFAULT_IGNORE
-        rep = verify_project(proj_dir, entry.project_id, mm, ignore=ignore, last_commit=entry.last_commit)
-        return rep.as_dict()
+
+        all_drifts: list[dict[str, Any]] = []
+        all_injections: list[dict[str, Any]] = []
+        unmapped: set[str] = set()
+        warnings: list[str] = []
+        any_stale = False
+        head: str | None = None
+        last_commit: str | None = None
+        verified_count = 0
+
+        for entry in targets:
+            proj_dir = _resolve_proj_dir(ws, entry)
+            if proj_dir is None or not proj_dir.is_dir():
+                warnings.append(
+                    f"Project directory for {entry.project_id!r} could not be resolved locally (rel_path={entry.rel_path!r})."
+                )
+                continue
+            if _is_file_db(db_path):
+                try:
+                    ProjectRegistry(db_path).set_meta(f"project_root:{entry.project_id}", str(proj_dir))
+                except Exception:
+                    pass
+            proj_cfg = _load_proj_cfg(ws, proj_dir)
+            ignore = proj_cfg.ignore if proj_cfg else DEFAULT_IGNORE
+            rep = verify_project(proj_dir, entry.project_id, mm, ignore=ignore, last_commit=entry.last_commit)
+            verified_count += 1
+            if len(targets) == 1:
+                head = rep.head
+                last_commit = rep.last_commit
+            any_stale = any_stale or rep.commit_stale
+            unmapped.update(rep.unmapped_predicates)
+            rep_d = rep.as_dict()
+            all_drifts.extend(rep_d["drifts"])
+            all_injections.extend(rep_d["injections"])
+
+        error_msg = warnings[0] if (len(targets) == 1 and verified_count == 0 and warnings) else None
+        return {
+            "project_id": project or (targets[0].project_id if len(targets) == 1 else None),
+            "ok": (not all_drifts and not all_injections and not any_stale and error_msg is None),
+            "head": head,
+            "last_commit": last_commit,
+            "commit_stale": any_stale,
+            "drifts": all_drifts,
+            "injections": all_injections,
+            "open_disputes": open_disputes,
+            "unmapped_predicates": sorted(unmapped),
+            "error": error_msg,
+            "warnings": warnings,
+        }
 
     @router.post("/update")
     def api_update(
@@ -758,12 +958,33 @@ def create_web_router(
         if entry is None:
             raise HTTPException(status_code=404, detail=f"Unknown project {pid!r}")
         proj_dir = _resolve_proj_dir(ws, entry)
-        proj_cfg = load_project(proj_dir, ws.root if ws else None)
+        if proj_dir is None or not proj_dir.is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Project directory for {entry.project_id!r} could not be resolved on disk",
+            )
+        proj_cfg = _load_proj_cfg(ws, proj_dir)
         ignore = proj_cfg.ignore if proj_cfg else DEFAULT_IGNORE
         from memorymesh.scan.emit import MemoryMeshGateway
 
         reg = ProjectRegistry(db_path)
-        rep = update_project(proj_dir, entry.project_id, ignore, gateway=MemoryMeshGateway(mm), registry=reg)
+        bf_commits = req.backfill_history
+        if bf_commits == 0 and gitinfo.is_repo(proj_dir):
+            has_hist = any(
+                f.get("status") == "HISTORICAL" and _match_project(str(f.get("entity_id", "")), entry.project_id)
+                for f in mm.store.list_facts()
+            )
+            if not has_hist:
+                bf_commits = 30
+        rep = update_project(
+            proj_dir,
+            entry.project_id,
+            ignore,
+            gateway=MemoryMeshGateway(mm),
+            registry=reg,
+            force=req.force,
+            backfill_history=bf_commits,
+        )
         return {
             "ok": not rep.errors,
             "project_id": rep.project_id,
@@ -785,7 +1006,30 @@ def create_web_router(
             disputes = [
                 d for d in disputes if any(_match_project(str(c.get("entity", "")), project) for c in d.get("claims", []))
             ]
-        return {"disputes": disputes, "review_queue": bundle.get("review_queue", [])}
+        unmapped_counts: dict[str, dict[str, Any]] = {}
+        for f in mm.store.list_facts():
+            pred = str(f.get("predicate") or "")
+            if not pred.startswith("unmapped:"):
+                continue
+            if project and not _match_project(str(f.get("entity_id") or ""), project):
+                continue
+            clean_name = pred[len("unmapped:"):]
+            slot = unmapped_counts.setdefault(
+                clean_name,
+                {
+                    "predicate": pred,
+                    "name": clean_name,
+                    "count": 0,
+                    "inferred_type": mm._predicate_registry.resolve(pred).value_type,
+                    "sample_value": str(f.get("value") or "")[:80],
+                },
+            )
+            slot["count"] += 1
+        return {
+            "disputes": disputes,
+            "review_queue": bundle.get("review_queue", []),
+            "unmapped_predicates": sorted(unmapped_counts.values(), key=lambda x: (-x["count"], x["name"])),
+        }
 
     @router.post("/disputes/resolve")
     def api_resolve_dispute(
@@ -899,7 +1143,14 @@ def create_web_router(
     def api_ask(req: AskRequest) -> dict[str, Any]:
         ws, entries = _projects()
         pid = req.project or (entries[0].project_id if len(entries) == 1 else None)
-        res = mm.ask(question=req.question, agent_id=req.agent_id, conversation_history=req.conversation_history, session_id=req.session_id)
+        s_ctx = _scope_for(ws, entries, pid, scope=req.scope if req.project else "all")
+        res = mm.ask(
+            question=req.question,
+            agent_id=req.agent_id,
+            conversation_history=req.conversation_history,
+            session_id=req.session_id,
+            scope_ctx=s_ctx,
+        )
         parsed = res.get("parsed") or {}
         if parsed.get("intent") == "impact" and parsed.get("target_file") and pid and _is_file_db(db_path):
             try:
@@ -933,14 +1184,26 @@ def create_web_router(
         if not _is_file_db(db_path) or ws is None or not entries:
             raise HTTPException(status_code=400, detail="Context preview requires an initialized workspace project")
         pid = req.project or entries[0].project_id
-        loc = locate(path=str(ws.root), project_id=pid)
+        entry = next((e for e in entries if e.project_id == pid), None)
+        if entry is not None:
+            proj_dir = resolve_entry_dir(ws, db_path, entry)
+            loc = Located(
+                ws=Workspace(root=proj_dir, workspace_id=ws.workspace_id),
+                db_path=Path(db_path),
+                projects=entries,
+                project=dataclasses.replace(entry, rel_path="."),
+                start=proj_dir,
+            )
+        else:
+            loc = locate(path=str(ws.root), project_id=pid)
         ctx = build_context(loc, query=req.query, budget_tokens=req.budget_tokens, scope=req.scope, mesh=mm)
         return ctx.as_dict()
 
     @router.get("/wiki")
     def api_wiki(project: str | None = None) -> dict[str, Any]:
         ws, entries = _projects()
-        all_facts = mm.store.list_facts()
+        all_facts_raw = mm.store.list_facts()
+        all_facts = list(all_facts_raw)
         if project:
             pid_low = project.strip().lower()
             all_facts = [
@@ -963,7 +1226,32 @@ def create_web_router(
         except Exception:
             pass
 
+        def _confidence_label(status: str, src_cls: str | None, conf: Any) -> str:
+            if status == "DISPUTED":
+                return "Disputed"
+            if src_cls in {"SYSTEM_OF_RECORD", "VERIFIED_TOOL", "AUTHORITATIVE_USER", "DOCUMENT"}:
+                return "Verified"
+            if src_cls in {"UNVERIFIED_CHAT", "EXTERNAL_UNTRUSTED"} or (isinstance(conf, (int, float)) and conf < 0.55):
+                return "Needs review"
+            return "Inferred"
+
+        def _human_pred(p: Any) -> str:
+            s = str(p or "").strip()
+            if s.lower().startswith("unmapped:"):
+                s = s[len("unmapped:"):]
+            return s.replace("_", " ")
+
+        def _proj_of_ent(ent_id: str) -> str | None:
+            ps = parse_subject(ent_id)
+            if ps and ps.kind == "project":
+                return ps.owner_id
+            return None
+
         pages_by_entity: dict[str, dict[str, Any]] = {}
+        collapsed_configs_by_proj: dict[str, list[dict[str, Any]]] = {}
+        collapsed_config_seen: dict[str, set[tuple[str, str]]] = {}
+        collapsed_config_fact_ids: dict[str, set[str]] = {}
+
         for f in all_facts:
             raw_ent = str(f.get("entity_id") or "").strip()
             if not raw_ent:
@@ -981,6 +1269,7 @@ def create_web_router(
                 ent,
                 {
                     "entity_id": ent,
+                    "project_id": _proj_of_ent(ent),
                     "title": ent.split("/", 1)[-1] if ent.startswith("project:") else ent,
                     "kind": "project" if ent.startswith("project:") else ("code" if ent.startswith("code:") else "entity"),
                     "active_facts": [],
@@ -993,20 +1282,35 @@ def create_web_router(
             )
             st = str(f.get("status", ""))
             pred = str(f.get("predicate", ""))
+            raw_pred = f"{raw_ent.split('/', 1)[1]}" if (raw_ent != ent and "/" in raw_ent) else pred
+            clean_pred = raw_pred[len("unmapped:"):] if raw_pred.lower().startswith("unmapped:") else raw_pred
+            q_txt, s_id, s_cls = claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))
             entry = {
                 "fact_id": f.get("fact_id"),
-                "predicate": f"{raw_ent.split('/', 1)[1]}" if (raw_ent != ent and "/" in raw_ent) else pred,
+                "predicate": clean_pred,
                 "value": f.get("value"),
                 "status": st,
                 "confidence": f.get("confidence"),
+                "confidence_label": _confidence_label(st, s_cls, f.get("confidence")),
                 "trust": f.get("trust"),
                 "valid_from": f.get("valid_from"),
                 "valid_to": f.get("valid_to"),
                 "context": f.get("context") or {},
-                "quote": f.get("quote") or (claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))[0]),
-                "source_id": claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))[1],
-                "source_class": claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))[2],
+                "quote": f.get("quote") or q_txt,
+                "source_id": s_id,
+                "source_class": s_cls,
             }
+            if raw_ent != ent and st == "ACTIVE":
+                p_owner = _proj_of_ent(ent)
+                if p_owner:
+                    fid_str = str(entry.get("fact_id") or "")
+                    if fid_str:
+                        collapsed_config_fact_ids.setdefault(p_owner, set()).add(fid_str)
+                    dedupe_key = (str(entry.get("predicate") or ""), str(entry.get("value") or "").strip())
+                    seen_cfg = collapsed_config_seen.setdefault(p_owner, set())
+                    if dedupe_key not in seen_cfg:
+                        seen_cfg.add(dedupe_key)
+                        collapsed_configs_by_proj.setdefault(p_owner, []).append(entry)
             if st == "DISPUTED":
                 page["disputes"].append(entry)
             elif st == "HISTORICAL":
@@ -1021,23 +1325,81 @@ def create_web_router(
                 else:
                     page["active_facts"].append(entry)
 
+        def _clean_readme_excerpt(raw_md: str, limit: int = 2400) -> str:
+            txt = re.sub(r"<!--.*?-->", "", raw_md, flags=re.S)
+            txt = re.sub(r"<(?:img|br|hr|source|meta|link)\b[^>]*>", " ", txt, flags=re.I)
+            txt = re.sub(
+                r"<h([1-6])\b[^>]*>(.*?)</h\1>",
+                lambda m: f"\n{'#' * int(m.group(1))} {m.group(2).strip()}\n",
+                txt,
+                flags=re.I | re.S,
+            )
+            txt = re.sub(r"</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*)?>", "", txt)
+            txt = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", "", txt)
+            txt = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", txt)
+            txt = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", txt)
+            txt = html.unescape(txt)
+            in_code = False
+            cleaned_lines: list[str] = []
+            blank_run = 0
+            for raw_ln in txt.splitlines():
+                if raw_ln.strip().startswith("```"):
+                    in_code = not in_code
+                    cleaned_lines.append(raw_ln.strip())
+                    blank_run = 0
+                    continue
+                ln = raw_ln.rstrip() if in_code else raw_ln.strip()
+                if not ln:
+                    blank_run += 1
+                    if blank_run <= 1 and cleaned_lines:
+                        cleaned_lines.append("")
+                else:
+                    blank_run = 0
+                    cleaned_lines.append(ln)
+            return "\n".join(cleaned_lines).strip()[:limit]
+
         # Attach linked README / code summary for connected projects
         project_readmes: dict[str, str] = {}
-        if ws is not None:
-            for e in entries:
-                readme_path = ws.root / e.rel_path / "README.md"
-                if readme_path.is_file():
-                    try:
-                        project_readmes[f"project:{e.project_id}"] = readme_path.read_text(encoding="utf-8")[:1200]
-                    except OSError:
-                        pass
+        for e in entries:
+            proj_dir = _resolve_proj_dir(ws, e)
+            if proj_dir is None:
+                continue
+            readme_path = proj_dir / "README.md"
+            if readme_path.is_file():
+                try:
+                    project_readmes[f"project:{e.project_id}"] = _clean_readme_excerpt(
+                        readme_path.read_text(encoding="utf-8", errors="ignore")
+                    )
+                except OSError:
+                    pass
 
-        pages = []
+        # Build entity relationship links across active facts for clickable navigation
+        ent_by_local: dict[str, str] = {}
+        for ent_key in pages_by_entity:
+            loc_name = ent_key.split("/", 1)[-1] if "/" in ent_key else ent_key
+            ent_by_local[loc_name.strip().lower()] = ent_key
+        outgoing_rels: dict[str, list[dict[str, str]]] = {}
+        incoming_rels: dict[str, list[dict[str, str]]] = {}
+        for ent_key, pg in pages_by_entity.items():
+            for af in pg["active_facts"]:
+                target_key = ent_by_local.get(str(af.get("value") or "").strip().lower())
+                if target_key and target_key != ent_key:
+                    outgoing_rels.setdefault(ent_key, []).append({
+                        "predicate": _human_pred(af["predicate"]),
+                        "target_id": target_key,
+                        "target_title": pages_by_entity[target_key]["title"],
+                    })
+                    incoming_rels.setdefault(target_key, []).append({
+                        "predicate": _human_pred(af["predicate"]),
+                        "source_id": ent_key,
+                        "source_title": pg["title"],
+                    })
+
+        memory_pages: list[dict[str, Any]] = []
         for ent, page in sorted(pages_by_entity.items(), key=lambda kv: (-len(kv[1]["active_facts"]) - len(kv[1]["disputes"]), kv[0])):
-            if ent in project_readmes:
+            if ent in project_readmes and project_readmes[ent]:
                 page["readme_excerpt"] = project_readmes[ent]
 
-            # Pull optional host-agent-authored wiki_article separately from attribute table
             agent_art = None
             filtered_active = []
             for af in page["active_facts"]:
@@ -1048,12 +1410,11 @@ def create_web_router(
             page["active_facts"] = filtered_active
             page["agent_article"] = agent_art
 
-            # Synthesize a crisp, living narrative paragraph directly from verified memory state
             parts: list[str] = []
             title = page["title"]
             if page["active_facts"]:
                 highlights = ", ".join(
-                    f"{f['predicate'].replace('_', ' ')} is {f['value']}"
+                    f"{_human_pred(f['predicate'])} is {f['value']}"
                     + (f" ({','.join(f'{k}={v}' for k, v in (f.get('context') or {}).items())})" if f.get("context") else "")
                     for f in page["active_facts"][:4]
                 )
@@ -1062,7 +1423,7 @@ def create_web_router(
                 parts.append(f"{title} is tracked in MemoryMesh with no uncontested active attributes right now.")
 
             if page["disputes"]:
-                d_vals = " vs. ".join(f"{d['value']} ({d['predicate']})" for d in page["disputes"][:3])
+                d_vals = " vs. ".join(f"{d['value']} ({_human_pred(d['predicate'])})" for d in page["disputes"][:3])
                 parts.append(
                     f"Attention: there are {len(page['disputes'])} conflicting claims awaiting resolution ({d_vals})."
                 )
@@ -1072,14 +1433,14 @@ def create_web_router(
             if page["historical_facts"]:
                 h0 = page["historical_facts"][0]
                 parts.append(
-                    f"Historically, {h0['predicate'].replace('_', ' ')} was {h0['value']} "
+                    f"Historically, {_human_pred(h0['predicate'])} was {h0['value']} "
                     f"({str(h0.get('valid_from') or '')[:10]} to {str(h0.get('valid_to') or 'superseded')[:10]}), "
                     f"with {len(page['historical_facts'])} archived transition(s) preserved for time-travel."
                 )
             if page["cascade_warnings"]:
                 c0 = page["cascade_warnings"][0]
                 parts.append(
-                    f"Dependency cascade alert: {c0['predicate']}={c0['value']} was automatically invalidated after a premise change."
+                    f"Dependency cascade alert: {_human_pred(c0['predicate'])}={c0['value']} was automatically invalidated after a premise change."
                 )
 
             page["narrative"] = " ".join(parts)
@@ -1089,111 +1450,339 @@ def create_web_router(
                 f"{len(page['disputes'])} disputes · "
                 f"{len(page['historical_facts'])} historical"
             )
-            pages.append(page)
+            page["category"] = "memory"
+            page["relationships"] = {
+                "outgoing": outgoing_rels.get(ent, []),
+                "incoming": incoming_rels.get(ent, []),
+            }
+            memory_pages.append(page)
 
-        for pg in pages:
-            pg["category"] = "memory"
+        # Auto-generate Overview + Detailed Code Subsystem Wiki pages from ws_code_nodes / ws_code_edges
+        overview_pages: list[dict[str, Any]] = []
+        subsystem_pages: list[dict[str, Any]] = []
+        target_projects = [e for e in entries if (not project or e.project_id == project)]
 
-        # Auto-generate categorized Code Subsystem Wiki pages from ws_code_nodes / ws_code_edges
-        pid_for_code = project or (entries[0].project_id if len(entries) == 1 else None)
-        if _is_file_db(db_path) and pid_for_code:
+        if _is_file_db(db_path) and target_projects:
             try:
                 CodeGraphStore(db_path)
                 conn = mm.store.conn
-                c_nodes = conn.execute(
-                    "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=?",
-                    (pid_for_code,),
-                ).fetchall()
-                c_edges = conn.execute(
-                    "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','references')",
-                    (pid_for_code,),
-                ).fetchall()
 
                 def _subsys_key(rel: str) -> str:
-                    parts = rel.split("/")
+                    parts = rel.replace("\\", "/").split("/")
                     if len(parts) == 1:
                         return "root"
-                    if parts[0] in {"src", "backend"} and len(parts) >= 3:
+                    if parts[0] in {"src", "backend", "frontend"} and len(parts) >= 3:
                         return f"{parts[0]}/{parts[1]}"
                     return parts[0]
 
-                subsys_files: dict[str, list[dict[str, Any]]] = {}
-                subsys_syms: dict[str, list[dict[str, str]]] = {}
-                file_to_subsys: dict[str, str] = {}
-                file_sym_counts: dict[str, int] = {}
-
-                for r in c_nodes:
-                    rel = str(r["path"])
-                    sk = _subsys_key(rel)
-                    if r["kind"] == "file":
-                        file_to_subsys[str(r["node_id"])] = sk
-                        subsys_files.setdefault(sk, []).append(
-                            {"path": rel, "name": str(r["name"]), "lang": str(r["lang"])}
-                        )
-                    else:
-                        file_sym_counts[rel] = file_sym_counts.get(rel, 0) + 1
-                        subsys_syms.setdefault(sk, []).append(
-                            {"kind": str(r["kind"]), "name": str(r["name"]), "path": rel, "lang": str(r["lang"])}
-                        )
-
-                out_links: dict[str, set[str]] = {}
-                in_links: dict[str, set[str]] = {}
-                for e in c_edges:
-                    s_sub = file_to_subsys.get(str(e["src"]))
-                    d_sub = file_to_subsys.get(str(e["dst"]))
-                    if s_sub and d_sub and s_sub != d_sub:
-                        out_links.setdefault(s_sub, set()).add(d_sub)
-                        in_links.setdefault(d_sub, set()).add(s_sub)
-
-                for sk, flist in sorted(subsys_files.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                    if len(flist) == 0:
+                for proj_entry in target_projects:
+                    pid_code = proj_entry.project_id
+                    c_nodes = conn.execute(
+                        "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=?",
+                        (pid_code,),
+                    ).fetchall()
+                    c_edges = conn.execute(
+                        "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=?",
+                        (pid_code,),
+                    ).fetchall()
+                    if not c_nodes:
                         continue
-                    flist_sorted = sorted(flist, key=lambda x: x["path"])
-                    for fitem in flist_sorted:
-                        fitem["symbols"] = file_sym_counts.get(fitem["path"], 0)
-                    syms = subsys_syms.get(sk, [])
-                    langs = sorted({fitem["lang"] for fitem in flist_sorted})
-                    top_files = ", ".join(f["name"] for f in flist_sorted[:5])
-                    top_syms = ", ".join(s["name"] for s in syms[:6])
-                    imports_from = sorted(out_links.get(sk, set()))
-                    used_by = sorted(in_links.get(sk, set()))
 
-                    narr = f"`{sk}/` contains {len(flist_sorted)} source file(s) ({', '.join(langs)})"
-                    if top_files:
-                        narr += f", including {top_files}"
-                    narr += "."
-                    if top_syms:
-                        narr += f" Key defined symbols include {top_syms} ({len(syms)} total indexed symbols)."
-                    if imports_from:
-                        narr += f" Depends on: {', '.join(imports_from[:6])}."
-                    if used_by:
-                        narr += f" Imported by: {', '.join(used_by[:6])}."
+                    subsys_files: dict[str, list[dict[str, Any]]] = {}
+                    subsys_syms: dict[str, list[dict[str, Any]]] = {}
+                    file_to_subsys: dict[str, str] = {}
+                    file_sym_counts: dict[str, int] = {}
+                    node_out_deg: dict[str, int] = {}
+                    node_in_deg: dict[str, int] = {}
+                    file_out_targets: dict[str, set[str]] = {}
+                    file_in_sources: dict[str, set[str]] = {}
 
-                    pages.append(
+                    for e in c_edges:
+                        src_id = str(e["src"])
+                        dst_id = str(e["dst"])
+                        ek = str(e["kind"])
+                        node_out_deg[src_id] = node_out_deg.get(src_id, 0) + 1
+                        node_in_deg[dst_id] = node_in_deg.get(dst_id, 0) + 1
+                        if ek in {"imports", "references"}:
+                            file_out_targets.setdefault(src_id, set()).add(dst_id)
+                            file_in_sources.setdefault(dst_id, set()).add(src_id)
+
+                    for r in c_nodes:
+                        nid = str(r["node_id"])
+                        rel = str(r["path"]).replace("\\", "/")
+                        sk = _subsys_key(rel)
+                        file_to_subsys[nid] = sk
+                        if r["kind"] == "file":
+                            subsys_files.setdefault(sk, []).append(
+                                {
+                                    "node_id": nid,
+                                    "path": rel,
+                                    "name": str(r["name"]),
+                                    "lang": str(r["lang"]),
+                                    "out_edges": len(file_out_targets.get(nid, set())),
+                                    "in_edges": len(file_in_sources.get(nid, set())),
+                                    "is_test": ("test" in rel.lower().split("/")[-1]) or ("/tests/" in f"/{rel.lower()}"),
+                                }
+                            )
+                        else:
+                            file_sym_counts[rel] = file_sym_counts.get(rel, 0) + 1
+                            subsys_syms.setdefault(sk, []).append(
+                                {
+                                    "node_id": nid,
+                                    "kind": str(r["kind"]),
+                                    "name": str(r["name"]),
+                                    "path": rel,
+                                    "lang": str(r["lang"]),
+                                    "in_deg": node_in_deg.get(nid, 0),
+                                    "out_deg": node_out_deg.get(nid, 0),
+                                    "score": node_in_deg.get(nid, 0) * 2 + node_out_deg.get(nid, 0),
+                                }
+                            )
+
+                    out_links: dict[str, dict[str, int]] = {}
+                    in_links: dict[str, dict[str, int]] = {}
+                    for e in c_edges:
+                        if str(e["kind"]) not in {"imports", "calls", "references", "inherits"}:
+                            continue
+                        s_sub = file_to_subsys.get(str(e["src"]))
+                        d_sub = file_to_subsys.get(str(e["dst"]))
+                        if s_sub and d_sub and s_sub != d_sub:
+                            out_links.setdefault(s_sub, {})[d_sub] = out_links.get(s_sub, {}).get(d_sub, 0) + 1
+                            in_links.setdefault(d_sub, {})[s_sub] = in_links.get(d_sub, {}).get(s_sub, 0) + 1
+
+                    # Map project-scoped memory beliefs for cross-linking into overview & subsystems
+                    proj_mem_pages = [p for p in memory_pages if p.get("project_id") == pid_code]
+                    proj_all_facts = [af for p in proj_mem_pages for af in p.get("active_facts", [])]
+                    total_files = sum(len(v) for v in subsys_files.values())
+                    total_syms = sum(len(v) for v in subsys_syms.values())
+                    lang_counts: dict[str, int] = {}
+                    for fl in subsys_files.values():
+                        for fi in fl:
+                            lg = fi["lang"] or "unknown"
+                            lang_counts[lg] = lang_counts.get(lg, 0) + 1
+
+                    # Top subsystem architecture diagram for Overview
+                    ranked_subs = sorted(subsys_files.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+                    top_sub_names = [sk for sk, _ in ranked_subs[:12]]
+                    ov_diag_nodes = [
                         {
-                            "entity_id": f"subsystem:{pid_for_code}:{sk}",
-                            "title": f"{sk}/" if sk != "root" else "Repository Root",
-                            "kind": "subsystem",
-                            "category": "subsystem",
-                            "summary": f"{len(flist_sorted)} files · {len(syms)} symbols · {', '.join(langs)}",
-                            "narrative": narr,
-                            "agent_article": None,
-                            "source_files": flist_sorted[:40],
-                            "key_symbols": syms[:24],
-                            "wiring": {"imports": imports_from, "imported_by": used_by},
-                            "active_facts": [],
+                            "id": f"subsystem:{pid_code}:{sk}",
+                            "label": f"{sk}/" if sk != "root" else "root/",
+                            "files": len(subsys_files[sk]),
+                            "symbols": len(subsys_syms.get(sk, [])),
+                            "role": "core" if (len(in_links.get(sk, {})) >= len(out_links.get(sk, {}))) else "caller",
+                        }
+                        for sk in top_sub_names
+                    ]
+                    ov_diag_edges = []
+                    top_sub_set = set(top_sub_names)
+                    for s_sub, targets in out_links.items():
+                        if s_sub not in top_sub_set:
+                            continue
+                        for d_sub, cnt in sorted(targets.items(), key=lambda kv: -kv[1])[:5]:
+                            if d_sub in top_sub_set:
+                                ov_diag_edges.append({
+                                    "source": f"subsystem:{pid_code}:{s_sub}",
+                                    "target": f"subsystem:{pid_code}:{d_sub}",
+                                    "count": cnt,
+                                })
+
+                    lang_summary = ", ".join(f"{k} ({v})" for k, v in sorted(lang_counts.items(), key=lambda kv: -kv[1])[:6])
+                    ov_narrative = (
+                        f"{proj_entry.name} (`{pid_code}`) indexes {total_files} source files and {total_syms} symbols "
+                        f"across {len(subsys_files)} subsystems ({lang_summary}), paired with {len(proj_all_facts)} verified memory beliefs."
+                    )
+                    proj_root_page = pages_by_entity.get(f"project:{pid_code}")
+                    cfg_fact_ids = collapsed_config_fact_ids.get(pid_code, set())
+                    root_active_facts = [
+                        af for af in (proj_root_page["active_facts"] if proj_root_page else [])
+                        if str(af.get("fact_id") or "") not in cfg_fact_ids
+                    ]
+                    overview_pages.append(
+                        {
+                            "entity_id": f"overview:{pid_code}",
+                            "project_id": pid_code,
+                            "title": f"{proj_entry.name} Overview",
+                            "kind": "overview",
+                            "category": "overview",
+                            "summary": f"{total_files} files · {total_syms} symbols · {len(subsys_files)} subsystems · {len(proj_all_facts)} beliefs",
+                            "narrative": ov_narrative,
+                            "last_scan_at": proj_entry.last_scan_at,
+                            "last_commit": proj_entry.last_commit,
+                            "diagram": {
+                                "title": "Repository Architecture & Subsystem Call Flow",
+                                "caption": "Arrows point from caller/importer to callee. Hover a box to trace dependencies; click to open its subsystem page.",
+                                "nodes": ov_diag_nodes,
+                                "edges": ov_diag_edges,
+                            },
+                            "subsystem_index": [
+                                {
+                                    "entity_id": f"subsystem:{pid_code}:{sk}",
+                                    "title": f"{sk}/" if sk != "root" else "Repository Root",
+                                    "files": len(fl),
+                                    "symbols": len(subsys_syms.get(sk, [])),
+                                    "langs": sorted({x["lang"] for x in fl}),
+                                }
+                                for sk, fl in ranked_subs
+                            ],
+                            "config_facts": collapsed_configs_by_proj.get(pid_code, [])[:35],
+                            "readme_excerpt": project_readmes.get(f"project:{pid_code}"),
+                            "active_facts": root_active_facts,
                             "proposals": [],
                             "decisions": [],
-                            "disputes": [],
-                            "historical_facts": [],
+                            "disputes": proj_root_page["disputes"] if proj_root_page else [],
+                            "historical_facts": proj_root_page["historical_facts"] if proj_root_page else [],
                             "cascade_warnings": [],
                         }
                     )
+
+                    # Build rich detailed Subsystem pages
+                    for sk, flist in ranked_subs:
+                        if not flist:
+                            continue
+                        flist_sorted = sorted(flist, key=lambda x: (-x["in_edges"] - x["out_edges"], x["path"]))
+                        for fitem in flist_sorted:
+                            fitem["symbols"] = file_sym_counts.get(fitem["path"], 0)
+                        syms_sorted = sorted(
+                            subsys_syms.get(sk, []),
+                            key=lambda s: (-int(s.get("score", 0)), s["path"], s["name"]),
+                        )
+                        langs = sorted({fitem["lang"] for fitem in flist_sorted})
+                        imports_from = sorted(out_links.get(sk, {}).keys())
+                        used_by = sorted(in_links.get(sk, {}).keys())
+                        test_files = [f for f in flist_sorted if f.get("is_test")]
+                        impl_files = [f for f in flist_sorted if not f.get("is_test")]
+                        hub_files = [f["name"] for f in impl_files[:5]]
+
+                        narr = (
+                            f"`{sk}/` spans {len(flist_sorted)} source file(s) ({', '.join(langs)}) and defines "
+                            f"{len(syms_sorted)} indexed symbols ({len(test_files)} test file(s))."
+                        )
+                        if hub_files:
+                            narr += f" Core entrypoints & load-bearing modules include {', '.join(hub_files)}."
+                        if imports_from:
+                            narr += f" Outbound dependencies reach {', '.join(imports_from[:6])}."
+                        if used_by:
+                            narr += f" Imported upstream by {', '.join(used_by[:6])}."
+
+                        # Cross-link memory facts mentioning this subsystem or its filenames
+                        sk_tokens = {tok for tok in re.split(r"[^a-z0-9]+", sk.lower()) if len(tok) >= 4}
+                        file_names_low = {f["name"].lower() for f in flist_sorted[:25]}
+                        related_mem: list[dict[str, Any]] = []
+                        for p in proj_mem_pages:
+                            if p["entity_id"] == f"project:{pid_code}":
+                                continue
+                            for af in p.get("active_facts", []):
+                                blob = f"{p['title']} {af.get('predicate')} {af.get('value')} {af.get('quote') or ''}".lower()
+                                if any(fn in blob for fn in file_names_low) or any(tok in blob for tok in sk_tokens):
+                                    related_mem.append({**af, "entity_title": p["title"]})
+
+                        # Build Call-Flow / Wiring Diagram for this subsystem
+                        diag_nodes = [{
+                            "id": f"subsystem:{pid_code}:{sk}",
+                            "label": f"{sk}/" if sk != "root" else "root/",
+                            "files": len(flist_sorted),
+                            "symbols": len(syms_sorted),
+                            "role": "focus",
+                        }]
+                        diag_edges = []
+                        for imp in imports_from[:6]:
+                            tid = f"subsystem:{pid_code}:{imp}"
+                            diag_nodes.append({
+                                "id": tid,
+                                "label": f"{imp}/",
+                                "files": len(subsys_files.get(imp, [])),
+                                "symbols": len(subsys_syms.get(imp, [])),
+                                "role": "foundation",
+                            })
+                            diag_edges.append({"source": f"subsystem:{pid_code}:{sk}", "target": tid, "count": out_links[sk][imp]})
+                        for caller in used_by[:6]:
+                            if caller == sk:
+                                continue
+                            cid_node = f"subsystem:{pid_code}:{caller}"
+                            if not any(n["id"] == cid_node for n in diag_nodes):
+                                diag_nodes.append({
+                                    "id": cid_node,
+                                    "label": f"{caller}/",
+                                    "files": len(subsys_files.get(caller, [])),
+                                    "symbols": len(subsys_syms.get(caller, [])),
+                                    "role": "caller",
+                                })
+                            diag_edges.append({"source": cid_node, "target": f"subsystem:{pid_code}:{sk}", "count": in_links[sk][caller]})
+
+                        diag_title = f"{sk}/ Dependency & Call Flow"
+                        diag_caption = "Arrows point from importer to imported subsystem. Click any connected subsystem to navigate."
+                        if not diag_edges:
+                            # Intra-subsystem call/import flow between top functions/files in this subsystem
+                            intra_counts: dict[tuple[str, str], int] = {}
+                            node_meta: dict[str, tuple[str, str]] = {
+                                str(r["node_id"]): (str(r["name"]), str(r["kind"])) for r in c_nodes
+                            }
+                            for e in c_edges:
+                                ek = str(e["kind"])
+                                if ek not in {"calls", "imports"}:
+                                    continue
+                                s_id, d_id = str(e["src"]), str(e["dst"])
+                                if s_id != d_id and file_to_subsys.get(s_id) == sk and file_to_subsys.get(d_id) == sk:
+                                    intra_counts[(s_id, d_id)] = intra_counts.get((s_id, d_id), 0) + 1
+                            top_intra = sorted(intra_counts.items(), key=lambda kv: (-kv[1], kv[0][0]))[:8]
+                            if top_intra:
+                                diag_nodes = []
+                                seen_intra: set[str] = set()
+                                for (s_id, d_id), cnt in top_intra:
+                                    for nid_i, role_i in ((s_id, "caller"), (d_id, "foundation")):
+                                        if nid_i not in seen_intra:
+                                            seen_intra.add(nid_i)
+                                            nm, kd = node_meta.get(nid_i, (nid_i.split(":")[-1], "code"))
+                                            diag_nodes.append({
+                                                "id": nid_i,
+                                                "label": nm,
+                                                "files": 1,
+                                                "symbols": node_in_deg.get(nid_i, 0) + node_out_deg.get(nid_i, 0),
+                                                "role": "core" if node_in_deg.get(nid_i, 0) >= 2 else role_i,
+                                            })
+                                    diag_edges.append({"source": s_id, "target": d_id, "count": cnt})
+                                diag_title = f"{sk}/ Internal Call & Import Flow"
+                                diag_caption = "Arrows point from caller/importer to callee inside this subsystem. Click a node to inspect in Graph Explorer."
+
+                        subsystem_pages.append(
+                            {
+                                "entity_id": f"subsystem:{pid_code}:{sk}",
+                                "project_id": pid_code,
+                                "title": f"{sk}/" if sk != "root" else "Repository Root",
+                                "kind": "subsystem",
+                                "category": "subsystem",
+                                "summary": f"{len(flist_sorted)} files · {len(syms_sorted)} symbols · {', '.join(langs)}",
+                                "narrative": narr,
+                                "last_scan_at": proj_entry.last_scan_at,
+                                "last_commit": proj_entry.last_commit,
+                                "agent_article": None,
+                                "source_files": flist_sorted[:60],
+                                "test_files": test_files[:25],
+                                "key_symbols": syms_sorted[:30],
+                                "wiring": {"imports": imports_from, "imported_by": used_by},
+                                "diagram": {
+                                    "title": diag_title,
+                                    "caption": diag_caption,
+                                    "nodes": diag_nodes,
+                                    "edges": diag_edges,
+                                } if diag_edges else None,
+                                "related_memory": related_mem[:15],
+                                "active_facts": [],
+                                "proposals": [],
+                                "decisions": [],
+                                "disputes": [],
+                                "historical_facts": [],
+                                "cascade_warnings": [],
+                            }
+                        )
             except Exception:
                 pass
 
+        pages = overview_pages + subsystem_pages + memory_pages
         return {
             "workspace_id": ws.workspace_id if ws else None,
+            "projects": [{"project_id": e.project_id, "name": e.name} for e in entries],
             "total_pages": len(pages),
             "pages": pages,
         }
@@ -1249,38 +1838,132 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        from memorymesh.scan.init import InitOptions, init_project
+        from memorymesh.scan.emit import MemoryMeshGateway
+        from memorymesh.scan.gitinfo import head_commit
+        from memorymesh.scan.init import InitOptions, _emit_and_commit, init_project
+        from memorymesh.scan.runner import scan_project
+        from memorymesh.workspace import _write_project
 
         _guard_write(authorization, x_agent_id)
         repo_path = Path(req.path).expanduser().resolve()
         if not repo_path.is_dir():
             raise HTTPException(status_code=400, detail=f"Directory not found: {repo_path}")
 
-        try:
-            init_res = init_project(
-                InitOptions(
-                    path=repo_path,
-                    project_name=req.name or repo_path.name,
-                    create_workspace=True,
-                )
-            )
-            cg_stats: dict[str, Any] = {}
+        effective_db = str(db_path) if _is_file_db(db_path) else None
+        ws, _ = _projects()
+        inside_ws = False
+        if ws is not None:
             try:
-                cg = CodeGraphStore(init_res.db_path)
-                cg_stats = cg.build_project(init_res.project_id, repo_path)
+                repo_path.relative_to(ws.root.resolve())
+                inside_ws = True
+            except ValueError:
+                inside_ws = False
+
+        try:
+            display_name = (req.name or "").strip() or repo_path.name
+            if ws is None or inside_ws:
+                init_res = init_project(
+                    InitOptions(
+                        path=repo_path,
+                        name=display_name,
+                        db_path=effective_db,
+                        init_workspace_if_missing=True,
+                        git_history=req.git_history,
+                    ),
+                    mesh=mm,
+                )
+                pid = init_res.project_id
+                out_db = str(init_res.db_path or effective_db or "")
+                files_scanned = len(init_res.scan.files) if init_res.scan is not None else 0
+                claims_stored = init_res.claims_written
+                commits_replayed = init_res.commits_replayed
+                historical_transitions = init_res.historical_transitions
+            else:
+                if effective_db is None:
+                    raise HTTPException(status_code=400, detail="Connecting external repositories requires a file-backed workspace DB")
+                reg = ProjectRegistry(effective_db)
+                existing_cfg = load_project(repo_path, None)
+                pid = existing_cfg.project_id if existing_cfg is not None else slugify(display_name)
+                existing_entry = reg.get(pid)
+                if existing_entry is not None and Path(existing_entry.rel_path).resolve() != repo_path:
+                    pid = slugify(f"{display_name}-{abs(hash(str(repo_path))) % 10000}")
+                ignore = existing_cfg.ignore if existing_cfg is not None else DEFAULT_IGNORE
+                proj = Project(project_id=pid, name=display_name, rel_path=str(repo_path), ignore=ignore)
+                _write_project(repo_path, proj)
+                reg.register(proj, allow_move=True)
+                scan = scan_project(repo_path, pid, ignore=ignore)
+                receipts, _, commits_replayed, historical_transitions = _emit_and_commit(
+                    repo_path,
+                    pid,
+                    scan,
+                    gateway=MemoryMeshGateway(mm),
+                    registry=reg,
+                    commit=head_commit(repo_path),
+                    ignore=ignore,
+                    git_history=req.git_history,
+                )
+                out_db = effective_db
+                files_scanned = len(scan.files)
+                claims_stored = sum(r.claims_written for r in receipts)
+
+            cg_stats: dict[str, Any] = {}
+            if out_db and _is_file_db(out_db):
+                try:
+                    ProjectRegistry(out_db).set_meta(f"project_root:{pid}", str(repo_path))
+                except Exception:
+                    pass
+                try:
+                    cg = CodeGraphStore(out_db)
+                    cg_stats = cg.build_project(pid, repo_path)
+                    cg_stats["linked_claims"] = cg.link_claims(pid, mm.store.list_facts())
+                except Exception:
+                    cg_stats = {}
+            try:
+                mm.sync_vectors()
             except Exception:
-                cg_stats = {}
+                pass
             return {
                 "ok": True,
-                "project_id": init_res.project_id,
+                "project_id": pid,
                 "path": str(repo_path),
-                "db_path": str(init_res.db_path),
-                "files_scanned": init_res.files_scanned,
-                "claims_stored": init_res.claims_stored,
+                "db_path": out_db,
+                "files_scanned": files_scanned,
+                "claims_stored": claims_stored,
+                "commits_replayed": commits_replayed,
+                "historical_transitions": historical_transitions,
                 "codegraph": cg_stats,
             }
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/projects/{project_id}")
+    def api_delete_project(
+        project_id: str,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _guard_write(authorization, x_agent_id)
+        if not _is_file_db(db_path):
+            raise HTTPException(status_code=400, detail="Requires file-backed workspace DB")
+        reg = ProjectRegistry(db_path)
+        removed = reg.remove(project_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Unknown project {project_id!r}")
+        try:
+            with mm.store._write_lock:
+                for tbl in ("ws_code_nodes", "ws_code_edges", "ws_claim_refs"):
+                    try:
+                        mm.store.conn.execute(f"DELETE FROM {tbl} WHERE project_id=?", (project_id,))
+                    except Exception:
+                        pass
+                mm.store.conn.execute("DELETE FROM ws_meta WHERE key=?", (f"project_root:{project_id}",))
+                mm.store.conn.execute("DELETE FROM ws_meta WHERE key=?", (f"mined:{project_id}",))
+                mm.store.conn.commit()
+        except Exception:
+            pass
+        return {"ok": True, "removed": project_id}
 
     @router.post("/aliases/merge")
     def api_merge_alias(
@@ -1317,9 +2000,16 @@ def create_web_router(
         parsed = mm_ans.get("parsed") or {}
         mm_res = mm_ans.get("result") or {}
         mm_beliefs = mm_res.get("primary_beliefs") or []
+        if req.project:
+            mm_beliefs = [
+                b for b in mm_beliefs
+                if _match_project(str(b.get("entity") or b.get("entity_id") or ""), req.project)
+            ]
 
         # 2. Real Naive Append-Only Baseline on the EXACT same DB (ignores status/history/trust/quarantine)
         all_facts = mm.store.list_facts()
+        if req.project:
+            all_facts = [f for f in all_facts if _match_project(str(f.get("entity_id") or ""), req.project)]
         subj = parsed.get("subject")
         pred = parsed.get("predicate")
         q_tokens = [tok for tok in req.question.lower().replace("?", "").split() if len(tok) >= 3]
@@ -1373,19 +2063,78 @@ def create_web_router(
         }
 
     @router.get("/activity")
-    def api_activity(limit: int = Query(default=100, ge=1, le=300)) -> dict[str, Any]:
+    def api_activity(
+        limit: int = Query(default=100, ge=1, le=300),
+        project: str | None = None,
+    ) -> dict[str, Any]:
         import json as _j
-        rows = mm.store.conn.execute(
-            "SELECT event_id, kind, payload, agent_id, recorded_at FROM events ORDER BY seq DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+
+        with mm.store._write_lock:
+            if project:
+                rows = mm.store.conn.execute(
+                    "SELECT event_id, kind, payload, agent_id, recorded_at FROM events ORDER BY seq DESC"
+                ).fetchall()
+            else:
+                rows = mm.store.conn.execute(
+                    "SELECT event_id, kind, payload, agent_id, recorded_at FROM events ORDER BY seq DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+
+        proj_claim_ids: set[str] = set()
+        proj_episode_ids: set[str] = set()
+        if project:
+            if _is_file_db(db_path):
+                try:
+                    for fe in ProjectRegistry(db_path).list_files(project):
+                        if fe.episode_id:
+                            proj_episode_ids.add(str(fe.episode_id))
+                except Exception:
+                    pass
+            parsed_rows: list[tuple[Any, str, dict[str, Any]]] = []
+            for r in rows:
+                kind = str(r["kind"])
+                try:
+                    pl = _j.loads(r["payload"])
+                except Exception:
+                    pl = {}
+                parsed_rows.append((r, kind, pl))
+                if kind == "CLAIM" and _match_project(str(pl.get("subject", "")), project):
+                    cid = str(pl.get("claim_id") or r["event_id"])
+                    proj_claim_ids.add(cid)
+                    if pl.get("episode_id"):
+                        proj_episode_ids.add(str(pl["episode_id"]))
+        else:
+            parsed_rows = []
+            for r in rows:
+                kind = str(r["kind"])
+                try:
+                    pl = _j.loads(r["payload"])
+                except Exception:
+                    pl = {}
+                parsed_rows.append((r, kind, pl))
+
         events_out = []
-        for r in rows:
-            kind = str(r["kind"])
-            try:
-                pl = _j.loads(r["payload"])
-            except Exception:
-                pl = {}
+        for r, kind, pl in parsed_rows:
+            if project:
+                include = False
+                if kind == "CLAIM":
+                    include = _match_project(str(pl.get("subject", "")), project)
+                elif kind == "EPISODE":
+                    ep_key = str(pl.get("episode_id") or r["event_id"])
+                    src_id = str(pl.get("source_id") or "")
+                    include = ep_key in proj_episode_ids or src_id.startswith(f"{project}:")
+                elif kind == "RETRACTION":
+                    tid = str(pl.get("target_id") or "")
+                    include = tid in proj_episode_ids or tid in proj_claim_ids
+                elif kind == "TOMBSTONE":
+                    include = str(pl.get("episode_id") or "") in proj_episode_ids
+                elif kind == "RESOLUTION":
+                    win = str(pl.get("winner_claim_id") or "")
+                    losers = [str(x) for x in (pl.get("loser_claim_ids") or [])]
+                    include = win in proj_claim_ids or any(l in proj_claim_ids for l in losers)
+                if not include:
+                    continue
+
             ep_id = None
             if kind == "CLAIM":
                 summary = f"{pl.get('subject','?')}.{pl.get('predicate','?')} = {pl.get('value','?')} ({pl.get('event_type','STATE')})"
@@ -1411,6 +2160,8 @@ def create_web_router(
                     "episode_id": ep_id,
                 }
             )
+            if len(events_out) >= limit:
+                break
         return {"total": len(events_out), "events": events_out}
 
 
@@ -1554,7 +2305,10 @@ def mount_web_ui(
     @app.get("/", include_in_schema=False)
     def serve_index() -> Any:
         if index_html.is_file():
-            return FileResponse(str(index_html))
+            return FileResponse(
+                str(index_html),
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
         return HTMLResponse(
             "<html><body style='font-family:sans-serif;padding:2rem;color:#00171f'>"
             "<h2>MemoryMesh API is running</h2>"

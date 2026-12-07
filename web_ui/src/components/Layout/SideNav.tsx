@@ -93,7 +93,7 @@ export function SideNav({
       </div>
 
       {clusters.length > 0 && (
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div className="clusters-scroll">
           <p className="rail-label">[clusters ({clusters.length})]</p>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <button
@@ -105,7 +105,7 @@ export function SideNav({
               <span>All clusters</span>
               <span className="mono">{clusters.reduce((a, b) => a + b.count, 0)}</span>
             </button>
-            {clusters.slice(0, 18).map((c) => (
+            {clusters.map((c) => (
               <button
                 key={c.name}
                 type="button"
@@ -116,7 +116,7 @@ export function SideNav({
                   if (mode !== "graph") onSelectMode("graph");
                 }}
               >
-                <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {c.name}
                 </span>
                 <span className="mono">{c.count}</span>
@@ -128,7 +128,7 @@ export function SideNav({
 
       <div
         className="bracket-card corner-marks"
-        style={{ padding: 10, borderRadius: "var(--radius-sm)", marginTop: "auto" }}
+        style={{ padding: 8, borderRadius: "var(--radius-sm)", marginTop: "auto", flexShrink: 0 }}
       >
         <div className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", marginBottom: 4 }}>
           local mcp connect

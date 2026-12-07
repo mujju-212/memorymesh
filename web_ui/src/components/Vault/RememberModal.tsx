@@ -1,5 +1,5 @@
 import { AlertTriangle, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 
 interface RememberModalProps {
@@ -19,6 +19,15 @@ export function RememberModal({ open, project, onClose, onSaved }: RememberModal
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [resultNote, setResultNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -54,7 +63,15 @@ export function RememberModal({ open, project, onClose, onSaved }: RememberModal
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Remember new fact">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Remember new fact"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="modal-panel corner-marks">
         <div className="drawer-header">
           <span style={{ fontWeight: 600 }}>Record Durable Fact</span>

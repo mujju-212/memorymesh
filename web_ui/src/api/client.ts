@@ -84,17 +84,24 @@ export const api = {
       }
     ),
 
-  connectProject: (body: { path: string; name?: string }) =>
+  connectProject: (body: { path: string; name?: string; git_history?: number }) =>
     req<{
       ok: boolean;
       project_id: string;
       path: string;
       files_scanned: number;
       claims_stored: number;
+      commits_replayed?: number;
+      historical_transitions?: number;
       codegraph: Record<string, unknown>;
     }>("/api/projects/connect", {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+
+  deleteProject: (projectId: string) =>
+    req<{ ok: boolean; removed: string }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
     }),
 
   graph: (opts: {
@@ -140,8 +147,8 @@ export const api = {
   history: (subject: string, predicate?: string, project?: string | null) =>
     req<Record<string, unknown>>(`/api/history${qs({ subject, predicate, project })}`),
 
-  diff: (fromTime: string, toTime: string, subject?: string) =>
-    req<Record<string, unknown>>(`/api/diff${qs({ from_time: fromTime, to_time: toTime, subject })}`),
+  diff: (fromTime: string, toTime: string, subject?: string, project?: string | null) =>
+    req<Record<string, unknown>>(`/api/diff${qs({ from_time: fromTime, to_time: toTime, subject, project })}`),
 
   search: (q: string, project?: string | null, scope = "project", limit = 20) =>
     req<{ query: string; hits: FactRecord[] }>(`/api/search${qs({ q, project, scope, limit })}`),
@@ -221,8 +228,8 @@ export const api = {
       body: JSON.stringify({ question, project }),
     }),
 
-  activity: (limit = 100) =>
-    req<{ total: number; events: Record<string, unknown>[] }>(`/api/activity${qs({ limit })}`),
+  activity: (limit = 100, project?: string | null) =>
+    req<{ total: number; events: Record<string, unknown>[] }>(`/api/activity${qs({ limit, project })}`),
 
   ask: (question: string, project?: string | null, sessionId?: string | null) =>
     req<Record<string, unknown>>("/api/ask", {

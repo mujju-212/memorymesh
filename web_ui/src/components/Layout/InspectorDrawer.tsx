@@ -159,7 +159,7 @@ export function InspectorDrawer({
                 <div key={f.fact_id} className="bracket-card" style={{ padding: 12, borderRadius: "var(--radius-sm)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                     <span className="mono" style={{ fontWeight: 600, color: "var(--deep-space-blue)" }}>
-                      [{idx + 1}] {f.predicate}
+                      [{idx + 1}] {String(f.predicate || "").replace(/^unmapped:/i, "")}
                     </span>
                     <span className={`pill-badge pill-${f.status}`}>{f.status}</span>
                   </div>
@@ -198,8 +198,40 @@ export function InspectorDrawer({
                 fact_a: { predicate: string; value: string; quote?: string };
                 fact_b: { predicate: string; value: string; quote?: string };
               }> | undefined) ?? [];
+              const evoTimeline = (ans?.evolution_timeline as Array<{
+                entity: string;
+                predicate: string;
+                value: string;
+                status: string;
+                status_reason?: string;
+                valid_from?: string;
+                valid_to?: string | null;
+              }> | undefined) ?? [];
               return (
                 <>
+                  {evoTimeline.length > 0 && (
+                    <div className="bracket-card corner-marks" style={{ padding: 12, borderRadius: "var(--radius-sm)" }}>
+                      <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 8 }}>
+                        EVOLUTION TIMELINE ({evoTimeline.length})
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {evoTimeline.slice(0, 12).map((ev, ei) => (
+                          <div key={ei} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12 }}>
+                            <div style={{ minWidth: 0 }}>
+                              <span className={`pill-badge pill-${ev.status}`} style={{ marginRight: 6 }}>{ev.status}</span>
+                              <span className="mono" style={{ color: "var(--cerulean)" }}>{ev.predicate}</span>
+                              {" = "}
+                              <strong>{ev.value}</strong>
+                            </div>
+                            <span className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)", flexShrink: 0 }}>
+                              {String(ev.valid_from || "").slice(0, 10)}
+                              {ev.valid_to ? ` → ${String(ev.valid_to).slice(0, 10)}` : ""}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {rewrite?.rewritten && (
                     <div
                       className="bracket-card"
@@ -283,8 +315,8 @@ export function InspectorDrawer({
                             </div>
                             <div style={{ fontSize: 12, color: "#78350f", marginBottom: 4 }}>{sc.reason}</div>
                             <div className="mono" style={{ fontSize: 11, color: "var(--ink-black)" }}>
-                              • {sc.fact_a.predicate} = <strong>{sc.fact_a.value}</strong>
-                              <br />• {sc.fact_b.predicate} = <strong>{sc.fact_b.value}</strong>
+                              • {String(sc.fact_a.predicate || "").replace(/^unmapped:/i, "")} = <strong>{sc.fact_a.value}</strong>
+                              <br />• {String(sc.fact_b.predicate || "").replace(/^unmapped:/i, "")} = <strong>{sc.fact_b.value}</strong>
                             </div>
                           </div>
                         ))}
@@ -330,7 +362,7 @@ export function InspectorDrawer({
                       </span>
                     </div>
                     <div style={{ margin: "6px 0", fontSize: 13 }}>
-                      <span className="mono" style={{ color: "var(--cerulean)" }}>{h.predicate}:</span>{" "}
+                      <span className="mono" style={{ color: "var(--cerulean)" }}>{String(h.predicate || "").replace(/^unmapped:/i, "")}:</span>{" "}
                       <strong>{h.value}</strong>
                     </div>
                     {h.quote && <div className="quote-box">{h.quote}</div>}

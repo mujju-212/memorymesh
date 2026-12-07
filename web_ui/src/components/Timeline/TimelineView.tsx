@@ -27,12 +27,13 @@ export function TimelineView({ project, onExplainFact }: TimelineViewProps) {
   const runDiff = () => {
     setErr(null);
     api
-      .diff(fromTime, toTime)
+      .diff(fromTime, toTime, undefined, project)
       .then(setDiffRes)
       .catch((e) => setErr(String(e)));
   };
 
   useEffect(() => {
+    setDiffRes(null);
     runTimeTravel();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project]);
@@ -49,27 +50,27 @@ export function TimelineView({ project, onExplainFact }: TimelineViewProps) {
       {err && <div className="pill-badge pill-REJECTED" style={{ marginBottom: 12 }}>{err}</div>}
 
       <div className="grid-cards" style={{ marginBottom: 18 }}>
-        <div className="bracket-card corner-marks" style={{ padding: 14 }}>
+        <div className="bracket-card corner-marks" style={{ padding: 14, minWidth: 0 }}>
           <div className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", marginBottom: 8 }}>
             POINT-IN-TIME SNAPSHOT
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-            <input className="input-ctl mono" value={asOf} onChange={(e) => setAsOf(e.target.value)} placeholder="as_of (ISO UTC)" />
-            <input className="input-ctl mono" value={knownAt} onChange={(e) => setKnownAt(e.target.value)} placeholder="known_at (ISO UTC)" />
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 8, marginBottom: 10 }}>
+            <input className="input-ctl mono" style={{ minWidth: 0, width: "100%" }} value={asOf} onChange={(e) => setAsOf(e.target.value)} placeholder="as_of (ISO UTC)" />
+            <input className="input-ctl mono" style={{ minWidth: 0, width: "100%" }} value={knownAt} onChange={(e) => setKnownAt(e.target.value)} placeholder="known_at (ISO UTC)" />
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button type="button" className="btn btn-primary" onClick={runTimeTravel}>Replay Snapshot</button>
             <button type="button" className="btn" onClick={() => { setAsOf(""); setKnownAt(""); }}>Reset Now</button>
           </div>
         </div>
 
-        <div className="bracket-card" style={{ padding: 14 }}>
+        <div className="bracket-card" style={{ padding: 14, minWidth: 0 }}>
           <div className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", marginBottom: 8 }}>
             BELIEF DIFF (FROM -&gt; TO)
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-            <input className="input-ctl mono" value={fromTime} onChange={(e) => setFromTime(e.target.value)} />
-            <input className="input-ctl mono" value={toTime} onChange={(e) => setToTime(e.target.value)} />
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 8, marginBottom: 10 }}>
+            <input className="input-ctl mono" style={{ minWidth: 0, width: "100%" }} value={fromTime} onChange={(e) => setFromTime(e.target.value)} />
+            <input className="input-ctl mono" style={{ minWidth: 0, width: "100%" }} value={toTime} onChange={(e) => setToTime(e.target.value)} />
           </div>
           <button type="button" className="btn btn-sky" onClick={runDiff}>Compute Diff</button>
         </div>

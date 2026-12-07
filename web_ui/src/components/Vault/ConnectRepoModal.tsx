@@ -1,5 +1,5 @@
 import { FolderGit2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 
 export interface ConnectRepoModalProps {
@@ -14,6 +14,15 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const submit = async () => {
@@ -22,8 +31,12 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
     setStatus(null);
     try {
       const res = await api.connectProject({ path: repoPath.trim(), name: name.trim() || undefined });
+      const histMsg =
+        (res.commits_replayed ?? 0) > 0
+          ? `, replayed ${res.commits_replayed} commits (${res.historical_transitions ?? 0} historical transitions)`
+          : "";
       setStatus(
-        `Connected '${res.project_id}': scanned ${res.files_scanned} files, stored ${res.claims_stored} claims.`
+        `Connected '${res.project_id}': scanned ${res.files_scanned} files, stored ${res.claims_stored} claims${histMsg}.`
       );
       onSuccess();
       setTimeout(() => {
@@ -41,6 +54,12 @@ export function ConnectRepoModal({ open, onClose, onSuccess }: ConnectRepoModalP
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Connect local repository"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       style={{
         position: "fixed",
         inset: 0,

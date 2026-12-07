@@ -146,10 +146,10 @@ const FAQS = [
 ];
 
 const SAMPLE_PROMPTS = [
-  "Which backend does CampusConnect currently use?",
-  "What python version was Server A running in prod in Jan 2026?",
+  "Which framework and database does the backend currently use?",
+  "What dependencies or architecture decisions changed recently?",
   "Show unresolved disputes and conflicting sources",
-  "Where did Rahul work on 2026-02-01?",
+  "Ask about any file, symbol, or verified belief in your workspace…",
 ];
 
 export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }: LandingPageProps) {
@@ -188,14 +188,16 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
       {bannerOpen && (
         <div
           style={{
+            position: "relative",
             background: "#00171f",
             color: "rgba(255,255,255,0.88)",
             borderBottom: "1px solid rgba(0,168,232,0.22)",
-            padding: "8px 16px",
+            padding: "8px 40px 8px 16px",
             display: "flex",
+            flexWrap: "wrap",
             alignItems: "center",
             justifyContent: "center",
-            gap: 12,
+            gap: "6px 12px",
             fontSize: 12,
           }}
         >
@@ -259,18 +261,8 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           borderBottom: "1px solid rgba(0, 168, 232, 0.2)",
         }}
       >
-        <div
-          style={{
-            maxWidth: 1160,
-            margin: "0 auto",
-            padding: "12px 24px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 16,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10, color: "#fff", fontWeight: 700, fontSize: 16 }}>
+        <div className="mm-landing-header-inner">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, color: "#fff", fontWeight: 700, fontSize: 16, flexShrink: 0 }}>
             <span
               style={{
                 width: 30,
@@ -289,7 +281,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             </span>
           </div>
 
-          <nav style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <nav className="mm-landing-nav" aria-label="Landing navigation">
             {[
               { href: "#how-it-works", label: "How it works" },
               { href: "#features", label: "Features" },
@@ -299,6 +291,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               <a
                 key={item.href}
                 href={item.href}
+                className="mm-landing-anchor"
                 style={{
                   color: "rgba(255,255,255,0.8)",
                   textDecoration: "none",
@@ -306,6 +299,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                   padding: "5px 12px",
                   borderRadius: 6,
                   border: "1px solid rgba(255,255,255,0.1)",
+                  whiteSpace: "nowrap",
                 }}
               >
                 {item.label}
@@ -326,6 +320,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 5,
+                whiteSpace: "nowrap",
               }}
             >
               <BookOpen size={13} /> Docs
@@ -333,6 +328,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             <button
               type="button"
               onClick={() => onEnterExplorer(undefined, "sync")}
+              className="mm-landing-sync-btn"
               style={{
                 background: "transparent",
                 color: "rgba(255,255,255,0.88)",
@@ -345,16 +341,17 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 5,
+                whiteSpace: "nowrap",
               }}
             >
               <Cloud size={13} /> Connect &amp; Sync
             </button>
           </nav>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="mm-landing-actions">
             {apiOnline && (
               <span
-                className="mono"
+                className="mono mm-landing-stats"
                 style={{
                   fontSize: 11,
                   color: "#7dd3fc",
@@ -365,6 +362,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 6,
+                  whiteSpace: "nowrap",
                 }}
               >
                 <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#00a8e8" }} />
@@ -386,6 +384,8 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 6,
+                whiteSpace: "nowrap",
+                flexShrink: 0,
               }}
             >
               Open Workspace <ArrowRight size={14} />

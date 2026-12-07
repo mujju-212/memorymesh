@@ -32,33 +32,35 @@ export function QueryBar({ onSubmitQuery, loading }: QueryBarProps) {
   };
 
   return (
-    <form className="query-dock" onSubmit={handleSubmit} role="search" aria-label="Search or ask MemoryMesh">
-      <Search size={15} style={{ color: "var(--cerulean)", marginLeft: 4, flexShrink: 0 }} />
-      <input
-        ref={inputRef}
-        type="search"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="Ask memory or search facts… (/)"
-        aria-label="MemoryMesh query input"
-      />
-      <div className="pill-group" role="group" aria-label="Query mode">
-        {(["hybrid", "ask", "context"] as QueryKind[]).map((k) => (
-          <button
-            key={k}
-            type="button"
-            className="seg-btn mono"
-            aria-pressed={kind === k}
-            onClick={() => setKind(k)}
-          >
-            {k === "hybrid" ? "Hybrid" : k === "ask" ? "Ask" : "Context"}
-          </button>
-        ))}
-      </div>
-      <button type="submit" className="btn btn-primary" disabled={loading || !text.trim()}>
-        <span>{loading ? "..." : "Run"}</span>
-        <ArrowRight size={13} />
-      </button>
-    </form>
+    <div className="query-dock-wrap">
+      <form className="query-dock" onSubmit={handleSubmit} role="search" aria-label="Search or ask MemoryMesh">
+        <Search size={15} style={{ color: "var(--cerulean)", marginLeft: 4, flexShrink: 0 }} />
+        <input
+          ref={inputRef}
+          type="search"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Ask memory or search facts… (/)"
+          aria-label="MemoryMesh query input"
+        />
+        <div className="pill-group" role="group" aria-label="Query mode">
+          {(["hybrid", "ask", "context"] as QueryKind[]).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className="seg-btn mono"
+              aria-pressed={kind === k}
+              onClick={() => setKind(k)}
+            >
+              {k === "hybrid" ? "Hybrid" : k === "ask" ? "Ask" : "Context"}
+            </button>
+          ))}
+        </div>
+        <button type="submit" className="btn btn-primary" disabled={loading || !text.trim()}>
+          <span>{loading ? "..." : "Run"}</span>
+          <ArrowRight size={13} />
+        </button>
+      </form>
+    </div>
   );
 }

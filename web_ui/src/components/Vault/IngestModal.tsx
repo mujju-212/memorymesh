@@ -1,5 +1,5 @@
 import { MessageSquarePlus, Sparkles, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 
 export interface IngestModalProps {
@@ -20,6 +20,15 @@ export function IngestModal({ open, onClose, onSuccess }: IngestModalProps) {
   const [sourceClass, setSourceClass] = useState("AUTHORITATIVE_USER");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -45,6 +54,12 @@ export function IngestModal({ open, onClose, onSuccess }: IngestModalProps) {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Ingest conversation or transcript"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       style={{
         position: "fixed",
         inset: 0,
@@ -116,7 +131,7 @@ export function IngestModal({ open, onClose, onSuccess }: IngestModalProps) {
           rows={8}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Example: We are building CampusConnect. The production backend currently uses Flask and the database is PostgreSQL."
+          placeholder="Example: Our backend service currently runs on Flask with PostgreSQL and uses JWT authentication."
           className="mono"
           style={{
             width: "100%",

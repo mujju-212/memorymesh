@@ -78,7 +78,7 @@ export function TopBar({
               value={selectedProject ?? ""}
               onChange={(e) => onSelectProject(e.target.value || null)}
             >
-              {projects.length > 1 && <option value="">All projects</option>}
+              <option value="">All projects</option>
               {projects.map((p) => (
                 <option key={p.project_id} value={p.project_id}>
                   {p.project_id}

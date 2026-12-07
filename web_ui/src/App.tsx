@@ -56,6 +56,7 @@ export default function App() {
   const [queryBusy, setQueryBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [askSessionId] = useState(() => `web-${Math.random().toString(36).slice(2, 10)}`);
+  const [pendingFocusNodeId, setPendingFocusNodeId] = useState<string | null>(null);
 
   const reloadAll = async () => {
     setLoading(true);
@@ -63,9 +64,6 @@ export default function App() {
       const ov = await api.overview();
       setApiOnline(true);
       setOverview(ov);
-      if (!selectedProject && ov.projects.length === 1) {
-        setSelectedProject(ov.projects[0].project_id);
-      }
       setRefreshKey((k) => k + 1);
     } catch {
       setApiOnline(false);
@@ -101,7 +99,7 @@ export default function App() {
         includeSymbols,
       })
       .then((res) => alive && setGraphData(res))
-      .catch(() => {})
+      .catch(() => alive && setGraphData(null))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
@@ -142,11 +140,24 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!pendingFocusNodeId || !graphData) return;
+    const found = graphData.nodes.find((n) => n.id === pendingFocusNodeId);
+    if (found) {
+      setDrawer({ kind: "node", node: found });
+      setPendingFocusNodeId(null);
+    }
+  }, [graphData, pendingFocusNodeId]);
+
   const focusNodeById = (nodeId: string) => {
+    setMode("graph");
     const found = graphData?.nodes.find((n) => n.id === nodeId);
     if (found) {
-      setMode("graph");
       setDrawer({ kind: "node", node: found });
+      setPendingFocusNodeId(null);
+    } else {
+      setPendingFocusNodeId(nodeId);
+      setIncludeSymbols(true);
     }
   };
 
@@ -244,7 +255,8 @@ export default function App() {
               Static deploy mode — no local workspace API attached on this origin. Run <code>memorymesh ui</code> locally to inspect live repo graphs &amp; facts.
             </div>
           )}
-          {mode === "graph" && (
+          <div className="stage-body">
+            {mode === "graph" && (
             <GraphCanvas
               data={graphData}
               kind={graphKind}
@@ -265,6 +277,9 @@ export default function App() {
               project={selectedProject}
               refreshKey={refreshKey}
               onOpenDisputes={() => setMode("disputes")}
+              onSelectProject={(pid) => setSelectedProject(pid)}
+              onShowInGraph={focusNodeById}
+              onAskWiki={(q) => void handleQuery(q, "ask")}
             />
           )}
           {mode === "vault" && (
@@ -302,7 +317,7 @@ export default function App() {
 
           {mode === "playground" && <PlaygroundView project={selectedProject} />}
           {mode === "activity" && (
-            <ActivityView refreshKey={refreshKey} editMode={editMode} onMutated={reloadAll} />
+            <ActivityView project={selectedProject} refreshKey={refreshKey} editMode={editMode} onMutated={reloadAll} />
           )}
           {mode === "sync" && (
             <SyncSettingsView
@@ -317,6 +332,7 @@ export default function App() {
               }
             />
           )}
+          </div>
 
           <QueryBar onSubmitQuery={handleQuery} loading={queryBusy} />
         </main>

@@ -86,42 +86,42 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
         </div>
       ) : (
         <div style={{ overflowX: "auto" }}>
-          <table className="data-table">
+          <table className="data-table" style={{ tableLayout: "fixed", width: "100%", minWidth: 0 }}>
             <thead>
               <tr>
-                <th>Entity / Subject</th>
-                <th>Predicate</th>
-                <th>Value</th>
-                <th>Status & Trust</th>
-                <th>Valid From</th>
-                <th>Quote Evidence</th>
-                <th></th>
+                <th style={{ width: "19%" }}>Entity / Subject</th>
+                <th style={{ width: "13%" }}>Predicate</th>
+                <th style={{ width: "16%" }}>Value</th>
+                <th style={{ width: "15%" }}>Status &amp; Trust</th>
+                <th style={{ width: "11%" }}>Valid From</th>
+                <th style={{ width: "16%" }}>Quote Evidence</th>
+                <th style={{ width: "10%" }}></th>
               </tr>
             </thead>
             <tbody>
               {facts.map((f) => (
                 <tr key={f.fact_id}>
-                  <td className="mono" style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
+                  <td className="mono" style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)", overflowWrap: "anywhere", wordBreak: "break-word" }}>
                     {f.entity_id || f.entity}
                   </td>
-                  <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)" }}>{String(f.predicate || "").replace(/^unmapped:/, "")}</td>
-                  <td style={{ fontWeight: 600, maxWidth: 260, wordBreak: "break-word" }}>{f.value}</td>
+                  <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)", overflowWrap: "anywhere", wordBreak: "break-word" }}>{String(f.predicate || "").replace(/^unmapped:/, "")}</td>
+                  <td style={{ fontWeight: 600, overflowWrap: "anywhere", wordBreak: "break-word" }}>{f.value}</td>
                   <td>
                     <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                      <span className={`pill-badge pill-${f.status}`}>{f.status}</span>
+                      <span className={`pill-badge pill-${f.status}`} style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{f.status}</span>
                       {f.source_class && (
-                        <span className={`pill-badge pill-${f.source_class}`}>{f.source_class}</span>
+                        <span className={`pill-badge pill-${f.source_class}`} style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{f.source_class}</span>
                       )}
                     </div>
                   </td>
-                  <td className="mono" style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                    {String(f.valid_from).slice(0, 19).replace("T", " ")}
+                  <td className="mono" style={{ fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
+                    {String(f.valid_from).slice(0, 10)}
                   </td>
-                  <td style={{ maxWidth: 320 }}>
+                  <td style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}>
                     {f.quote ? <div className="quote-box">{f.quote}</div> : <span style={{ color: "var(--text-muted)" }}>—</span>}
                   </td>
                   <td>
-                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
                       <button type="button" className="btn" onClick={() => onExplainFact(f.fact_id)}>
                         Explain
                       </button>

@@ -1983,6 +1983,51 @@
   gap: 6px;
 }
 
+.mm-landing-header-inner {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  box-sizing: border-box;
+}
+
+.mm-landing-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mm-landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 1040px) {
+  .mm-landing-header-inner {
+    padding: 10px 16px;
+    gap: 8px 12px;
+  }
+  .mm-landing-anchor {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .mm-landing-stats,
+  .mm-landing-sync-btn {
+    display: none !important;
+  }
+}
+
 /* ---- Responsive Breakpoints (1440px -> 768px -> 390px) ----------------- */
 
 @media (max-width: 1023px) {

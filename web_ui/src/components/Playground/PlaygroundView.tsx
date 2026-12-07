@@ -1,17 +1,64 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, Scale, ShieldAlert, Sparkles } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { api } from "../../api/client";
+import type { FactRecord } from "../../types/memory";
 
 export interface PlaygroundViewProps {
   project: string | null;
 }
 
-const PRESET_QUESTIONS = [
-  "What framework does QuickCart use?",
-  "What framework did CampusConnect use on 2026-03-02?",
-  "Which backend does CampusConnect currently use?",
-  "What python version was Server A running in prod in Jan 2026?",
-];
+const NOISY_PREDS = new Set(["file_sha256", "file_line_count", "file_status", "file_language"]);
+
+function cleanEntityLabel(raw: string): string {
+  if (raw.startsWith("project:") && raw.includes("/")) {
+    return raw.split("/", 2)[1];
+  }
+  if (raw.startsWith("project:")) {
+    return raw.slice("project:".length);
+  }
+  return raw;
+}
+
+function buildSuggestedQuestions(facts: FactRecord[], disputeEntities: { entity: string; predicate: string }[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (q: string) => {
+    const key = q.toLowerCase();
+    if (!seen.has(key) && out.length < 4) {
+      seen.add(key);
+      out.push(q);
+    }
+  };
+
+  for (const d of disputeEntities) {
+    const ent = cleanEntityLabel(d.entity);
+    const pred = d.predicate.replace(/^unmapped:/i, "").replace(/_/g, " ");
+    if (ent && pred) {
+      add(`What is the current ${pred} for ${ent}?`);
+    }
+  }
+
+  const meaningful = facts.filter((f) => {
+    const p = String(f.predicate || "");
+    return !NOISY_PREDS.has(p) && Boolean(f.entity_id || f.entity);
+  });
+
+  for (const f of meaningful) {
+    if (f.status === "HISTORICAL") {
+      const ent = cleanEntityLabel(String(f.entity_id || f.entity || ""));
+      const pred = String(f.predicate || "").replace(/^unmapped:/i, "").replace(/_/g, " ");
+      if (ent && pred) add(`What ${pred} does ${ent} currently use?`);
+    }
+  }
+
+  for (const f of meaningful) {
+    const ent = cleanEntityLabel(String(f.entity_id || f.entity || ""));
+    const pred = String(f.predicate || "").replace(/^unmapped:/i, "").replace(/_/g, " ");
+    if (ent && pred) add(`What ${pred} does ${ent} use?`);
+  }
+
+  return out;
+}
 
 interface CompareResult {
   question: string;
@@ -28,10 +75,31 @@ interface CompareResult {
 }
 
 export function PlaygroundView({ project }: PlaygroundViewProps) {
-  const [q, setQ] = useState(PRESET_QUESTIONS[0]);
+  const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>([]);
+  const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<CompareResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setRes(null);
+    Promise.all([
+      api.facts({ project, limit: 60 }).catch(() => ({ total: 0, facts: [] as FactRecord[] })),
+      api.disputes(project).catch(() => ({ disputes: [], review_queue: [] })),
+    ]).then(([factsRes, dispRes]) => {
+      if (!alive) return;
+      const dispPairs = (dispRes.disputes ?? []).flatMap((d) =>
+        d.claims.slice(0, 1).map((c) => ({ entity: c.entity, predicate: c.predicate }))
+      );
+      const next = buildSuggestedQuestions(factsRes.facts ?? [], dispPairs);
+      setSuggestedQuestions(next);
+      setQ(next[0] ?? "");
+    });
+    return () => {
+      alive = false;
+    };
+  }, [project]);
 
   const runCompare = async (questionText: string) => {
     const trimmed = questionText.trim();
@@ -67,14 +135,14 @@ export function PlaygroundView({ project }: PlaygroundViewProps) {
           directly against a naive append-only store (zero mocked results).
         </p>
 
-        <form onSubmit={handleSubmit} style={{ display: "flex", gap: 10, marginBottom: 12 }}>
+        <form onSubmit={handleSubmit} style={{ display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Ask a question to compare both engines live…"
+            placeholder="Ask a question about your repository or stored beliefs to compare both engines live…"
             aria-label="Comparison question"
             className="input-ctl"
-            style={{ flex: 1 }}
+            style={{ flex: "1 1 280px", minWidth: 0 }}
           />
           <button type="submit" className="btn btn-primary" disabled={busy || !q.trim()}>
             <span>{busy ? "Running…" : "Compare Live"}</span>
@@ -82,36 +150,41 @@ export function PlaygroundView({ project }: PlaygroundViewProps) {
           </button>
         </form>
 
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 20 }}>
-          {PRESET_QUESTIONS.map((pq) => (
-            <button
-              key={pq}
-              type="button"
-              onClick={() => {
-                setQ(pq);
-                void runCompare(pq);
-              }}
-              className="mono"
-              style={{
-                fontSize: 11,
-                padding: "4px 9px",
-                borderRadius: 6,
-                border: "1px solid var(--border-solid)",
-                background: "var(--white)",
-                color: "var(--deep-space-blue)",
-                cursor: "pointer",
-              }}
-            >
-              <Sparkles size={10} style={{ marginRight: 4, verticalAlign: "middle", color: "var(--fresh-sky)" }} />
-              {pq}
-            </button>
-          ))}
-        </div>
+        {suggestedQuestions.length > 0 && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 20 }}>
+            {suggestedQuestions.map((pq) => (
+              <button
+                key={pq}
+                type="button"
+                onClick={() => {
+                  setQ(pq);
+                  void runCompare(pq);
+                }}
+                className="mono"
+                style={{
+                  fontSize: 11,
+                  padding: "4px 9px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border-solid)",
+                  background: "var(--white)",
+                  color: "var(--deep-space-blue)",
+                  cursor: "pointer",
+                  maxWidth: "100%",
+                  textAlign: "left",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                <Sparkles size={10} style={{ marginRight: 4, verticalAlign: "middle", color: "var(--fresh-sky)" }} />
+                {pq}
+              </button>
+            ))}
+          </div>
+        )}
 
         {err && <div className="pill-badge pill-REJECTED" style={{ marginBottom: 14 }}>{err}</div>}
 
         {res && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18 }}>
             {/* MemoryMesh Column */}
             <section className="bracket-card" style={{ padding: 20, borderColor: "#00a8e8", background: "#ffffff" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>

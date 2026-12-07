@@ -111,22 +111,81 @@ export interface WikiFactEntry {
   value: string;
   status: string;
   confidence?: number;
+  confidence_label?: "Verified" | "Inferred" | "Disputed" | "Needs review" | string;
   trust?: number;
   valid_from?: string;
   valid_to?: string | null;
   context?: Record<string, string>;
   quote?: string;
+  source_id?: string | null;
+  source_class?: string | null;
+  entity_title?: string;
+}
+
+export interface WikiDiagramNode {
+  id: string;
+  label: string;
+  files: number;
+  symbols: number;
+  role: "core" | "caller" | "focus" | "foundation" | string;
+}
+
+export interface WikiDiagramEdge {
+  source: string;
+  target: string;
+  count: number;
+}
+
+export interface WikiDiagram {
+  title: string;
+  caption: string;
+  nodes: WikiDiagramNode[];
+  edges: WikiDiagramEdge[];
+}
+
+export interface WikiSourceFile {
+  node_id?: string;
+  path: string;
+  name: string;
+  lang: string;
+  symbols?: number;
+  out_edges?: number;
+  in_edges?: number;
+  is_test?: boolean;
+}
+
+export interface WikiKeySymbol {
+  node_id?: string;
+  kind: string;
+  name: string;
+  path: string;
+  lang: string;
+  in_deg?: number;
+  out_deg?: number;
+  score?: number;
 }
 
 export interface WikiPage {
   entity_id: string;
+  project_id?: string | null;
   title: string;
   kind: string;
-  category?: "memory" | "subsystem";
+  category?: "overview" | "subsystem" | "memory";
   summary: string;
-  source_files?: { path: string; name: string; lang: string; symbols?: number }[];
-  key_symbols?: { kind: string; name: string; path: string; lang: string }[];
+  last_scan_at?: string | null;
+  last_commit?: string | null;
+  source_files?: WikiSourceFile[];
+  test_files?: WikiSourceFile[];
+  key_symbols?: WikiKeySymbol[];
   wiring?: { imports: string[]; imported_by: string[] };
+  diagram?: WikiDiagram | null;
+  subsystem_index?: { entity_id: string; title: string; files: number; symbols: number; langs: string[] }[];
+  config_facts?: WikiFactEntry[];
+  related_memory?: WikiFactEntry[];
+  relationships?: {
+    outgoing: { predicate: string; target_id: string; target_title: string }[];
+    incoming: { predicate: string; source_id: string; source_title: string }[];
+  };
   narrative?: string;
   agent_article?: string | null;
   readme_excerpt?: string;
@@ -140,6 +199,7 @@ export interface WikiPage {
 
 export interface WikiResponse {
   workspace_id: string | null;
+  projects?: { project_id: string; name: string }[];
   total_pages: number;
   pages: WikiPage[];
 }
@@ -167,6 +227,8 @@ export interface VerifyReport {
   }[];
   open_disputes: number;
   unmapped_predicates: string[];
+  error?: string | null;
+  warnings?: string[];
 }
 
 export interface ImpactResponse {
@@ -207,5 +269,12 @@ export interface DisputesResponse {
     kind: string;
     claim_id: string;
     detail?: Record<string, unknown>;
+  }[];
+  unmapped_predicates?: {
+    predicate: string;
+    name: string;
+    count: number;
+    inferred_type: string;
+    sample_value: string;
   }[];
 }

@@ -367,7 +367,12 @@ export function GraphCanvas({
       setTick((t) => t + 1);
     };
     el.addEventListener("wheel", handleWheel, { passive: false });
-    return () => el.removeEventListener("wheel", handleWheel);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => setTick((t) => t + 1)) : null;
+    if (ro && el.parentElement) ro.observe(el.parentElement);
+    return () => {
+      el.removeEventListener("wheel", handleWheel);
+      ro?.disconnect();
+    };
   }, []);
 
   const toWorld = (clientX: number, clientY: number) => {
@@ -390,24 +395,37 @@ export function GraphCanvas({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0 }}>
       <div className="graph-toolbar">
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0 }}>
           <div className="pill-group" role="group" aria-label="Graph data source">
             {(["unified", "memory", "code"] as GraphKind[]).map((k) => (
-              <button key={k} type="button" className="seg-btn" aria-pressed={kind === k} onClick={() => onChangeKind(k)}>
+              <button
+                key={k}
+                type="button"
+                className="seg-btn"
+                aria-pressed={kind === k}
+                onClick={() => {
+                  onChangeKind(k);
+                  if (k === "code" && layer !== "all" && layer !== "code") {
+                    onChangeLayer("all");
+                  }
+                }}
+              >
                 {k === "unified" ? "Unified" : k === "memory" ? "Memory" : "AST Code"}
               </button>
             ))}
           </div>
 
-          <div className="pill-group" role="group" aria-label="Layer filter">
-            {["all", "code", "config", "doc", "chat"].map((l) => (
-              <button key={l} type="button" className="seg-btn mono" aria-pressed={layer === l} onClick={() => onChangeLayer(l)}>
-                {l}
-              </button>
-            ))}
-          </div>
+          {kind !== "code" && (
+            <div className="pill-group" role="group" aria-label="Layer filter">
+              {["all", "code", "config", "doc", "chat"].map((l) => (
+                <button key={l} type="button" className="seg-btn mono" aria-pressed={layer === l} onClick={() => onChangeLayer(l)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          )}
 
           <button type="button" className="btn" aria-pressed={includeHistorical} onClick={onToggleHistorical}>
             {includeHistorical ? "Historical: On" : "Historical: Off"}
@@ -420,7 +438,7 @@ export function GraphCanvas({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
           <input
             className="input-ctl"
             type="search"
@@ -428,7 +446,7 @@ export function GraphCanvas({
             onChange={(e) => setFilterText(e.target.value)}
             placeholder="Filter nodes..."
             aria-label="Filter graph nodes"
-            style={{ width: 170 }}
+            style={{ width: "min(165px, 100%)", minWidth: 110 }}
           />
           <button type="button" className="btn" onClick={fitCamera} title="Fit graph to view">
             <Maximize2 size={13} /> Fit
@@ -439,7 +457,7 @@ export function GraphCanvas({
       <div className="canvas-wrap blueprint-grid">
         <canvas
           ref={canvasRef}
-          style={{ width: "100%", height: "100%", display: "block", cursor: hoveredId ? "pointer" : "grab" }}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", display: "block", cursor: hoveredId ? "pointer" : "grab" }}
           onMouseDown={(e) => {
             const { x, y } = toWorld(e.clientX, e.clientY);
             const hit = hitTest(x, y);
