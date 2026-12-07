@@ -1,11 +1,43 @@
 """MCP tools for workspace/project awareness. Keep runtime annotations intact for FastMCP."""
 import os
+from pathlib import Path
 from typing import Optional
 
 from memorymesh.context import build_context
 from memorymesh.harness import ops
 from memorymesh.locate import LocateError, NoWorkspace, locate
 from memorymesh.scope_sql import SCOPES
+
+_PKG_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _latest_pkg_mtime() -> float:
+    latest = 0.0
+    for ext in ("*.py", "*.yaml"):
+        for p in _PKG_ROOT.rglob(ext):
+            try:
+                mt = p.stat().st_mtime
+                if mt > latest:
+                    latest = mt
+            except OSError:
+                continue
+    return latest
+
+
+_STARTUP_CODE_MTIME = _latest_pkg_mtime()
+
+
+def code_staleness_info() -> dict:
+    cur = _latest_pkg_mtime()
+    stale = cur > _STARTUP_CODE_MTIME + 0.5
+    return {
+        "code_stale": stale,
+        **(
+            {"restart_hint": "MemoryMesh package files changed on disk since this MCP process started; restart the MCP server to load code changes."}
+            if stale
+            else {}
+        ),
+    }
 
 
 def _enrichment_text(loc, limit: int = 6000) -> Optional[str]:
@@ -85,7 +117,7 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
             loc = locate(path=path, project_id=project)
             if on_workspace is not None:
                 on_workspace(loc.ws.root)
-            return {"ok": True, **ops.project_status(loc)}
+            return {"ok": True, **ops.project_status(loc), **code_staleness_info()}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -94,6 +126,7 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
         project: Optional[str] = None,
         force: bool = False,
         create_workspace: bool = False,
+        git_history: int = 30,
     ) -> dict:
         """Scan the project's structured files (deterministic) and return an enrichment brief: docs you
         should read and summarise with `remember`. create_workspace=true also creates the workspace."""
@@ -118,7 +151,7 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
                 loc, notes = locate(path=path, project_id=project), []
             if on_workspace is not None:
                 on_workspace(loc.ws.root)
-            return _init_payload(loc, ops.init_project(loc, force=force), notes)
+            return _init_payload(loc, ops.init_project(loc, force=force, git_history=git_history), notes)
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -174,10 +207,35 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
                 on_workspace(loc.ws.root)
             mm = MemoryMesh(db_path=str(loc.db_path))
             try:
-                facts_by_id = {f["fact_id"]: f for f in mm.store.list_facts()}
+                facts = mm.store.list_facts()
+                facts_by_id = {f["fact_id"]: f for f in facts}
+                cg = CodeGraphStore(loc.db_path)
+                # Auto-build (or rebuild) code graph if missing or has 0 edges despite Python files
+                with mm.store.conn:
+                    n_cnt = mm.store.conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=?", (loc.project_id,)
+                    ).fetchone()[0]
+                    py_cnt = mm.store.conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=? AND kind='file' AND lang='python'",
+                        (loc.project_id,),
+                    ).fetchone()[0]
+                    e_cnt = mm.store.conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_edges WHERE project_id=? AND kind='imports'", (loc.project_id,)
+                    ).fetchone()[0]
+                if n_cnt == 0 or (py_cnt > 1 and e_cnt == 0):
+                    proj_cfg = None
+                    try:
+                        from memorymesh.workspace import DEFAULT_IGNORE, load_project
+                        proj_cfg = load_project(loc.project_dir, loc.ws.root)
+                        ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE
+                    except Exception:
+                        from memorymesh.workspace import DEFAULT_IGNORE
+                        ignore = DEFAULT_IGNORE
+                    cg.build_project(loc.project_id, loc.project_dir, ignore=ignore)
+                    cg.link_claims(loc.project_id, facts)
             finally:
                 mm.close()
-            rep = CodeGraphStore(loc.db_path).impact(loc.project_id, file_path, facts_by_id=facts_by_id)
+            rep = cg.impact(loc.project_id, file_path, facts_by_id=facts_by_id)
             return {"ok": True, **dataclasses.asdict(rep)}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}

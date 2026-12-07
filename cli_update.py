@@ -92,6 +92,7 @@ def cmd_update(args: argparse.Namespace) -> int:
             registry=reg,
             plan=args.plan,
             force=args.force,
+            backfill_history=int(getattr(args, "backfill_history", 0)),
         )
 
     try:
@@ -201,6 +202,12 @@ def register_update_commands(subparsers) -> None:
     u = proj(subparsers.add_parser("update", help="re-scan the project and update its memory"))
     u.add_argument("--plan", action="store_true", help="show what would change; write nothing")
     u.add_argument("--force", action="store_true", help="skip the up-to-date fast path")
+    u.add_argument(
+        "--backfill-history",
+        type=int,
+        default=0,
+        help="replay up to N recent manifest-changing commits since last scan",
+    )
     u.add_argument("--quiet", action="store_true", help="print nothing unless something failed")
     u.add_argument("--json", action="store_true")
     u.add_argument(

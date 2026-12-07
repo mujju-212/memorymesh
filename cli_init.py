@@ -73,6 +73,8 @@ def _report_to_dict(report: InitReport) -> dict[str, Any]:
         "finding_count": scan.finding_count if scan else 0,
         "claims_written": report.claims_written,
         "duplicates": report.duplicates,
+        "commits_replayed": report.commits_replayed,
+        "historical_transitions": report.historical_transitions,
         "docs": list(report.docs),
         "findings": findings,
         "issues": issues,
@@ -101,6 +103,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         force=bool(getattr(args, "force", False)),
         dry_run=bool(getattr(args, "dry_run", False)),
         max_files=getattr(args, "max_files", None),
+        git_history=int(getattr(args, "git_history", 30)),
     )
     report = init_project(opts)
     scan = report.scan
@@ -175,6 +178,12 @@ def register_init_command(sub: argparse._SubParsersAction) -> None:
         help="Show deterministic scanner predicates and exit",
     )
     p.add_argument("--max-files", type=int, default=None, help="Maximum matched files to scan")
+    p.add_argument(
+        "--git-history",
+        type=int,
+        default=30,
+        help="Replay up to N recent manifest-changing git commits chronologically (0 to disable)",
+    )
     p.add_argument(
         "--brief-file",
         default=None,

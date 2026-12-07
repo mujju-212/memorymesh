@@ -486,21 +486,40 @@ def create_mcp_server(
         hops: int = 2,
         include_historical: bool = False,
         path: str | None = None,
+        project: str | None = None,
     ) -> dict[str, Any]:
-        target_mm, _, _ = _resolve_target(path)
+        target_mm, ws, start_dir = _resolve_target(path)
+        proj_id: str | None = project
+        if proj_id is None and ws is not None:
+            try:
+                proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+            except Exception:
+                proj_id = None
         return target_mm.analyze_graph(
             as_of=as_of,
             layer=layer,
             include_historical=include_historical,
             subject=subject,
             hops=hops,
+            project_id=proj_id,
         )
 
     @server.tool(description="Ask a natural-language question against bi-temporal context-aware memory.")
     @_structured_errors
-    def ask(question: str, path: str | None = None) -> dict[str, Any]:
-        target_mm, _, _ = _resolve_target(path)
-        return target_mm.ask(question=question, agent_id=resolved_agent)
+    def ask(
+        question: str,
+        path: str | None = None,
+        project: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        require_ws = bool(project is not None or scope is not None)
+        target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+        scope_ctx = (
+            _resolve_scope(ws, target_mm, start_dir, project, scope)
+            if (ws is not None and (not explicit_db or path is not None or require_ws))
+            else None
+        )
+        return target_mm.ask(question=question, agent_id=resolved_agent, scope_ctx=scope_ctx)
 
     @server.tool(description="Admin-only: promote an unmapped predicate into the active schema.")
     @_structured_errors

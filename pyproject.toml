@@ -53,7 +53,11 @@ packages = [
     "memorymesh.search",
     "memorymesh.sync",
     "memorymesh.ui",
+    "memorymesh.web_static",
+    "memorymesh.web_static.assets",
 ]
 
 [tool.setuptools.package-data]
 memorymesh = ["config/*.yaml", "capture/snippets/*.md", "web_static/**"]
+"memorymesh.web_static" = ["*"]
+"memorymesh.web_static.assets" = ["*"]

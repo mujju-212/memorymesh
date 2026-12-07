@@ -265,8 +265,8 @@ def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, 
             h / ".claude.json",
         ),
         "antigravity": (
-            h / ".gemini" / "antigravity" / "skills" / "memorymesh" / "SKILL.md",
-            h / ".gemini" / "antigravity" / "mcp_config.json",
+            h / ".gemini" / "config" / "skills" / "memorymesh" / "SKILL.md",
+            h / ".gemini" / "config" / "mcp_config.json",
         ),
         "cursor": (
             h / ".cursor" / "rules" / "memorymesh.mdc",
@@ -274,12 +274,104 @@ def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, 
         ),
         "codex": (
             h / ".codex" / "skills" / "memorymesh" / "SKILL.md",
-            h / ".codex" / "mcp.json",
+            h / ".codex" / "config.toml",
         ),
     }
     if harness not in mapping:
         raise KeyError(harness)
     return mapping[harness]
+
+
+def _render_codex_mcp_toml(entry: dict) -> str:
+    """Render a TOML [mcp_servers.memorymesh] section with valid TOML escaping."""
+    lines = [
+        f"[{ 'mcp_servers.' + MCP_NAME }]",
+        f"command = {json.dumps(str(entry['command']))}",
+        f"args = [{', '.join(json.dumps(str(a)) for a in entry.get('args', []))}]",
+    ]
+    env = entry.get("env") or {}
+    if env:
+        lines.append("")
+        lines.append(f"[{ 'mcp_servers.' + MCP_NAME }.env]")
+        for k, v in sorted(env.items()):
+            lines.append(f"{k} = {json.dumps(str(v))}")
+    return "\n".join(lines) + "\n"
+
+
+def _strip_toml_table(text: str, prefix: str) -> str:
+    """Remove TOML table sections matching `[prefix]` or `[prefix.*]` cleanly."""
+    import re
+
+    out_lines: list[str] = []
+    skip = False
+    hdr_re = re.compile(r"^\s*\[([^\]]+)\]")
+    for ln in text.splitlines():
+        m = hdr_re.match(ln)
+        if m:
+            sec = m.group(1).strip()
+            skip = sec == prefix or sec.startswith(prefix + ".")
+        if not skip:
+            out_lines.append(ln)
+    cleaned = "\n".join(out_lines).rstrip()
+    return (cleaned + "\n\n") if cleaned else ""
+
+
+def merge_codex_toml(
+    existing_text: str | None, entry: dict, overwrite: bool = False
+) -> tuple[str, str]:
+    """Merge `[mcp_servers.memorymesh]` into Codex CLI's `config.toml`."""
+    raw = existing_text or ""
+    existing_table = None
+    if raw.strip():
+        try:
+            import tomllib
+
+            parsed = tomllib.loads(raw)
+            existing_table = (parsed.get("mcp_servers") or {}).get(MCP_NAME)
+        except Exception:
+            if f"[mcp_servers.{MCP_NAME}]" in raw:
+                existing_table = {}
+    if existing_table is not None:
+        if existing_table == entry:
+            return raw, "unchanged"
+        if not overwrite:
+            return raw, "conflict"
+        raw = _strip_toml_table(raw, f"mcp_servers.{MCP_NAME}")
+        status = "updated"
+    else:
+        status = "added"
+        if raw.strip():
+            raw = raw.rstrip() + "\n\n"
+    return raw + _render_codex_mcp_toml(entry), status
+
+
+def _upsert_claude_md(claude_md_path: Path, dry_run: bool = False) -> str:
+    """Add or update MemoryMesh discovery note in ~/.claude/CLAUDE.md without touching other rules."""
+    import re
+
+    start_mark = "<!-- memorymesh:start -->"
+    end_mark = "<!-- memorymesh:end -->"
+    block = (
+        f"{start_mark}\n"
+        "# memorymesh\n"
+        "- **memorymesh** (`~/.claude/skills/memorymesh/SKILL.md`) - Conflict-aware, bi-temporal project memory & code graph (`mcp__memorymesh__*`).\n"
+        "At session start, call `get_context` (or `ask`/`recall`) before assuming architecture or conventions, and call `remember` when decisions or constraints are confirmed.\n"
+        f"{end_mark}"
+    )
+    existing = claude_md_path.read_text("utf-8") if claude_md_path.is_file() else ""
+    pat = re.compile(rf"{re.escape(start_mark)}[\s\S]*?{re.escape(end_mark)}")
+    if pat.search(existing):
+        updated = pat.sub(block, existing)
+        if updated == existing:
+            return "unchanged"
+        status = "updated"
+    else:
+        updated = (existing.rstrip() + "\n\n" + block + "\n") if existing.strip() else (block + "\n")
+        status = "added"
+    if not dry_run:
+        claude_md_path.parent.mkdir(parents=True, exist_ok=True)
+        claude_md_path.write_text(updated, "utf-8")
+    return status
 
 
 def install_global_skill(
@@ -329,15 +421,29 @@ def install_global_skill(
         lines.append(f"installed global skill -> {skill_dest}")
 
     # 3. Merge Global MCP server entry without clobbering other MCP servers
-    existing_mcp = None
-    if mcp_dest.is_file():
-        try:
-            existing_mcp = json.loads(mcp_dest.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            existing_mcp = {}
-    merged, status = merge_mcp_json(existing_mcp, entry, overwrite=overwrite)
-    if status in {"added", "updated"}:
-        mcp_dest.parent.mkdir(parents=True, exist_ok=True)
-        mcp_dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    if mcp_dest.suffix == ".toml":
+        existing_toml = mcp_dest.read_text(encoding="utf-8") if mcp_dest.is_file() else None
+        merged_toml, status = merge_codex_toml(existing_toml, entry, overwrite=overwrite)
+        if status in {"added", "updated"}:
+            mcp_dest.parent.mkdir(parents=True, exist_ok=True)
+            mcp_dest.write_text(merged_toml, encoding="utf-8")
+    else:
+        existing_mcp = None
+        if mcp_dest.is_file():
+            try:
+                existing_mcp = json.loads(mcp_dest.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                existing_mcp = {}
+        merged, status = merge_mcp_json(existing_mcp, entry, overwrite=overwrite)
+        if status in {"added", "updated"}:
+            mcp_dest.parent.mkdir(parents=True, exist_ok=True)
+            mcp_dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     lines.append(f"global MCP config ({status}) -> {mcp_dest}")
+
+    # 4. For Claude Code global setup, register a short instruction block in ~/.claude/CLAUDE.md
+    if harness == "claude-code":
+        h_root = (home_override or Path.home()).resolve()
+        cmd_status = _upsert_claude_md(h_root / ".claude" / "CLAUDE.md", dry_run=dry_run)
+        lines.append(f"global CLAUDE.md note ({cmd_status}) -> {h_root / '.claude' / 'CLAUDE.md'}")
+
     return 0, lines

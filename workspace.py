@@ -150,12 +150,16 @@ def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
     cur = Path(start if start is not None else Path.cwd()).resolve()
     if cur.is_file():
         cur = cur.parent
+    real_home_mm = (Path.home() / MM_DIRNAME).resolve()
+    eff_home_mm = global_home_dir()
     for directory in (cur, *cur.parents):
+        if (directory / MM_DIRNAME).resolve() == real_home_mm and eff_home_mm != real_home_mm:
+            continue
         cfg = directory / MM_DIRNAME / WORKSPACE_FILE
         if cfg.is_file():
             return _load_workspace(directory, cfg)
     # Fallback to central hidden home (~/.memorymesh/workspace.toml) when present
-    home_cfg = global_home_dir() / WORKSPACE_FILE
+    home_cfg = eff_home_mm / WORKSPACE_FILE
     if home_cfg.is_file():
         return _load_workspace(home_cfg.parent.parent, home_cfg)
     return None
@@ -312,6 +316,30 @@ def current_project(
     return best
 
 
+def _db_is_empty(db_path: Path) -> bool:
+    """Return True if an existing SQLite DB has zero events and zero registered projects."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return False
+    try:
+        ev = 0
+        pr = 0
+        try:
+            ev = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+        except sqlite3.Error:
+            pass
+        try:
+            pr = int(conn.execute("SELECT COUNT(*) FROM ws_projects").fetchone()[0])
+        except sqlite3.Error:
+            pass
+        return ev == 0 and pr == 0
+    finally:
+        conn.close()
+
+
 # ----------------------------------------------------------------- db path
 def resolve_db_path(
     explicit: Optional[str],
@@ -325,6 +353,10 @@ def resolve_db_path(
     if env_value:
         return env_value
     if ws is not None:
+        home_mm = global_home_dir(env)
+        if (home_mm / WORKSPACE_FILE).is_file() and (home_mm / DB_FILENAME).is_file():
+            if not ws.db_path.is_file() or (ws.mm_dir.resolve() != home_mm and _db_is_empty(ws.db_path)):
+                return str(home_mm / DB_FILENAME)
         return str(ws.db_path)
     home_mm = global_home_dir(env)
     home_mm.mkdir(parents=True, exist_ok=True)
