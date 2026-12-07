@@ -10,6 +10,7 @@ from memorymesh.scan.scanners.ci import (
 from memorymesh.scan.scanners.docker import (
     is_compose, is_dockerfile, scan_compose, scan_dockerfile)
 from memorymesh.scan.scanners.env_example import is_env_example, scan_env_example
+from memorymesh.scan.scanners.package_json import is_package_json, scan_package_json
 from memorymesh.scan.scanners.pyproject import scan_pyproject
 from memorymesh.scan.scanners.requirements import (
     is_python_version_file, is_requirements_file, scan_python_version, scan_requirements)
@@ -25,6 +26,7 @@ SCANNERS: tuple[Scanner, ...] = (
     Scanner("github_actions", "1", SOURCE_CLASS, is_workflow, scan_github_actions),
     Scanner("makefile", "1", SOURCE_CLASS, is_makefile, scan_makefile),
     Scanner("env_example", "1", SOURCE_CLASS, is_env_example, scan_env_example),
+    Scanner("package_json", "1", SOURCE_CLASS, is_package_json, scan_package_json),
 )
 
 

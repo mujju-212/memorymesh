@@ -286,6 +286,32 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     mm = MemoryMesh(db_path=_db(args))
+    if args.format == "wiki-md":
+        try:
+            out_dir = Path(args.out or "./memorymesh_wiki")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            facts = mm.store.list_facts()
+            by_ent: dict[str, list[dict]] = {}
+            for f in facts:
+                by_ent.setdefault(str(f["entity_id"]), []).append(f)
+            index_lines = ["# MemoryMesh Knowledge Wiki\n", f"Exported {len(by_ent)} entity pages.\n"]
+            for ent, flist in sorted(by_ent.items()):
+                safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in ent).strip("_") or "entity"
+                index_lines.append(f"- [[{safe_name}|{ent}]] ({len(flist)} beliefs)")
+                lines = [f"# {ent}\n"]
+                for sec_title, st_name in [("Open Conflicts", "DISPUTED"), ("Active Verified Beliefs", "ACTIVE"), ("Historical / Superseded", "HISTORICAL")]:
+                    subset = [f for f in flist if f["status"] == st_name]
+                    if subset:
+                        lines.append(f"## {sec_title}")
+                        for item in subset:
+                            lines.append(f"- **{item['predicate']}**: `{item['value']}` ({item['status']})")
+                        lines.append("")
+                (out_dir / f"{safe_name}.md").write_text("\n".join(lines), encoding="utf-8")
+            (out_dir / "INDEX.md").write_text("\n".join(index_lines) + "\n", encoding="utf-8")
+            print(f"Exported {len(by_ent)} Obsidian/Markdown wiki pages to {out_dir}")
+            return 0
+        finally:
+            mm.close()
     try:
         out = mm.export_graph(
             fmt=args.format,
@@ -553,9 +579,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subject", default=None)
     p.set_defaults(func=cmd_diff)
 
+    p_watch = sub.add_parser("watch", help="Watch a project folder and auto-sync memory + code graph on changes")
+    p_watch.add_argument("--path", default=".", help="project path (default: cwd)")
+    p_watch.add_argument("--project", default=None, help="project id")
+    p_watch.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
+    p_watch.add_argument("--once", action="store_true", help="run one watch check cycle and exit")
+    p_watch.add_argument("--max-cycles", type=int, default=0, help="optional max poll cycles")
+    p_watch.set_defaults(func=cmd_watch)
+
     p = sub.add_parser("export", help="Export memory graph (json, mermaid, graphml, html)")
     add_db(p)
-    p.add_argument("--format", default="json", choices=["json", "mermaid", "graphml", "html"])
+    p.add_argument("--format", default="json", choices=["json", "mermaid", "graphml", "html", "wiki-md"])
     p.add_argument("--subject", default=None)
     p.add_argument("--as-of", default=None, help="Optional bi-temporal as_of ISO timestamp (HTML export)")
     p.add_argument("--include-historical", action="store_true", help="Include historical facts/edges in HTML export")
@@ -627,8 +661,57 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Poll a connected project directory and automatically run incremental update + codegraph rebuild on file changes."""
+    import time as _time
+    from memorymesh.codegraph.store import CodeGraphStore
+    from memorymesh.locate import locate
+    from memorymesh.scan.update import update_project
+    from memorymesh.scan.walker import list_project_files
+    from memorymesh.workspace import DEFAULT_IGNORE
+
+    loc = locate(path=args.path or ".", project_id=args.project)
+    root = loc.project_dir
+
+    def _snapshot() -> dict[str, float]:
+        snap: dict[str, float] = {}
+        for rel in list_project_files(root, DEFAULT_IGNORE):
+            try:
+                snap[rel] = (root / rel).stat().st_mtime
+            except OSError:
+                pass
+        return snap
+
+    prev = _snapshot()
+    print(f"Watching '{loc.project_id}' at {root} ({len(prev)} files, interval={args.interval}s)...")
+    cycles = 0
+    try:
+        while True:
+            _time.sleep(args.interval)
+            cur = _snapshot()
+            if cur != prev:
+                changed = len(set(cur.items()) ^ set(prev.items()))
+                print(f"[watch] Detected {changed} file change(s) -> syncing memory & code graph...")
+                update_project(loc.project_dir, loc.project_id, loc.db_path)
+                cg = CodeGraphStore(loc.db_path)
+                stats = cg.build_project(loc.project_id, loc.project_dir)
+                print(f"[watch] Synced cleanly ({stats.get('nodes', 0)} code nodes, {stats.get('edges', 0)} edges)")
+                prev = cur
+            cycles += 1
+            if args.once or (args.max_cycles and cycles >= args.max_cycles):
+                break
+    except KeyboardInterrupt:
+        print("Stopped memorymesh watch.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw:
+        raw = ["ui"]
+    args = build_parser().parse_args(raw)
     return args.func(args)
 
 

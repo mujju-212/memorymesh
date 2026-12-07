@@ -7,7 +7,7 @@ import sys
 
 from memorymesh.cli_workspace import add_scope_arguments
 from memorymesh.context import build_context
-from memorymesh.harness.setup import render_rules, setup_harness
+from memorymesh.harness.setup import install_global_skill, render_rules, setup_harness
 from memorymesh.locate import LocateError, locate
 from memorymesh.scope_sql import SCOPES
 
@@ -93,6 +93,14 @@ def cmd_context(args) -> int:
 
 
 def cmd_setup(args) -> int:
+    if getattr(args, "global_skill", False):
+        code, lines = install_global_skill(
+            args.harness,
+            dry_run=args.dry_run,
+            overwrite=args.force_config,
+        )
+        print("\n".join(lines))
+        return code
     if args.generic_rules:
         print(render_rules(None))
         return 0
@@ -113,8 +121,9 @@ def register_harness_commands(sub) -> None:
     s = sub.add_parser(
         "setup", help="wire this project into a harness (Claude Code / Antigravity)"
     )
-    s.add_argument("harness", choices=["claude-code", "antigravity"])
+    s.add_argument("harness", choices=["claude-code", "antigravity", "cursor", "codex"])
     s.add_argument("--root", default=None, help="project root (default: cwd)")
+    s.add_argument("--global", dest="global_skill", action="store_true", help="install the cross-project global MemoryMesh SKILL.md for this harness")
     s.add_argument(
         "--portable",
         action="store_true",

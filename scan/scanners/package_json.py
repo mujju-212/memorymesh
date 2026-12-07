@@ -1,0 +1,87 @@
+"""Deterministic package.json scanner for JS/TS/React/Node/Expo projects."""
+from __future__ import annotations
+
+import json
+from pathlib import PurePosixPath
+
+from memorymesh.scan.model import MAX_QUOTE, Finding, ScanCtx, dep_subject
+
+# High-signal framework/runtime/tooling packages to capture cleanly without bloating memory
+_KEY_NPM_PACKAGES = {
+    "react",
+    "react-dom",
+    "react-native",
+    "expo",
+    "expo-router",
+    "next",
+    "nuxt",
+    "vue",
+    "svelte",
+    "angular",
+    "@angular/core",
+    "vite",
+    "webpack",
+    "typescript",
+    "tailwindcss",
+    "bootstrap",
+    "react-bootstrap",
+    "express",
+    "fastify",
+    "nestjs",
+    "@nestjs/core",
+    "prisma",
+    "drizzle-orm",
+    "mongoose",
+    "axios",
+    "@tanstack/react-query",
+    "react-router-dom",
+    "recharts",
+    "jspdf",
+}
+
+
+def is_package_json(relpath: str) -> bool:
+    p = PurePosixPath(relpath)
+    if "node_modules" in p.parts:
+        return False
+    return p.name == "package.json" and len(p.parts) <= 2
+
+
+def scan_package_json(text: str, ctx: ScanCtx) -> list[Finding]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    p = PurePosixPath(ctx.relpath)
+    group = "npm" if len(p.parts) == 1 else f"npm-{p.parts[0]}"
+    out: list[Finding] = []
+
+    name = data.get("name")
+    version = data.get("version")
+    if isinstance(name, str) and name.strip() and len(p.parts) == 1:
+        quote = f'"name": "{name}"'
+        if quote in text:
+            out.append(Finding("", "project_name", name.strip(), quote[:MAX_QUOTE], 1))
+    if isinstance(version, str) and version.strip() and len(p.parts) == 1:
+        quote = f'"version": "{version}"'
+        if quote in text:
+            out.append(Finding("", "project_version", version.strip(), quote[:MAX_QUOTE], 1))
+
+    for section in ("dependencies", "devDependencies"):
+        deps = data.get(section)
+        if not isinstance(deps, dict):
+            continue
+        for pkg, spec in deps.items():
+            if not isinstance(pkg, str) or not isinstance(spec, str):
+                continue
+            if pkg.lower() not in _KEY_NPM_PACKAGES:
+                continue
+            quote = f'"{pkg}": "{spec}"'
+            if quote not in text:
+                quote = f'"{pkg}"'
+            out.append(Finding(dep_subject(group, pkg), "dependency_spec", spec.strip(), quote[:MAX_QUOTE], 1))
+
+    return out

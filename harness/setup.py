@@ -255,3 +255,89 @@ def setup_harness(
     else:
         return 2, [f"unknown harness {harness!r}"]
     return 0, out
+
+
+def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, Path]:
+    h = (home or Path.home()).resolve()
+    mapping: dict[str, tuple[Path, Path]] = {
+        "claude-code": (
+            h / ".claude" / "skills" / "memorymesh" / "SKILL.md",
+            h / ".claude.json",
+        ),
+        "antigravity": (
+            h / ".gemini" / "antigravity" / "skills" / "memorymesh" / "SKILL.md",
+            h / ".gemini" / "antigravity" / "mcp_config.json",
+        ),
+        "cursor": (
+            h / ".cursor" / "rules" / "memorymesh.mdc",
+            h / ".cursor" / "mcp.json",
+        ),
+        "codex": (
+            h / ".codex" / "skills" / "memorymesh" / "SKILL.md",
+            h / ".codex" / "mcp.json",
+        ),
+    }
+    if harness not in mapping:
+        raise KeyError(harness)
+    return mapping[harness]
+
+
+def install_global_skill(
+    harness: str,
+    *,
+    dry_run: bool = False,
+    overwrite: bool = False,
+    home_override: Path | None = None,
+) -> tuple[int, list[str]]:
+    """Initialize central ~/.memorymesh/, install Global SKILL.md, and wire shared global MCP config."""
+    from memorymesh.workspace import ensure_global_workspace, global_home_dir
+
+    src = Path(__file__).resolve().parent.parent / "integrations" / "skill" / "SKILL.md"
+    if not src.is_file():
+        return 2, [f"error: bundled skill template missing at {src}"]
+    try:
+        skill_dest, mcp_dest = _global_destinations(harness, home=home_override)
+    except KeyError:
+        return 2, [f"error: unsupported harness {harness!r} for global setup"]
+
+    mm_home = global_home_dir()
+    central_db = mm_home / "memory.db"
+    entry = mcp_entry(sys.executable, agent_id=f"{harness}@local")
+    entry.setdefault("env", {})["MEMORYMESH_DB"] = str(central_db)
+    entry["env"]["MEMORYMESH_HOME"] = str(mm_home)
+
+    content = src.read_text(encoding="utf-8")
+    if dry_run:
+        return 0, [
+            f"[dry-run] Global MemoryMesh setup for '{harness}':",
+            f"  central db : {central_db}",
+            f"  skill file : {skill_dest} ({len(content)} bytes)",
+            f"  mcp config : {mcp_dest} (agent_id={harness}@local)",
+        ]
+
+    lines: list[str] = []
+    # 1. Ensure central ~/.memorymesh/ workspace exists
+    ensure_global_workspace()
+    lines.append(f"central workspace ready: {central_db}")
+
+    # 2. Write Global Skill
+    if skill_dest.exists() and not overwrite and skill_dest.read_text(encoding="utf-8") != content:
+        lines.append(f"skill conflict: {skill_dest} exists (re-run with --force-config to overwrite)")
+    else:
+        skill_dest.parent.mkdir(parents=True, exist_ok=True)
+        skill_dest.write_text(content, encoding="utf-8")
+        lines.append(f"installed global skill -> {skill_dest}")
+
+    # 3. Merge Global MCP server entry without clobbering other MCP servers
+    existing_mcp = None
+    if mcp_dest.is_file():
+        try:
+            existing_mcp = json.loads(mcp_dest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            existing_mcp = {}
+    merged, status = merge_mcp_json(existing_mcp, entry, overwrite=overwrite)
+    if status in {"added", "updated"}:
+        mcp_dest.parent.mkdir(parents=True, exist_ok=True)
+        mcp_dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    lines.append(f"global MCP config ({status}) -> {mcp_dest}")
+    return 0, lines

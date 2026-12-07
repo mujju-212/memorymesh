@@ -127,6 +127,24 @@ def _load_workspace(root: Path, cfg: Path) -> Workspace:
     return Workspace(root=root, workspace_id=validate_id(section["id"], "workspace id"))
 
 
+
+
+def global_home_dir(env: Optional[Mapping[str, str]] = None) -> Path:
+    """Return the central hidden MemoryMesh home directory (~/.memorymesh or $MEMORYMESH_HOME)."""
+    source_env = os.environ if env is None else env
+    raw = source_env.get("MEMORYMESH_HOME")
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / MM_DIRNAME).resolve()
+
+
+def ensure_global_workspace(env: Optional[Mapping[str, str]] = None) -> Workspace:
+    """Ensure central ~/.memorymesh/workspace.toml and memory.db exist and return the Workspace."""
+    home_mm = global_home_dir(env)
+    home_mm.mkdir(parents=True, exist_ok=True)
+    return init_workspace(home_mm.parent, workspace_id="global", exist_ok=True)
+
+
 def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
     """Walk upward from `start` (default: cwd) looking for .memorymesh/workspace.toml."""
     cur = Path(start if start is not None else Path.cwd()).resolve()
@@ -136,6 +154,10 @@ def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
         cfg = directory / MM_DIRNAME / WORKSPACE_FILE
         if cfg.is_file():
             return _load_workspace(directory, cfg)
+    # Fallback to central hidden home (~/.memorymesh/workspace.toml) when present
+    home_cfg = global_home_dir() / WORKSPACE_FILE
+    if home_cfg.is_file():
+        return _load_workspace(home_cfg.parent.parent, home_cfg)
     return None
 
 
@@ -304,4 +326,6 @@ def resolve_db_path(
         return env_value
     if ws is not None:
         return str(ws.db_path)
-    return "memorymesh.db"
+    home_mm = global_home_dir(env)
+    home_mm.mkdir(parents=True, exist_ok=True)
+    return str(home_mm / "memory.db")

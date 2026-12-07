@@ -62,6 +62,182 @@ def _connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+
+def _detect_package_prefix(root: Path) -> str | None:
+    """Detect Python import package prefix from pyproject.toml package-dir/project.name or folder name."""
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            import tomllib
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            pkg_dir = (data.get("tool") or {}).get("setuptools", {}).get("package-dir") or {}
+            if isinstance(pkg_dir, dict):
+                for pkg_name, mapped in pkg_dir.items():
+                    if str(mapped).strip() in {".", "", "./"} and pkg_name:
+                        return str(pkg_name).strip()
+            proj_name = (data.get("project") or {}).get("name")
+            if proj_name and (root / "__init__.py").is_file():
+                return str(proj_name).strip().replace("-", "_")
+        except Exception:
+            pass
+    return root.name if (root / "__init__.py").is_file() else None
+
+
+_JS_IMPORT_RE = re.compile(
+    r"""(?:import\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.\.?/[^'"]+)['"]""",
+)
+_JS_CLASS_RE = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?class\s+([A-Z][A-Za-z0-9_]*)", re.M)
+_JS_FUNC_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", re.M
+)
+_JS_ARROW_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>",
+    re.M,
+)
+_JS_METHOD_RE = re.compile(r"^\s{2,4}(?:async\s+)?([a-zA-Z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{", re.M)
+_JS_CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "constructor", "return", "else", "try"}
+
+_GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M)
+_GO_TYPE_RE = re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b", re.M)
+_RUST_FN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]", re.M)
+_RUST_TYPE_RE = re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
+_JAVA_CLASS_RE = re.compile(r"^\s*(?:public|private|protected)?\s*(?:abstract|final)?\s*(?:class|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
+_JAVA_METHOD_RE = re.compile(r"^\s*(?:public|private|protected)\s+(?:static\s+)?[A-Za-z0-9_<>,\[\]\s]+?\s+([a-z][A-Za-z0-9_]*)\s*\(", re.M)
+_SQL_TABLE_RE = re.compile(r"""CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_.]*)[`"']?""", re.I)
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+\.md)\)")
+_MD_HEADING_RE = re.compile(r"^#{1,2}\s+(.{3,80})$", re.M)
+
+
+def _index_polyglot_files(
+    project_id: str,
+    root: Path,
+    relpaths: list[str],
+) -> tuple[list[CodeNode], list[CodeEdge]]:
+    """Polyglot file, symbol, and import indexing for JS/TS/TSX, Go, Rust, Java, C/C++, SQL, Markdown, and PDF."""
+    ext_lang = {
+        ".ts": "typescript",
+        ".tsx": "typescript",
+        ".js": "javascript",
+        ".jsx": "javascript",
+        ".go": "go",
+        ".rs": "rust",
+        ".java": "java",
+        ".c": "c",
+        ".cpp": "cpp",
+        ".h": "c",
+        ".sql": "sql",
+        ".md": "markdown",
+        ".pdf": "pdf",
+    }
+    rel_set = set(relpaths)
+    nodes: list[CodeNode] = []
+    edges: list[CodeEdge] = []
+
+    for rel in relpaths:
+        suffix = Path(rel).suffix.lower()
+        lang = ext_lang.get(suffix)
+        if not lang:
+            continue
+
+        if lang == "pdf":
+            pdf_path = root / rel
+            if not pdf_path.is_file():
+                continue
+            try:
+                raw_bytes = pdf_path.read_bytes()
+            except OSError:
+                continue
+            sha = hashlib.sha256(raw_bytes).hexdigest()
+            fnid = f"file:{rel}"
+            nodes.append(CodeNode(project_id, fnid, "file", rel, Path(rel).name, sha, "pdf"))
+            try:
+                import pypdf  # optional
+                reader = pypdf.PdfReader(str(pdf_path))
+                for idx, pg in enumerate(reader.pages[:10], start=1):
+                    first_line = (pg.extract_text() or "").strip().splitlines()[0][:70] if (pg.extract_text() or "").strip() else ""
+                    if first_line:
+                        snid = f"section:{rel}:p{idx}"
+                        nodes.append(CodeNode(project_id, snid, "section", rel, f"p.{idx}: {first_line}", sha, "pdf"))
+                        edges.append(CodeEdge(project_id, fnid, snid, "defines"))
+            except Exception:
+                pass
+            continue
+
+        try:
+            data, content = read_file(root, rel)
+        except SkipFile:
+            continue
+        sha = hashlib.sha256(data).hexdigest()
+        fnid = f"file:{rel}"
+        nodes.append(CodeNode(project_id, fnid, "file", rel, Path(rel).name, sha, lang))
+
+        base_dir = Path(rel).parent
+        seen_syms: set[str] = set()
+
+        def _add_sym(kind: str, sym_name: str) -> None:
+            sym = sym_name.strip()
+            if not sym or sym in seen_syms or sym in _JS_CONTROL_WORDS:
+                return
+            seen_syms.add(sym)
+            snid = f"{kind}:{rel}:{sym}"
+            nodes.append(CodeNode(project_id, snid, kind, rel, sym, sha, lang))
+            edges.append(CodeEdge(project_id, fnid, snid, "defines"))
+
+        if lang in {"typescript", "javascript"}:
+            for m in _JS_CLASS_RE.finditer(content):
+                _add_sym("class", m.group(1))
+            for m in _JS_FUNC_RE.finditer(content):
+                _add_sym("function", m.group(1))
+            for m in _JS_ARROW_RE.finditer(content):
+                _add_sym("function", m.group(1))
+            for m in _JS_METHOD_RE.finditer(content):
+                _add_sym("function", m.group(1))
+            for m in _JS_IMPORT_RE.finditer(content):
+                raw_target = m.group(1)
+                cand_base = (base_dir / raw_target).as_posix()
+                norm_parts: list[str] = []
+                for part in cand_base.split("/"):
+                    if part in {"", "."}:
+                        continue
+                    if part == ".." and norm_parts:
+                        norm_parts.pop()
+                    else:
+                        norm_parts.append(part)
+                norm = "/".join(norm_parts)
+                for trial in (norm, f"{norm}.ts", f"{norm}.tsx", f"{norm}.js", f"{norm}.jsx", f"{norm}/index.ts", f"{norm}/index.tsx", f"{norm}/index.js"):
+                    if trial in rel_set:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{trial}", "imports"))
+                        break
+        elif lang == "go":
+            for m in _GO_TYPE_RE.finditer(content):
+                _add_sym("class", m.group(1))
+            for m in _GO_FUNC_RE.finditer(content):
+                _add_sym("function", m.group(1))
+        elif lang == "rust":
+            for m in _RUST_TYPE_RE.finditer(content):
+                _add_sym("class", m.group(1))
+            for m in _RUST_FN_RE.finditer(content):
+                _add_sym("function", m.group(1))
+        elif lang == "java":
+            for m in _JAVA_CLASS_RE.finditer(content):
+                _add_sym("class", m.group(1))
+            for m in _JAVA_METHOD_RE.finditer(content):
+                _add_sym("function", m.group(1))
+        elif lang == "sql":
+            for m in _SQL_TABLE_RE.finditer(content):
+                _add_sym("table", m.group(1))
+        elif lang == "markdown":
+            for m in _MD_HEADING_RE.finditer(content):
+                heading = re.sub(r"[^A-Za-z0-9 _.:/()-]", "", m.group(1)).strip()
+                if len(heading) >= 3 and len(seen_syms) < 8:
+                    _add_sym("section", heading[:60])
+            for m in _MD_LINK_RE.finditer(content):
+                raw_target = m.group(1)
+                cand = (base_dir / raw_target).as_posix()
+                if cand in rel_set:
+                    edges.append(CodeEdge(project_id, fnid, f"file:{cand}", "references"))
+    return nodes, edges
+
 class CodeGraphStore:
     """Derived, rebuildable code graph backed by ws_code_* tables."""
 
@@ -93,7 +269,8 @@ class CodeGraphStore:
         """Build or rebuild the Python AST graph for a project."""
         del full_rebuild  # derived tables are rebuilt cleanly from AST parse
         root = Path(project_dir).resolve()
-        py_files = [p for p in list_project_files(root, ignore) if p.endswith(".py")]
+        all_rel_files = list_project_files(root, ignore)
+        py_files = [p for p in all_rel_files if p.endswith(".py")]
 
         parsed: list[FileParseResult] = []
         skipped = 0
@@ -115,8 +292,11 @@ class CodeGraphStore:
         for pf in parsed:
             all_nodes.extend(pf.nodes)
             all_edges.extend(pf.local_edges)
-        pkg_prefix = root.name if (root / "__init__.py").is_file() else None
+        pkg_prefix = _detect_package_prefix(root)
         all_edges.extend(resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix))
+        poly_nodes, poly_edges = _index_polyglot_files(project_id, root, all_rel_files)
+        all_nodes.extend(poly_nodes)
+        all_edges.extend(poly_edges)
 
         with _connect(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")

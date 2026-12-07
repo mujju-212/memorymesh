@@ -43,8 +43,10 @@ def detect_injections(text: str, path: str = "") -> list[InjectionHit]:
     if not text:
         return hits
 
+    _emoji_zwj = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]\u200d[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if _HIDDEN_UNICODE_RE.search(line):
+        sanitized_line = _emoji_zwj.sub("", line)
+        if _HIDDEN_UNICODE_RE.search(sanitized_line):
             hits.append(InjectionHit("hidden_unicode", lineno, line.strip()[:160], path))
         for rule_name, pat in _DIRECTIVE_PATTERNS:
             if pat.search(line):
