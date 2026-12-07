@@ -1,0 +1,167 @@
+"""Zero-SDK Supabase PostgREST + Auth adapter for MemoryMesh Cloud Sync (uses httpx)."""
+from __future__ import annotations
+
+import hashlib
+import os
+import secrets
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+
+def hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_sync_token() -> tuple[str, str, str]:
+    """Return (raw_token, prefix, sha256_hash)."""
+    raw = "mm_tok_" + secrets.token_urlsafe(32)
+    return raw, raw[:14], hash_token(raw)
+
+
+class SupabaseCloudStore:
+    """Thin httpx client for Supabase Auth + PostgREST (mm_tokens & mm_events)."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        service_role_key: str | None = None,
+        anon_key: str | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        self.url = (url or os.environ.get("SUPABASE_URL") or "").rstrip("/")
+        self.service_role_key = service_role_key or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+        self.anon_key = anon_key or os.environ.get("SUPABASE_ANON_KEY") or self.service_role_key
+        self.timeout = timeout
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.url and self.service_role_key)
+
+    def _admin_headers(self) -> dict[str, str]:
+        return {
+            "apikey": self.service_role_key,
+            "Authorization": f"Bearer {self.service_role_key}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        }
+
+    def verify_jwt(self, jwt_token: str) -> dict[str, Any] | None:
+        """Verify a Supabase user access JWT and return {'id', 'email'} or None."""
+        if not self.configured or not jwt_token:
+            return None
+        r = httpx.get(
+            f"{self.url}/auth/v1/user",
+            headers={"apikey": self.anon_key, "Authorization": f"Bearer {jwt_token}"},
+            timeout=self.timeout,
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        return {"id": data.get("id"), "email": data.get("email")} if data.get("id") else None
+
+    def resolve_sync_token(self, raw_token: str) -> dict[str, Any] | None:
+        """Resolve an mm_tok_... personal sync token to {'user_id', 'label', 'id'}."""
+        if not self.configured or not raw_token.startswith("mm_tok_"):
+            return None
+        th = hash_token(raw_token)
+        r = httpx.get(
+            f"{self.url}/rest/v1/mm_tokens",
+            headers=self._admin_headers(),
+            params={"token_hash": f"eq.{th}", "revoked_at": "is.null", "select": "id,user_id,label"},
+            timeout=self.timeout,
+        )
+        if r.status_code != 200:
+            return None
+        rows = r.json()
+        if not rows:
+            return None
+        row = rows[0]
+        # Update last_used_at asynchronously / best-effort
+        try:
+            httpx.patch(
+                f"{self.url}/rest/v1/mm_tokens",
+                headers=self._admin_headers(),
+                params={"id": f"eq.{row['id']}"},
+                json={"last_used_at": datetime.now(timezone.utc).isoformat()},
+                timeout=5.0,
+            )
+        except Exception:
+            pass
+        return row
+
+    def create_token(self, user_id: str, label: str = "Laptop") -> dict[str, Any]:
+        raw, prefix, th = generate_sync_token()
+        r = httpx.post(
+            f"{self.url}/rest/v1/mm_tokens",
+            headers=self._admin_headers(),
+            json={"user_id": user_id, "label": label.strip() or "Laptop", "token_prefix": prefix, "token_hash": th},
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        row = r.json()[0]
+        return {
+            "id": row["id"],
+            "label": row["label"],
+            "token_prefix": row["token_prefix"],
+            "token": raw,
+            "created_at": row["created_at"],
+        }
+
+    def list_tokens(self, user_id: str) -> list[dict[str, Any]]:
+        r = httpx.get(
+            f"{self.url}/rest/v1/mm_tokens",
+            headers=self._admin_headers(),
+            params={
+                "user_id": f"eq.{user_id}",
+                "revoked_at": "is.null",
+                "select": "id,label,token_prefix,created_at,last_used_at",
+                "order": "created_at.desc",
+            },
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_token(self, user_id: str, token_id: str) -> bool:
+        r = httpx.patch(
+            f"{self.url}/rest/v1/mm_tokens",
+            headers=self._admin_headers(),
+            params={"id": f"eq.{token_id}", "user_id": f"eq.{user_id}"},
+            json={"revoked_at": datetime.now(timezone.utc).isoformat()},
+            timeout=self.timeout,
+        )
+        return r.status_code in (200, 204)
+
+    def fetch_events(self, user_id: str, since_iso: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, str] = {
+            "user_id": f"eq.{user_id}",
+            "select": "event_id,kind,payload,agent_id,recorded_at,origin",
+            "order": "recorded_at.asc",
+        }
+        if since_iso:
+            params["recorded_at"] = f"gt.{since_iso}"
+        r = httpx.get(f"{self.url}/rest/v1/mm_events", headers=self._admin_headers(), params=params, timeout=self.timeout)
+        r.raise_for_status()
+        return r.json()
+
+    def upsert_events(self, user_id: str, events: list[dict[str, Any]]) -> int:
+        if not events:
+            return 0
+        rows = [
+            {
+                "user_id": user_id,
+                "event_id": str(ev["event_id"]),
+                "kind": str(ev["kind"]),
+                "payload": ev["payload"],
+                "agent_id": str(ev.get("agent_id") or "sync"),
+                "recorded_at": str(ev["recorded_at"]),
+                "origin": str(ev.get("origin") or "cloud"),
+            }
+            for ev in events
+        ]
+        headers = {**self._admin_headers(), "Prefer": "resolution=ignore-duplicates,return=representation"}
+        r = httpx.post(f"{self.url}/rest/v1/mm_events", headers=headers, json=rows, timeout=self.timeout)
+        r.raise_for_status()
+        return len(r.json())
