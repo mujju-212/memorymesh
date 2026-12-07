@@ -45,7 +45,7 @@ _COMMUNITY_PALETTE: tuple[str, ...] = (
 def classify_entity_layer(entity_id: str) -> str:
     """Classify an entity canonical ID into code, doc, config, external, or chat."""
     low = entity_id.lower()
-    if low.startswith("code:"):
+    if low.startswith(("code:", "ast:")):
         return "code"
     if low.startswith("doc:"):
         return "doc"
@@ -53,10 +53,26 @@ def classify_entity_layer(entity_id: str) -> str:
         return "config"
     if low.startswith("pkg:"):
         return "external"
+    if low.startswith(("project:", "workspace:")) and "/" in low:
+        local = low.split("/", 1)[1]
+        if local.startswith("dep."):
+            return "external"
+        if local.startswith(("env:", "dockerfile:", "compose:", "ci:", "make:", "script:", "tool:", "config:")):
+            return "config"
+        if local.startswith("doc:") or local.endswith((".md", ".mdx", ".rst", ".txt")):
+            return "doc"
+        if local.startswith(("code:", "file:", "mod:", "class:", "func:")) or local.endswith(
+            (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".c", ".cpp", ".sql")
+        ):
+            return "code"
     return "chat"
 
 
 def _short_label(entity_id: str) -> str:
+    if entity_id.startswith("ast:file:"):
+        return entity_id[len("ast:file:") :]
+    if entity_id.startswith("ast:"):
+        return entity_id[len("ast:") :]
     if entity_id.startswith("code:symbol:"):
         tail = entity_id[len("code:symbol:") :]
         parts = tail.split(".")
@@ -67,6 +83,8 @@ def _short_label(entity_id: str) -> str:
         return entity_id[len("code:file:") :]
     if entity_id.startswith(("doc:", "config:", "pkg:")):
         return entity_id.split(":", 1)[1]
+    if entity_id.startswith(("project:", "workspace:")) and "/" in entity_id:
+        return entity_id.split("/", 1)[1]
     return entity_id
 
 
@@ -119,7 +137,11 @@ def _community_label(members: list[str], degrees: dict[str, int]) -> str:
     ranked = sorted(members, key=lambda n: (-degrees.get(n, 0), n))
     prefixes: list[str] = []
     for m in ranked[:8]:
-        if m.startswith("code:module:"):
+        if m.startswith("ast:file:"):
+            raw = m[len("ast:file:") :]
+            parts = raw.split("/")
+            prefixes.append("/".join(parts[:2]) if len(parts) >= 3 else parts[0])
+        elif m.startswith("code:module:"):
             raw = m[len("code:module:") :]
             parts = raw.split(".")
             prefixes.append(".".join(parts[:3]) if len(parts) >= 3 else raw)
@@ -146,6 +168,7 @@ def build_unified_graph(
     include_historical: bool = False,
     subject: str | None = None,
     entity_resolver: EntityResolver | None = None,
+    project_id: str | None = None,
 ) -> tuple[nx.MultiDiGraph, dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Build a typed MultiDiGraph unifying codebase structure and chat/decision facts."""
     as_of_dt = ensure_utc(as_of) if as_of is not None else None
@@ -153,6 +176,14 @@ def build_unified_graph(
     target_ent = entity_resolver.resolve(subject).entity_id if (subject and entity_resolver) else subject
 
     all_facts = store.list_facts()
+    if project_id:
+        proj_prefix = f"project:{project_id}"
+        all_facts = [
+            f for f in all_facts
+            if not str(f["entity_id"]).startswith("project:")
+            or str(f["entity_id"]) == proj_prefix
+            or str(f["entity_id"]).startswith(proj_prefix + "/")
+        ]
     edges_raw = store.list_edges()
     fact_by_id = {f["fact_id"]: f for f in all_facts}
 
@@ -295,6 +326,157 @@ def build_unified_graph(
                 }
             )
 
+    # Connect scoped entities (project:<id>/<local>) to their root hub and integrate ws_code_* graph + bridges
+    present_ids = set(nodes_meta.keys())
+    linked_pairs = {(ge["source"], ge["target"]) for ge in graph_edges} | {
+        (ge["target"], ge["source"]) for ge in graph_edges
+    }
+    for eid in list(present_ids):
+        if eid.startswith(("project:", "workspace:")) and "/" in eid:
+            root_id = eid.split("/", 1)[0]
+            if root_id not in nodes_meta:
+                _ensure_node(root_id, default_layer="config")
+                present_ids.add(root_id)
+            if (root_id, eid) not in linked_pairs:
+                linked_pairs.add((root_id, eid))
+                linked_pairs.add((eid, root_id))
+                graph_edges.append(
+                    {
+                        "source": root_id,
+                        "target": eid,
+                        "type": "CONTAINS",
+                        "status": "ACTIVE",
+                        "confidence": "EXTRACTED",
+                        "fact_id": "",
+                    }
+                )
+
+    # Connect cross-entity mentions in chat/doc facts (e.g., value/quote referencing another known entity)
+    entity_search_keys: list[tuple[str, str]] = []
+    for eid in nodes_meta:
+        if nodes_meta[eid]["layer"] in {"external", "config"}:
+            continue
+        short = _short_label(eid).strip()
+        if len(short) >= 5 and "/" not in short and not short.startswith("<"):
+            entity_search_keys.append((eid, short.lower()))
+    if entity_search_keys:
+        import re as _re
+        for f in visible_facts:
+            src_eid = str(f["entity_id"])
+            if src_eid not in nodes_meta:
+                continue
+            blob = f"{f.get('value', '')} {quote_by_claim.get(f['fact_id'], '')}".lower()
+            for tgt_eid, token_l in entity_search_keys:
+                if tgt_eid == src_eid or (src_eid, tgt_eid) in linked_pairs:
+                    continue
+                if _re.search(rf"(?<!\w){_re.escape(token_l)}(?!\w)", blob):
+                    linked_pairs.add((src_eid, tgt_eid))
+                    linked_pairs.add((tgt_eid, src_eid))
+                    graph_edges.append(
+                        {
+                            "source": src_eid,
+                            "target": tgt_eid,
+                            "type": "REFERENCES",
+                            "status": str(f.get("_effective_status", "ACTIVE")),
+                            "confidence": "INFERRED",
+                            "fact_id": f["fact_id"],
+                        }
+                    )
+
+    # Merge CodeGraphStore AST nodes/edges and claim bridges when present
+    try:
+        has_cg = store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ws_code_nodes'"
+        ).fetchone()
+        if has_cg:
+            if project_id:
+                cg_nodes = store.conn.execute(
+                    "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=? AND kind='file'",
+                    (project_id,),
+                ).fetchall()
+                cg_edges = store.conn.execute(
+                    "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','tests','references')",
+                    (project_id,),
+                ).fetchall()
+                cg_refs = store.conn.execute(
+                    "SELECT fact_id, node_id, reason FROM ws_claim_refs WHERE project_id=?",
+                    (project_id,),
+                ).fetchall()
+                cg_all_nodes = store.conn.execute(
+                    "SELECT node_id, path FROM ws_code_nodes WHERE project_id=?",
+                    (project_id,),
+                ).fetchall()
+            else:
+                cg_nodes = store.conn.execute(
+                    "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE kind='file'"
+                ).fetchall()
+                cg_edges = store.conn.execute(
+                    "SELECT src, dst, kind FROM ws_code_edges WHERE kind IN ('imports','tests','references')"
+                ).fetchall()
+                cg_refs = store.conn.execute(
+                    "SELECT fact_id, node_id, reason FROM ws_claim_refs"
+                ).fetchall()
+                cg_all_nodes = store.conn.execute(
+                    "SELECT node_id, path FROM ws_code_nodes"
+                ).fetchall()
+
+            raw_to_file_ast: dict[str, str] = {}
+            path_to_file_ast: dict[str, str] = {}
+            for r in cg_nodes:
+                ast_id = f"ast:{r['node_id']}"
+                raw_to_file_ast[str(r["node_id"])] = ast_id
+                path_to_file_ast[str(r["path"])] = ast_id
+                m = _ensure_node(ast_id, default_layer="code")
+                m["kind"] = str(r["kind"])
+                if not m["summary"]:
+                    m["summary"] = f"{r['lang']} file {r['path']}"
+            for r in cg_all_nodes:
+                rnid = str(r["node_id"])
+                if rnid not in raw_to_file_ast and str(r["path"]) in path_to_file_ast:
+                    raw_to_file_ast[rnid] = path_to_file_ast[str(r["path"])]
+
+            for e in cg_edges:
+                s_ast = raw_to_file_ast.get(str(e["src"]))
+                d_ast = raw_to_file_ast.get(str(e["dst"]))
+                if s_ast and d_ast and s_ast != d_ast:
+                    ek = (s_ast, d_ast, str(e["kind"]), "ACTIVE")
+                    if ek not in seen_struct_edges:
+                        seen_struct_edges.add(ek)
+                        graph_edges.append(
+                            {
+                                "source": s_ast,
+                                "target": d_ast,
+                                "type": str(e["kind"]),
+                                "status": "ACTIVE",
+                                "confidence": "EXTRACTED",
+                                "fact_id": "",
+                            }
+                        )
+
+            for rr in cg_refs:
+                fact = visible_fact_ids.get(str(rr["fact_id"])) or fact_by_id.get(str(rr["fact_id"]))
+                d_ast = raw_to_file_ast.get(str(rr["node_id"]))
+                if fact is None or d_ast is None:
+                    continue
+                src_eid = str(fact["entity_id"])
+                if src_eid not in nodes_meta:
+                    continue
+                ek = (src_eid, d_ast, f"LINKED_{str(rr['reason']).upper()}", str(fact.get("status", "ACTIVE")))
+                if ek not in seen_struct_edges:
+                    seen_struct_edges.add(ek)
+                    graph_edges.append(
+                        {
+                            "source": src_eid,
+                            "target": d_ast,
+                            "type": f"LINKED_{str(rr['reason']).upper()}",
+                            "status": str(fact.get("status", "ACTIVE")),
+                            "confidence": "EXTRACTED",
+                            "fact_id": str(rr["fact_id"]),
+                        }
+                    )
+    except Exception:
+        pass
+
     # Apply layer and optional subject neighborhood filters
     if layer_norm and layer_norm != "all":
         allowed = {nid for nid, m in nodes_meta.items() if m["layer"] == layer_norm}
@@ -378,6 +560,7 @@ def analyze_graph(
     hops: int = 2,
     entity_resolver: EntityResolver | None = None,
     top_k: int = 10,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     """Compute Louvain communities, god nodes, code-chat bridges, and optional k-hop neighborhood."""
     g, nodes_meta, graph_edges = build_unified_graph(
@@ -387,6 +570,7 @@ def analyze_graph(
         include_historical=include_historical,
         subject=subject,
         entity_resolver=entity_resolver,
+        project_id=project_id,
     )
 
     g_u = nx.Graph()

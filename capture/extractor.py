@@ -35,6 +35,7 @@ class LLMExtractedClaim(BaseModel):
     extraction_label: str = "INFERRED_STRONG"
     quote: str
     assertion: bool = True
+    depends_on: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("subject", "predicate", "value", "quote", mode="before")
     @classmethod
@@ -237,6 +238,7 @@ def extract_claims(
                 else ExtractionLabel.INFERRED_WEAK.value,
                 "quote": obj.quote,
                 "assertion": True,
+                "depends_on": obj.depends_on,
                 "extractor_version": "llm-v1",
             }
         )

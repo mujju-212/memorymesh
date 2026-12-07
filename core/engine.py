@@ -55,6 +55,47 @@ class MemoryMesh:
         self.alert_dispatcher = alert_dispatcher
         self._db_path_str = str(db_path)
         self._sessions: dict[str, list[dict[str, Any]]] = {}
+        self._last_data_version: int = self._read_data_version()
+        self._runtime_schema_sig: tuple[tuple[str, str, str], ...] = self._read_runtime_schema_sig()
+
+    def _read_data_version(self) -> int:
+        try:
+            row = self.store.conn.execute("PRAGMA data_version").fetchone()
+            return int(row[0]) if row else 0
+        except Exception:
+            return 0
+
+    def _read_runtime_schema_sig(self) -> tuple[tuple[str, str, str], ...]:
+        try:
+            import json as _json
+
+            return tuple(
+                (k, n, _json.dumps(s, sort_keys=True))
+                for k, n, s in self.store.list_runtime_schema()
+            )
+        except Exception:
+            return ()
+
+    def _sync_runtime_schema_if_needed(self) -> bool:
+        """Reload runtime predicates/aliases if another connection updated `runtime_schema`."""
+        cur_ver = self._read_data_version()
+        if cur_ver == self._last_data_version:
+            return False
+        self._last_data_version = cur_ver
+        sig = self._read_runtime_schema_sig()
+        if sig == self._runtime_schema_sig:
+            return False
+        self.cfg = load_policy_config(None)
+        for kind, name, spec in self.store.list_runtime_schema():
+            if kind == "predicate":
+                self.cfg.predicates.setdefault("predicates", {})[name] = spec
+            elif kind == "entity":
+                self.cfg.aliases.setdefault("entities", {})[name] = spec
+        self.trust_engine = TrustEngine(self.cfg)
+        self._entity_resolver = EntityResolver(self.cfg.aliases)
+        self._predicate_registry = PredicateRegistry(self.cfg.predicates)
+        self._runtime_schema_sig = sig
+        return True
 
     def close(self) -> None:
         self.store.close()
@@ -163,6 +204,7 @@ class MemoryMesh:
         enforce_source_class: bool = False,
     ) -> dict[str, Any]:
         """Submit a structured claim (creating an Episode if needed) and replay deterministically."""
+        self._sync_runtime_schema_if_needed()
         sc_enum = SourceClass(source_class)
         if enforce_source_class and not self.trust_engine.is_source_class_allowed(agent_id, sc_enum):
             raise PermissionError(
@@ -233,7 +275,7 @@ class MemoryMesh:
                 raise
         if auto_replay and self._db_path_str != ":memory:":
             try:
-                self.sync_vectors()
+                self.sync_vectors(entity_id=ent_id, predicate=pred_name)
             except Exception:
                 pass
         if auto_replay and self.alert_dispatcher is not None:
@@ -411,6 +453,7 @@ class MemoryMesh:
         subject: str | None = None,
         hops: int = 2,
         top_k: int = 10,
+        project_id: str | None = None,
     ) -> dict[str, Any]:
         """Return community clustering, god nodes, code-chat bridges, and optional k-hop neighborhood."""
         from memorymesh.core.graph_analytics import analyze_graph as _analyze_graph
@@ -424,13 +467,16 @@ class MemoryMesh:
             hops=hops,
             entity_resolver=self._entity_resolver,
             top_k=top_k,
+            project_id=project_id,
         )
         return {k: v for k, v in bundle.items() if not k.startswith("_")}
 
     def replay(self) -> dict[str, Any]:
+        self._sync_runtime_schema_if_needed()
         return replay_store(self.store, self.cfg, persist=True)
 
     def rebuild(self) -> dict[str, Any]:
+        self._sync_runtime_schema_if_needed()
         self.store.clear_derived_tables()
         return replay_store(self.store, self.cfg, persist=True)
 
@@ -450,6 +496,7 @@ class MemoryMesh:
         context_mode: str = "applicable",
         scope_ctx: Any = None,
     ) -> dict[str, Any]:
+        self._sync_runtime_schema_if_needed()
         return execute_recall(
             store=self.store,
             cfg=self.cfg,
@@ -575,6 +622,7 @@ class MemoryMesh:
         context: dict[str, str] | None = None,
         context_mode: str = "applicable",
     ) -> dict[str, Any]:
+        self._sync_runtime_schema_if_needed()
         bundle = self.recall(
             intent="disputes",
             context=context,
@@ -962,6 +1010,7 @@ class MemoryMesh:
         }
         preds_dict[canonical] = pred_entry
         self.store.save_runtime_schema("predicate", canonical, pred_entry)
+        self._runtime_schema_sig = self._read_runtime_schema_sig()
         self.rebuild()
         return {"promoted": canonical, "cardinality": spec.cardinality, "type": spec.value_type, "aliases": list(spec.aliases)}
 
@@ -983,6 +1032,7 @@ class MemoryMesh:
         if alias not in entry["aliases"] and alias != canonical_entity:
             entry["aliases"].append(alias)
         self.store.save_runtime_schema("entity", canonical_entity, entry)
+        self._runtime_schema_sig = self._read_runtime_schema_sig()
         self.rebuild()
         return {"canonical_entity": canonical_entity, "alias": alias, "entity_type": entry["type"]}
 
@@ -995,13 +1045,21 @@ class MemoryMesh:
             return str(ev.payload.get("quote") or "")
         return ""
 
-    def sync_vectors(self) -> dict[str, int]:
+    def sync_vectors(self, *, entity_id: str | None = None, predicate: str | None = None) -> dict[str, int]:
         """Synchronize the local contextual vector index (`ws_claim_vec`) for hybrid search."""
         if self._db_path_str == ":memory:":
             return {"embedded": 0, "pruned": 0, "total": 0}
         from memorymesh.search.hybrid import VectorIndex
 
-        vi = VectorIndex(self._db_path_str)
+        vi = getattr(self, "_vector_index", None)
+        if vi is None:
+            vi = VectorIndex(self._db_path_str)
+            self._vector_index = vi
+        if entity_id is not None and predicate is not None:
+            return vi.sync_partition(
+                self.store.list_facts(entity_id=entity_id, predicate=predicate),
+                store=self.store,
+            )
         return vi.sync_from_facts(self.store.list_facts(), store=self.store)
 
     def detect_semantic_contradictions(
@@ -1060,9 +1118,13 @@ class MemoryMesh:
         agent_id: str = "claude-code@laptop",
         conversation_history: list[dict[str, Any]] | None = None,
         session_id: str | None = None,
+        scope_ctx: Any = None,
     ) -> dict[str, Any]:
         """Context-aware, multi-hop, contradiction-checked bi-temporal natural-language QA."""
+        self._sync_runtime_schema_if_needed()
         all_facts = self.store.list_facts()
+        if scope_ctx is not None and getattr(scope_ctx, "scope", "all") != "all":
+            all_facts = [f for f in all_facts if scope_ctx.matches(str(f.get("entity_id") or ""))]
         known_ents = sorted({f["entity_id"] for f in all_facts})
         ref_now = ensure_utc(now) if now is not None else None
 
@@ -1091,16 +1153,137 @@ class MemoryMesh:
         else:
             parsed = parsed_initial
 
+        pred_list = parsed.get("predicates") or ([parsed["predicate"]] if parsed.get("predicate") else [None])
         res = self.recall(
             subject=parsed["subject"],
-            predicate=parsed["predicate"],
+            predicate=pred_list[0],
             query=parsed["query"],
             intent=parsed["intent"],
             as_of=parsed["as_of"],
             context=parsed["context"],
             agent_id=agent_id,
             now=ref_now,
+            scope_ctx=scope_ctx,
         )
+        # Merge additional predicates for multi-part questions (e.g. "What framework and database...?")
+        if len(pred_list) > 1:
+            seen_fids = {b["fact_id"] for b in res.get("primary_beliefs", []) if "fact_id" in b}
+            seen_qids = {q_item.get("fact_id") for q_item in res.get("supporting_quotes", [])}
+            for extra_pred in pred_list[1:]:
+                extra = self.recall(
+                    subject=parsed["subject"],
+                    predicate=extra_pred,
+                    query=parsed["query"],
+                    intent=parsed["intent"],
+                    as_of=parsed["as_of"],
+                    context=parsed["context"],
+                    agent_id=agent_id,
+                    now=ref_now,
+                    scope_ctx=scope_ctx,
+                )
+                for b in extra.get("primary_beliefs", []):
+                    if b.get("fact_id") not in seen_fids:
+                        seen_fids.add(b.get("fact_id"))
+                        res.setdefault("primary_beliefs", []).append(b)
+                for q_item in extra.get("supporting_quotes", []):
+                    if q_item.get("fact_id") not in seen_qids:
+                        seen_qids.add(q_item.get("fact_id"))
+                        res.setdefault("supporting_quotes", []).append(q_item)
+                for d in extra.get("disputes", []):
+                    if d not in res.get("disputes", []):
+                        res.setdefault("disputes", []).append(d)
+
+        # Semantic sibling predicate expansion for Python/runtime/Docker questions on projects
+        if (
+            pred_list == ["python_version"]
+            and str(parsed.get("subject") or "").startswith("project:")
+            and not res.get("primary_beliefs")
+        ):
+            for sib in ("python_requires", "python_version_pin", "ci_python_matrix", "docker_base_image"):
+                sib_res = self.recall(
+                    subject=parsed["subject"],
+                    predicate=sib,
+                    intent=parsed["intent"],
+                    as_of=parsed["as_of"],
+                    context=parsed["context"],
+                    agent_id=agent_id,
+                    log_recall=False,
+                    now=ref_now,
+                    scope_ctx=scope_ctx,
+                )
+                for b in sib_res.get("primary_beliefs", []):
+                    if b.get("fact_id") not in {x.get("fact_id") for x in res.get("primary_beliefs", [])}:
+                        res.setdefault("primary_beliefs", []).append(b)
+
+        # If subject is a project:<id> root, also aggregate sub-entities project:<id>/*
+        # when empty OR when asking project-wide history/open-ended questions.
+        subj_str = str(parsed.get("subject") or "")
+        should_include_sub_entities = (
+            subj_str.startswith("project:")
+            and "/" not in subj_str
+            and (
+                (not res.get("primary_beliefs") and not res.get("disputes"))
+                or parsed["intent"] == "history"
+                or parsed.get("predicate") is None
+                or pred_list == ["python_version"]
+            )
+        )
+        if should_include_sub_entities:
+            sub_ents = sorted(
+                {f["entity_id"] for f in all_facts if str(f["entity_id"]).startswith(subj_str + "/")}
+            )
+            seen_sub_fids: set[str] = {b.get("fact_id") for b in res.get("primary_beliefs", []) if b.get("fact_id")}
+            sub_preds = (
+                ["python_version", "python_requires", "python_version_pin", "ci_python_matrix", "docker_base_image"]
+                if pred_list == ["python_version"]
+                else pred_list
+            )
+            for sub_ent in sub_ents[:48]:
+                for p_item in sub_preds:
+                    sub_res = self.recall(
+                        subject=sub_ent,
+                        predicate=p_item,
+                        intent=parsed["intent"],
+                        as_of=parsed["as_of"],
+                        context=parsed["context"],
+                        agent_id=agent_id,
+                        log_recall=False,
+                        now=ref_now,
+                        scope_ctx=scope_ctx,
+                    )
+                    for b in sub_res.get("primary_beliefs", []):
+                        if b.get("fact_id") not in seen_sub_fids:
+                            seen_sub_fids.add(b.get("fact_id"))
+                            res.setdefault("primary_beliefs", []).append(b)
+                    for d in sub_res.get("disputes", []):
+                        if d not in res.get("disputes", []):
+                            res.setdefault("disputes", []).append(d)
+                    for cw in sub_res.get("cascade_warnings", []):
+                        if cw not in res.get("cascade_warnings", []):
+                            res.setdefault("cascade_warnings", []).append(cw)
+
+        # Chronological ordering & structured transition summary for history intent
+        evolution_timeline: list[dict[str, Any]] = []
+        if parsed["intent"] == "history" and res.get("primary_beliefs"):
+            beliefs = res["primary_beliefs"]
+            beliefs.sort(key=lambda b: (str(b.get("valid_from") or ""), str(b.get("entity") or ""), str(b.get("predicate") or "")))
+            for b in beliefs:
+                st = str(b.get("status") or "")
+                if st in {"HISTORICAL", "INVALIDATED_BY_CASCADE"} or b.get("predicate") in {
+                    "branch_merged", "decision", "python_requires", "python_version_pin",
+                    "python_version", "docker_base_image", "framework", "frontend_framework", "database",
+                }:
+                    evolution_timeline.append(
+                        {
+                            "entity": b.get("entity"),
+                            "predicate": b.get("predicate"),
+                            "value": b.get("value"),
+                            "status": st,
+                            "status_reason": b.get("status_reason"),
+                            "valid_from": b.get("valid_from"),
+                            "valid_to": b.get("valid_to"),
+                        }
+                    )
 
         # Narrow broad subject-only recall when the user asked about a specific unmapped topic
         topic_terms = parsed.get("topic_terms") or []
@@ -1147,12 +1330,17 @@ class MemoryMesh:
 
         # Record turn in session history for future follow-ups
         if session_id:
+            session_subject = parsed.get("subject")
+            if not res.get("primary_beliefs") and graph_paths:
+                top_end = str(graph_paths[0].get("end_entity") or "")
+                if top_end and not top_end.startswith("val:"):
+                    session_subject = top_end
             sess = self._sessions.setdefault(session_id, [])
             sess.append(
                 {
                     "question": question,
                     "rewritten_query": effective_question,
-                    "subject": parsed.get("subject"),
+                    "subject": session_subject,
                     "predicate": parsed.get("predicate"),
                     "context": parsed.get("context"),
                 }
@@ -1166,6 +1354,7 @@ class MemoryMesh:
             "rewrite": rewrite_info,
             "parsed": parsed,
             "result": res,
+            "evolution_timeline": evolution_timeline,
             "graph_paths": graph_paths,
             "semantic_contradictions": semantic_contradictions,
         }

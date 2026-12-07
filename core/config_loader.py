@@ -45,6 +45,15 @@ class PolicyConfig:
     def max_rejected_per_agent(self) -> int:
         return int(self.trust["parameters"].get("max_rejected_per_agent", 50))
 
+    @property
+    def strict_predicates(self) -> bool:
+        import os
+
+        env_val = os.environ.get("MEMORYMESH_STRICT_PREDICATES")
+        if env_val is not None:
+            return env_val.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(self.trust["parameters"].get("strict_predicates", False))
+
 
 def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():

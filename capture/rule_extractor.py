@@ -166,6 +166,48 @@ _DEADLINE_RE = re.compile(
     r"(?:is|was\s+moved\s+to|moved\s+to|changed\s+to|updated\s+to|:)\s*"
     r"(?P<val>(?:[A-Z][a-z]+\s+\d{1,2}(?:,\s*\d{4})?|\d{4}-\d{2}-\d{2}))\b"
 )
+_TRANSITION_FROM_TO_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?"
+    r"(?:upgraded|migrated|switched|moved|changed|updated)\s+"
+    r"(?:the\s+)?(?P<attr>python(?:\s+version)?|node(?:\s+version)?|database|db|backend|web\s+framework|framework|frontend(?:\s+framework)?|auth(?:entication)?|deploy(?:ment)?|hosting)\s+"
+    r"from\s+v?(?P<old>[A-Za-z0-9_.+#-]+)\s+to\s+v?(?P<new>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_GEN_PY_VER_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?(?:uses|runs|pins)\s+Python\s+v?(?P<val>\d+\.\d+(?:\.\d+)?)\b",
+    re.I,
+)
+_GEN_NODE_VER_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?(?:uses|runs|pins|requires)\s+Node(?:\.js)?\s+v?(?P<val>\d+(?:\.\d+)*)\b",
+    re.I,
+)
+_GEN_FRONTEND_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?(?:frontend(?:\s+framework)?|ui\s+framework)\s+"
+    r"(?:currently\s+|now\s+)?(?:uses|runs|migrated\s+to|switched\s+to|is|:|=)\s*(?P<val>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_DEP_PYTHON_RE = re.compile(
+    r"\b(?:requires|depends\s+on|built\s+for|targets)\s+Python\s+v?(?P<val>\d+\.\d+(?:\.\d+)?)\b",
+    re.I,
+)
+_ATTR_TO_PRED = {
+    "python": "python_version",
+    "python version": "python_version",
+    "node": "node_version",
+    "node version": "node_version",
+    "database": "database",
+    "db": "database",
+    "backend": "framework",
+    "web framework": "framework",
+    "framework": "framework",
+    "frontend": "frontend_framework",
+    "frontend framework": "frontend_framework",
+    "auth": "auth_method",
+    "authentication": "auth_method",
+    "deploy": "deploy_target",
+    "deployment": "deploy_target",
+    "hosting": "deploy_target",
+}
 
 
 def _extract_context(text: str) -> dict[str, str]:
@@ -259,27 +301,29 @@ def extract_claims_rule_based(
         label: ExtractionLabel,
         quote: str,
         seen_keys: set[tuple[str, str, str]],
+        depends_on: list[dict[str, Any]] | None = None,
     ) -> None:
         key = (subj.lower(), pred.lower(), val.lower())
         if key in seen_keys:
             return
         seen_keys.add(key)
-        results.append(
-            {
-                "subject": subj,
-                "predicate": pred,
-                "value": val,
-                "context": ctx,
-                "event_type": ev_type.value,
-                "valid_from": iso_utc(vf),
-                "valid_from_explicit": vf_explicit,
-                "valid_to": iso_utc(vt) if vt else None,
-                "extraction_label": label.value,
-                "quote": quote,
-                "assertion": True,
-                "extractor_version": "rule-v2",
-            }
-        )
+        item: dict[str, Any] = {
+            "subject": subj,
+            "predicate": pred,
+            "value": val,
+            "context": ctx,
+            "event_type": ev_type.value,
+            "valid_from": iso_utc(vf),
+            "valid_from_explicit": vf_explicit,
+            "valid_to": iso_utc(vt) if vt else None,
+            "extraction_label": label.value,
+            "quote": quote,
+            "assertion": True,
+            "extractor_version": "rule-v2",
+        }
+        if depends_on:
+            item["depends_on"] = depends_on
+        results.append(item)
 
     for sent in sentences:
         # Track project introduction even if the sentence itself doesn't emit a stack fact yet
@@ -410,6 +454,25 @@ def extract_claims_rule_based(
                 last_person = subj
                 _emit(subj, "location", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
+        # Compute explicit dependency conditions in this sentence (e.g. "requires Python 3.10")
+        sent_deps: list[dict[str, Any]] = []
+        m_dep_py = _DEP_PYTHON_RE.search(sent)
+        if m_dep_py:
+            dep_ent = active_subject
+            if not dep_ent:
+                m_lead = re.match(r"^\s*([A-Z][A-Za-z0-9_.-]+)\b", sent)
+                if m_lead and _is_valid_subject(m_lead.group(1)):
+                    dep_ent = m_lead.group(1)
+            if dep_ent:
+                sent_deps.append(
+                    {
+                        "entity": dep_ent,
+                        "predicate": "python_version",
+                        "op": "==",
+                        "value": m_dep_py.group("val"),
+                    }
+                )
+
         # 4b. Explicit project framework / database / deadline
         fw_matched = False
         for m in _EXPLICIT_FRAMEWORK_RE.finditer(sent):
@@ -418,14 +481,14 @@ def extract_claims_rule_based(
             if _is_valid_subject(subj) and val:
                 active_subject = subj
                 fw_matched = True
-                _emit(subj, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         if not fw_matched and active_subject:
             for m in _IMPLICIT_BACKEND_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 if val:
                     fw_matched = True
-                    _emit(active_subject, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                    _emit(active_subject, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         if not fw_matched and active_subject:
             for m in _ENV_NOW_USES_RE.finditer(sent):
@@ -434,7 +497,7 @@ def extract_claims_rule_based(
                 env_norm = "prod" if env_raw.startswith("prod") else ("dev" if env_raw.startswith("dev") else env_raw)
                 ctx = {**sent_ctx, "env": env_norm}
                 if val:
-                    _emit(active_subject, "framework", val, ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                    _emit(active_subject, "framework", val, ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         db_matched = False
         for m in _EXPLICIT_DB_RE.finditer(sent):
@@ -443,13 +506,13 @@ def extract_claims_rule_based(
             if _is_valid_subject(subj) and val:
                 active_subject = subj
                 db_matched = True
-                _emit(subj, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         if not db_matched and active_subject:
             for m in _IMPLICIT_DB_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 if val:
-                    _emit(active_subject, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                    _emit(active_subject, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         for m in _DEADLINE_RE.finditer(sent):
             raw_subj = m.group("subj")
@@ -457,5 +520,56 @@ def extract_claims_rule_based(
             val = _clean_entity(m.group("val"))
             if subj and val:
                 _emit(subj, "deadline", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        # 4c. "upgraded/migrated <attr> from <old> to <new>" -> chronological STATE + UPDATE pair
+        for m in _TRANSITION_FROM_TO_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            pred = _ATTR_TO_PRED.get(" ".join(m.group("attr").lower().split()))
+            old_v = _clean_entity(m.group("old"))
+            new_v = _clean_entity(m.group("new"))
+            if subj and pred and old_v and new_v and old_v.lower() != new_v.lower():
+                active_subject = subj
+                prior_vf = vf - timedelta(milliseconds=1)
+                _emit(subj, pred, old_v, sent_ctx, EventType.STATE, prior_vf, True, None, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, pred, new_v, sent_ctx, EventType.UPDATE, vf, True, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        # 4d. General Python / Node / Frontend stack
+        for m in _GEN_PY_VER_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val and not re.match(r"^(?:Server\s+|srv_|db-\d+|api-gateway)", subj, re.I):
+                active_subject = subj
+                _emit(subj, "python_version", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _GEN_NODE_VER_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                active_subject = subj
+                _emit(subj, "node_version", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _GEN_FRONTEND_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                active_subject = subj
+                _emit(
+                    subj,
+                    "frontend_framework",
+                    val,
+                    sent_ctx,
+                    ev_type,
+                    vf,
+                    vf_explicit,
+                    vt,
+                    ExtractionLabel.EXTRACTED,
+                    sent,
+                    seen_keys,
+                    depends_on=sent_deps or None,
+                )
 
     return results

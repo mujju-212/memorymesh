@@ -35,7 +35,7 @@ _PROFILE = [
     ("entrypoint", "entrypoints", "lv"),
     ("tool_configured", "tools", "l"),
     ("dependency_spec", "deps", "lv"),
-    ("requirements_spec", "requirements files", "lv"),
+    ("requirements_spec", "python deps", "lv"),
     ("docker_base_image", "docker base", "v"),
     ("compose_image", "compose images", "lv"),
     ("exposes_port", "exposes", "v"),

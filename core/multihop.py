@@ -18,11 +18,22 @@ from datetime import datetime
 from typing import Any, Callable
 
 from memorymesh.core.events import ensure_utc
+from memorymesh.scope import parse_subject
+
+
+def _scope_and_local(s: str) -> tuple[str | None, str]:
+    raw = s.strip()
+    parsed = parse_subject(raw)
+    if parsed is not None:
+        owner = f"{parsed.kind}:{parsed.owner_id}"
+        return owner, (parsed.local if parsed.local else parsed.owner_id)
+    return None, raw
 
 
 def _norm_key(s: str) -> str:
-    low = s.strip().lower()
-    for prefix in ("project:", "person:", "user:", "service:", "team:", "org:", "repo:"):
+    _, local = _scope_and_local(s)
+    low = local.strip().lower()
+    for prefix in ("project:", "workspace:", "person:", "user:", "service:", "team:", "org:", "repo:"):
         if low.startswith(prefix):
             low = low[len(prefix):]
     return re.sub(r"[^a-z0-9]+", "", low)
@@ -51,22 +62,46 @@ def _build_hop_adjacency(
     *,
     as_of: datetime | None = None,
     resolve_quote: Callable[[dict[str, Any]], str] | None = None,
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]], dict[str, str]]:
+) -> tuple[
+    dict[str, list[dict[str, Any]]],
+    dict[str, list[dict[str, Any]]],
+    dict[str, list[str]],
+    dict[str, str],
+]:
     """Build forward and reverse adjacency maps across entity nodes and linked value nodes."""
     visible = [f for f in facts if _fact_valid_at(f, as_of)]
-    # Map normalized entity names -> canonical entity_id so values like "CampusConnect" link to "project:campusconnect"
+    # Map normalized entity names -> canonical entity_id (preferring matching project/workspace scope)
+    exact_to_entity: dict[str, str] = {}
+    scoped_to_entity: dict[tuple[str, str], str] = {}
+    norm_to_entities: dict[str, list[str]] = {}
     norm_to_entity: dict[str, str] = {}
     for f in visible:
         eid = str(f["entity_id"])
-        norm_to_entity[_norm_key(eid)] = eid
+        exact_to_entity[eid.strip().lower()] = eid
+        owner_scope, _ = _scope_and_local(eid)
+        nk = _norm_key(eid)
+        if owner_scope is not None:
+            scoped_to_entity.setdefault((owner_scope, nk), eid)
+        bucket = norm_to_entities.setdefault(nk, [])
+        if eid not in bucket:
+            bucket.append(eid)
+        # Prefer unscoped or workspace-level entity as default fallback when ambiguous
+        if nk not in norm_to_entity or owner_scope is None:
+            norm_to_entity[nk] = eid
 
     fwd: dict[str, list[dict[str, Any]]] = {}
     rev: dict[str, list[dict[str, Any]]] = {}
 
     for f in visible:
         src = str(f["entity_id"])
+        src_scope, _ = _scope_and_local(src)
         val = str(f["value"])
-        target_eid = norm_to_entity.get(_norm_key(val))
+        val_norm = _norm_key(val)
+        target_eid = exact_to_entity.get(val.strip().lower())
+        if target_eid is None and src_scope is not None:
+            target_eid = scoped_to_entity.get((src_scope, val_norm))
+        if target_eid is None:
+            target_eid = norm_to_entity.get(val_norm)
         tgt = target_eid if target_eid else f"val:{val}"
         quote = resolve_quote(f) if resolve_quote else str(f.get("quote") or "")
         edge = {
@@ -83,10 +118,10 @@ def _build_hop_adjacency(
         fwd.setdefault(src, []).append(edge)
         rev.setdefault(tgt, []).append(edge)
         # Also index reverse lookup by normalized raw value
-        val_node = f"valnorm:{_norm_key(val)}"
+        val_node = f"valnorm:{val_norm}"
         rev.setdefault(val_node, []).append(edge)
 
-    return fwd, rev, norm_to_entity
+    return fwd, rev, norm_to_entities, exact_to_entity
 
 
 def traverse_memory_graph(
@@ -102,17 +137,25 @@ def traverse_memory_graph(
 ) -> list[dict[str, Any]]:
     """Run BFS up to `max_hops` from `start_entity` (forward or reverse) and return full evidence paths."""
     as_of_dt = ensure_utc(as_of) if as_of is not None else None
-    fwd, rev, norm_to_entity = _build_hop_adjacency(facts, as_of=as_of_dt, resolve_quote=resolve_quote)
+    fwd, rev, norm_to_entities, exact_to_entity = _build_hop_adjacency(
+        facts, as_of=as_of_dt, resolve_quote=resolve_quote
+    )
 
     start_norm = _norm_key(start_entity)
+    exact_match = exact_to_entity.get(start_entity.strip().lower())
     if direction == "reverse":
-        start_nodes = []
-        if start_norm in norm_to_entity:
-            start_nodes.append(norm_to_entity[start_norm])
+        start_nodes: list[str] = []
+        if exact_match:
+            start_nodes.append(exact_match)
+        else:
+            start_nodes.extend(norm_to_entities.get(start_norm, []))
         start_nodes.append(f"valnorm:{start_norm}")
     else:
-        canonical = norm_to_entity.get(start_norm, start_entity)
-        start_nodes = [canonical]
+        if exact_match:
+            start_nodes = [exact_match]
+        else:
+            matched_ents = norm_to_entities.get(start_norm, [])
+            start_nodes = list(matched_ents) if matched_ents else [start_entity]
 
     adj = rev if direction == "reverse" else fwd
     paths: list[dict[str, Any]] = []
@@ -134,9 +177,12 @@ def traverse_memory_graph(
                 continue
             new_trail = trail + [edge]
 
+            ep = edge["predicate"].lower()
+            ep_bare = ep.split(":", 1)[-1]
             pred_match = (t_pred_norm is None) or (
-                edge["predicate"].lower() == t_pred_norm
-                or edge["predicate"].lower().endswith(f":{t_pred_norm}")
+                ep == t_pred_norm
+                or ep_bare == t_pred_norm
+                or ep_bare.endswith(f"_{t_pred_norm}")
             )
             val_match = (t_val_norm is None) or (_norm_key(edge["value"]) == t_val_norm)
 

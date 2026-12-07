@@ -18,6 +18,7 @@ from memorymesh.core.events import (
     FactStatus,
     ResolutionPayload,
     RetractionPayload,
+    SourceClass,
     TombstonePayload,
     VerdictPayload,
     ensure_utc,
@@ -201,6 +202,11 @@ def _run_gates_and_partitions(
         # Resolve entity & predicate
         writer_agent = cl.agent_id or ep.agent_id
         ent_res = entity_resolver.resolve(cl.subject)
+        source_id = cl.source_id or ep.source_id
+        source_class = cl.source_class or ep.source_class
+        is_scoped_entity = cl.subject.strip().lower().startswith(
+            ("project:", "workspace:", "code:", "doc:", "config:", "pkg:")
+        )
         if writer_agent != "scanner@memorymesh":
             if ent_res.ambiguous_candidates:
                 review_queue.append(
@@ -214,7 +220,10 @@ def _run_gates_and_partitions(
                         },
                     }
                 )
-            elif ent_res.is_new:
+            elif ent_res.is_new and not is_scoped_entity and source_class in {
+                SourceClass.EXTERNAL_UNTRUSTED,
+                SourceClass.UNVERIFIED_CHAT,
+            }:
                 review_queue.append(
                     {
                         "item_id": f"new_ent:{cl.claim_id}",
@@ -225,8 +234,6 @@ def _run_gates_and_partitions(
                 )
 
         spec = predicate_registry.resolve(cl.predicate)
-        source_id = cl.source_id or ep.source_id
-        source_class = cl.source_class or ep.source_class
 
         trust_res = trust_engine.effective_trust(
             source_id=source_id,
@@ -253,14 +260,19 @@ def _run_gates_and_partitions(
             facts_by_id[q_fact.fact_id] = q_fact
             continue
 
-        # Gate 5: Unmapped predicate -> log for schema review, but still run full conflict policy
+        # Gate 5: Unmapped predicate -> log for schema review (flagged as strict/non-strict in detail)
         if not spec.mapped:
             review_queue.append(
                 {
                     "item_id": f"unmapped:{cl.claim_id}",
                     "kind": "UNMAPPED_PREDICATE",
                     "claim_id": cl.claim_id,
-                    "detail": {"raw_predicate": cl.predicate, "mapped_to": spec.name, "inferred_type": spec.value_type},
+                    "detail": {
+                        "raw_predicate": cl.predicate,
+                        "mapped_to": spec.name,
+                        "inferred_type": spec.value_type,
+                        "strict": bool(cfg.strict_predicates),
+                    },
                 }
             )
 

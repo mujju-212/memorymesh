@@ -49,6 +49,139 @@ _MUTUAL_EXCLUSIONS: list[tuple[set[str], set[str], str]] = [
      "deprecated_vs_active"),
 ]
 
+# Mutually exclusive technology / architecture option groups.
+# Each tuple inside a group lists aliases for the same canonical technology;
+# distinct tuples within the same group are mutually exclusive alternatives.
+_EXCLUSIVE_OPTION_GROUPS: list[tuple[str, list[tuple[str, ...]]]] = [
+    ("backend_framework", [
+        ("flask",), ("fastapi",), ("django",), ("tornado",), ("aiohttp",),
+        ("sanic",), ("litestar",), ("express", "express.js", "expressjs"),
+        ("nestjs", "nest.js"), ("koa",), ("fastify",),
+        ("spring boot", "spring-boot"), ("ruby on rails", "rails"),
+        ("gin",), ("fiber",), ("actix", "actix-web"), ("axum",),
+        ("laravel",), ("symfony",), ("asp.net", "aspnet"),
+    ]),
+    ("database", [
+        ("postgresql", "postgres"), ("mysql",), ("mariadb",), ("sqlite",),
+        ("mongodb", "mongo"), ("cockroachdb",), ("mssql", "sql server"),
+        ("oracle",), ("dynamodb",), ("cassandra",), ("firestore",),
+    ]),
+    ("frontend_framework", [
+        ("react",), ("vue", "vue.js", "vuejs"), ("angular",), ("svelte",),
+        ("solid", "solidjs"), ("htmx",),
+    ]),
+    ("meta_framework", [
+        ("next.js", "nextjs"), ("nuxt", "nuxtjs"), ("remix",),
+        ("sveltekit",), ("astro",), ("gatsby",),
+    ]),
+    ("cache", [
+        ("redis",), ("memcached",), ("dragonfly",),
+    ]),
+    ("message_broker", [
+        ("rabbitmq",), ("kafka",), ("nats",), ("pulsar",),
+    ]),
+    ("orm", [
+        ("sqlalchemy",), ("django orm",), ("prisma",), ("drizzle",),
+        ("typeorm",), ("sequelize",), ("tortoise orm", "tortoise-orm"),
+        ("peewee",), ("hibernate",),
+    ]),
+    ("api_protocol", [
+        ("graphql",), ("grpc",), ("trpc",), ("soap",),
+    ]),
+    ("package_manager_js", [
+        ("npm",), ("yarn",), ("pnpm",), ("bun",),
+    ]),
+    ("package_manager_py", [
+        ("pip",), ("poetry",), ("uv",), ("pipenv",), ("conda",),
+    ]),
+    ("test_runner", [
+        ("pytest",), ("jest",), ("vitest",), ("mocha",),
+    ]),
+    ("hosting_provider", [
+        ("vercel",), ("netlify",), ("heroku",), ("fly.io",), ("railway",), ("render",),
+    ]),
+]
+
+_PREDICATE_GROUP_MAP: dict[str, str] = {
+    "framework": "backend_framework",
+    "web_framework": "backend_framework",
+    "backend": "backend_framework",
+    "backend_framework": "backend_framework",
+    "backend_technology": "backend_framework",
+    "database": "database",
+    "db_engine": "database",
+    "frontend": "frontend_framework",
+    "frontend_framework": "frontend_framework",
+    "orm": "orm",
+    "cache": "cache",
+    "message_broker": "message_broker",
+    "deploy_target": "hosting_provider",
+    "hosting": "hosting_provider",
+}
+
+_CLAUSE_NEG_OR_HIST_RE = re.compile(
+    r"\b(?:no|not|never|without|avoid(?:ing)?|instead\s+of|rather\s+than|unlike|"
+    r"migrated\s+from|switched\s+from|replaced|previously|formerly|used\s+to|originally)\b",
+    re.I,
+)
+_HISTORICAL_CLAUSE_RE = re.compile(
+    r"\b(?:previously|used\s+to|formerly|migrated\s+from|switched\s+from|replaced|originally)\b",
+    re.I,
+)
+
+
+def _extract_tech_options(text: str, *, filter_negated: bool = False) -> dict[str, list[tuple[str, str]]]:
+    """Return `{group_name: [(canonical_option, matched_surface), ...]}` found in `text`."""
+    low = text.lower()
+    hits: dict[str, list[tuple[str, str]]] = {}
+    for group_name, option_tuples in _EXCLUSIVE_OPTION_GROUPS:
+        group_hits: list[tuple[str, str]] = []
+        seen_canon: set[str] = set()
+        for aliases in option_tuples:
+            canon = aliases[0]
+            for alias in aliases:
+                m = re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", low)
+                if not m:
+                    continue
+                if filter_negated:
+                    prefix_window = low[max(0, m.start() - 36) : m.start()]
+                    if _CLAUSE_NEG_OR_HIST_RE.search(prefix_window):
+                        continue
+                if canon not in seen_canon:
+                    seen_canon.add(canon)
+                    group_hits.append((canon, text[m.start():m.end()]))
+                break
+        if group_hits:
+            hits[group_name] = group_hits
+    return hits
+
+
+def _norm_entity_names(entity_id: str) -> set[str]:
+    """Extract normalized searchable names for entity scoping in draft verification."""
+    raw = str(entity_id or "").strip().lower()
+    stripped = re.sub(r"^(?:project|code|subsystem):", "", raw)
+    names: set[str] = set()
+    for cand in (raw, stripped, stripped.replace("_", " ").replace("-", " ")):
+        cand = cand.strip()
+        if len(cand) >= 3:
+            names.add(cand)
+    if "/" in stripped:
+        head = stripped.split("/", 1)[0].replace("_", " ").replace("-", " ").strip()
+        if len(head) >= 3:
+            names.add(head)
+    return names
+
+
+def _extract_draft_env(text: str) -> str | None:
+    low = text.lower()
+    if re.search(r"\bprod(?:uction)?\b", low):
+        return "prod"
+    if re.search(r"\bstaging\b", low):
+        return "staging"
+    if re.search(r"\bdev(?:elopment)?\b", low):
+        return "dev"
+    return None
+
 
 def _contexts_overlap(ctx_a: dict[str, Any] | None, ctx_b: dict[str, Any] | None) -> bool:
     """Two facts can only contradict if their scopes/contexts do not disjointly separate them."""
@@ -221,15 +354,44 @@ def verify_draft_against_memory(
       1. Stale value resurrection: draft asserts a superseded HISTORICAL value when a newer
          ACTIVE value exists for the same (entity, predicate).
       2. Semantic / negation clash: draft sentence contradicts an ACTIVE policy or fact.
+      3. Direct active value contradiction: draft asserts a conflicting tech-stack option,
+         version, or port against an ACTIVE fact (even if never in history).
     """
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", draft_text.strip()) if s.strip()]
     issues: list[dict[str, Any]] = []
+    seen_issue_keys: set[tuple[str, str, str]] = set()
+
+    def _add_issue(issue: dict[str, Any]) -> None:
+        fid = str(issue.get("active_fact_id") or "")
+        kind = str(issue.get("kind") or "")
+        sent_key = str(issue.get("sentence") or "")
+        # Avoid duplicate reporting of the same (sentence, active_fact_id) across Check 1 & Check 3
+        if fid and any(k[0] == sent_key and k[1] == fid for k in seen_issue_keys):
+            return
+        key = (sent_key, fid, kind)
+        if key in seen_issue_keys:
+            return
+        seen_issue_keys.add(key)
+        issues.append(issue)
+
+    active_only = [f for f in active_facts if f.get("status") == "ACTIVE"]
 
     # Index active values by (entity_id, predicate)
     active_by_ep: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for f in active_facts:
-        if f.get("status") == "ACTIVE":
-            active_by_ep.setdefault((str(f["entity_id"]), str(f["predicate"])), []).append(f)
+    all_entities: set[str] = set()
+    entity_aliases: dict[str, set[str]] = {}
+    for f in active_only:
+        ent = str(f["entity_id"])
+        all_entities.add(ent)
+        if ent not in entity_aliases:
+            entity_aliases[ent] = _norm_entity_names(ent)
+        active_by_ep.setdefault((ent, str(f["predicate"])), []).append(f)
+
+    draft_low = draft_text.lower()
+    draft_entities = {
+        ent for ent, aliases in entity_aliases.items()
+        if any(re.search(rf"(?<!\w){re.escape(al)}(?!\w)", draft_low) for al in aliases)
+    }
 
     hist_list = historical_facts or []
 
@@ -254,7 +416,7 @@ def verify_draft_against_memory(
                 if re.search(r"\b(previously|used to|formerly|replaced|migrated from|was)\b", sent_low):
                     continue
                 curr = act_matches[0]
-                issues.append(
+                _add_issue(
                     {
                         "kind": "STALE_VALUE_IN_DRAFT",
                         "sentence": sent,
@@ -263,20 +425,20 @@ def verify_draft_against_memory(
                             f"{curr['entity_id']}.{curr['predicate']}, which is now '{curr['value']}'"
                         ),
                         "active_fact_id": curr["fact_id"],
+                        "entity_id": curr["entity_id"],
+                        "predicate": curr["predicate"],
                         "active_value": curr["value"],
                         "active_quote": resolve_quote(curr) if resolve_quote else str(curr.get("quote") or ""),
                     }
                 )
 
         # Check 2: Semantic negation / mutual-exclusion clash against active facts
-        for af in active_facts:
-            if af.get("status") != "ACTIVE":
-                continue
+        for af in active_only:
             qa = resolve_quote(af) if resolve_quote else str(af.get("quote") or "")
             fact_txt = f"{af['predicate'].replace('_', ' ')} {af['value']} {qa}".strip()
             clash = _check_pair_clash(sent, fact_txt)
             if clash:
-                issues.append(
+                _add_issue(
                     {
                         "kind": f"DRAFT_{clash[0]}",
                         "sentence": sent,
@@ -289,9 +451,156 @@ def verify_draft_against_memory(
                     }
                 )
 
+        # Check 3: Direct active tech-stack / version / port contradictions
+        sent_entities = {
+            ent for ent, aliases in entity_aliases.items()
+            if any(re.search(rf"(?<!\w){re.escape(al)}(?!\w)", sent_low) for al in aliases)
+        }
+        scoped_entities = sent_entities or draft_entities or all_entities
+
+        clauses = [c.strip() for c in re.split(r"(?:;|,\s+(?:and|but|while|whereas)\s+)", sent) if c.strip()]
+        for clause in clauses:
+            clause_low = clause.lower()
+            if _HISTORICAL_CLAUSE_RE.search(clause_low):
+                continue
+            clause_env = _extract_draft_env(clause_low)
+            clause_ctx = {"env": clause_env} if clause_env else None
+            clause_tech = _extract_tech_options(clause, filter_negated=True)
+
+            scoped_facts = [
+                af for af in active_only
+                if str(af["entity_id"]) in scoped_entities
+                and (clause_ctx is None or _contexts_overlap(clause_ctx, af.get("context")))
+            ]
+
+            # Build union of active canonical tech options per (entity_id, group)
+            active_group_opts: dict[tuple[str, str], set[str]] = {}
+            active_group_facts: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for af in scoped_facts:
+                ent = str(af["entity_id"])
+                val_tech = _extract_tech_options(str(af.get("value") or ""), filter_negated=False)
+                for grp, items in val_tech.items():
+                    active_group_opts.setdefault((ent, grp), set()).update(canon for canon, _ in items)
+                    active_group_facts.setdefault((ent, grp), []).append(af)
+
+            if clause_tech:
+                for (ent, grp), active_canons in active_group_opts.items():
+                    draft_items = clause_tech.get(grp)
+                    if not draft_items:
+                        continue
+                    for draft_canon, draft_surface in draft_items:
+                        if draft_canon not in active_canons:
+                            ref_af = active_group_facts[(ent, grp)][0]
+                            qa = resolve_quote(ref_af) if resolve_quote else str(ref_af.get("quote") or "")
+                            pred_clean = re.sub(r"^unmapped:", "", str(ref_af["predicate"]))
+                            _add_issue(
+                                {
+                                    "kind": "DRAFT_VALUE_CONTRADICTION",
+                                    "sentence": sent,
+                                    "detail": (
+                                        f"Draft asserts '{draft_surface}' ({grp.replace('_', ' ')}), "
+                                        f"contradicting active {ref_af['entity_id']}.{pred_clean} = '{ref_af['value']}'"
+                                    ),
+                                    "active_fact_id": ref_af["fact_id"],
+                                    "entity_id": ref_af["entity_id"],
+                                    "predicate": ref_af["predicate"],
+                                    "active_value": ref_af["value"],
+                                    "active_quote": qa,
+                                }
+                            )
+
+                # Also check single-valued tech predicates whose active value isn't in _EXCLUSIVE_OPTION_GROUPS
+                for af in scoped_facts:
+                    pred_clean = re.sub(r"^unmapped:", "", str(af["predicate"])).lower().replace(" ", "_")
+                    mapped_grp = _PREDICATE_GROUP_MAP.get(pred_clean)
+                    if not mapped_grp or mapped_grp not in clause_tech:
+                        continue
+                    if (str(af["entity_id"]), mapped_grp) in active_group_opts:
+                        continue
+                    val_low = str(af.get("value") or "").strip().lower()
+                    if not val_low:
+                        continue
+                    for _, draft_surface in clause_tech[mapped_grp]:
+                        if draft_surface.lower() not in val_low:
+                            qa = resolve_quote(af) if resolve_quote else str(af.get("quote") or "")
+                            _add_issue(
+                                {
+                                    "kind": "DRAFT_VALUE_CONTRADICTION",
+                                    "sentence": sent,
+                                    "detail": (
+                                        f"Draft asserts '{draft_surface}' ({mapped_grp.replace('_', ' ')}), "
+                                        f"contradicting active {af['entity_id']}.{pred_clean} = '{af['value']}'"
+                                    ),
+                                    "active_fact_id": af["fact_id"],
+                                    "entity_id": af["entity_id"],
+                                    "predicate": af["predicate"],
+                                    "active_value": af["value"],
+                                    "active_quote": qa,
+                                }
+                            )
+
+            # Check explicit Python / Node version and Port mismatches
+            py_match = re.search(r"\bpython\s+v?(\d+\.\d+(?:\.\d+)?)\b", clause_low)
+            if py_match:
+                draft_py = py_match.group(1)
+                py_facts = [
+                    af for af in scoped_facts
+                    if re.sub(r"^unmapped:", "", str(af["predicate"])).lower() in {"python_version", "requires_python"}
+                ]
+                exact_py_facts = [
+                    af for af in py_facts
+                    if not str(af.get("value") or "").strip().startswith((">", "<", "~", "^", "!"))
+                ]
+                if exact_py_facts:
+                    active_py_vals = {str(af["value"]).strip().lstrip("v").lower() for af in exact_py_facts}
+                    if not any(av == draft_py or av.startswith(draft_py + ".") or draft_py.startswith(av + ".") for av in active_py_vals):
+                        ref_af = exact_py_facts[0]
+                        qa = resolve_quote(ref_af) if resolve_quote else str(ref_af.get("quote") or "")
+                        _add_issue(
+                            {
+                                "kind": "DRAFT_VALUE_CONTRADICTION",
+                                "sentence": sent,
+                                "detail": (
+                                    f"Draft asserts Python {draft_py}, contradicting active "
+                                    f"{ref_af['entity_id']}.{ref_af['predicate']} = '{ref_af['value']}'"
+                                ),
+                                "active_fact_id": ref_af["fact_id"],
+                                "entity_id": ref_af["entity_id"],
+                                "predicate": ref_af["predicate"],
+                                "active_value": ref_af["value"],
+                                "active_quote": qa,
+                            }
+                        )
+
+            port_match = re.search(r"\bport\s*(?:is|:|=)?\s*(\d{2,5})\b", clause_low)
+            if port_match:
+                draft_port = port_match.group(1)
+                port_facts = [
+                    af for af in scoped_facts
+                    if re.sub(r"^unmapped:", "", str(af["predicate"])).lower() in {"db_port", "port", "staging_port"}
+                ]
+                if port_facts and not any(str(af["value"]).strip() == draft_port for af in port_facts):
+                    ref_af = port_facts[0]
+                    qa = resolve_quote(ref_af) if resolve_quote else str(ref_af.get("quote") or "")
+                    _add_issue(
+                        {
+                            "kind": "DRAFT_VALUE_CONTRADICTION",
+                            "sentence": sent,
+                            "detail": (
+                                f"Draft asserts port {draft_port}, contradicting active "
+                                f"{ref_af['entity_id']}.{ref_af['predicate']} = '{ref_af['value']}'"
+                            ),
+                            "active_fact_id": ref_af["fact_id"],
+                            "entity_id": ref_af["entity_id"],
+                            "predicate": ref_af["predicate"],
+                            "active_value": ref_af["value"],
+                            "active_quote": qa,
+                        }
+                    )
+
     return {
         "grounded": len(issues) == 0,
         "contradictions": issues,
         "checked_sentences": len(sentences),
-        "checked_active_facts": sum(1 for f in active_facts if f.get("status") == "ACTIVE"),
+        "checked_active_facts": len(active_only),
     }

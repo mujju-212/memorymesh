@@ -154,6 +154,75 @@ class VectorIndex:
 
         return {"embedded": len(to_embed), "pruned": len(stale_ids), "total": len(live)}
 
+    def sync_partition(self, partition_facts: Sequence[dict], *, store: object | None = None) -> dict[str, int]:
+        """Incrementally sync only the facts belonging to one (entity, predicate) partition."""
+        live: dict[str, tuple[str, str, str]] = {}
+        dead_ids: list[str] = []
+        for f in partition_facts:
+            fid = str(f["fact_id"])
+            if f.get("status") not in _INDEXABLE_STATUSES:
+                dead_ids.append(fid)
+                continue
+            quote = str(f.get("quote") or "")
+            source_id = str(f.get("source_id") or "")
+            if store is not None and not quote:
+                try:
+                    ev = store.get_event(fid)  # type: ignore[attr-defined]
+                    if ev is not None:
+                        q_sha = ev.payload.get("quote_sha256")
+                        if q_sha:
+                            quote = store.get_blob(q_sha) or ""  # type: ignore[attr-defined]
+                        source_id = source_id or str(ev.payload.get("source_id") or "")
+                except Exception:
+                    pass
+            txt = _fact_text(f, quote=quote, source_id=source_id)
+            sha = hashlib.sha256(txt.encode("utf-8")).hexdigest()
+            live[fid] = (str(f["entity_id"]), txt, sha)
+
+        if not live and not dead_ids:
+            return {"embedded": 0, "pruned": 0, "total": 0}
+
+        with _connect(self.db_path) as conn:
+            existing: dict[str, tuple[str, str]] = {}
+            if live:
+                lids = list(live.keys())
+                for i in range(0, len(lids), 500):
+                    chunk = lids[i : i + 500]
+                    ph = ",".join("?" for _ in chunk)
+                    for r in conn.execute(
+                        f"SELECT fact_id, model, text_sha256 FROM ws_claim_vec WHERE fact_id IN ({ph})",
+                        chunk,
+                    ).fetchall():
+                        existing[str(r["fact_id"])] = (str(r["model"]), str(r["text_sha256"]))
+            to_embed = [
+                (fid, ent, txt, sha)
+                for fid, (ent, txt, sha) in live.items()
+                if existing.get(fid) != (self.embedder.model_name, sha)
+            ]
+            vectors = self.embedder.embed([t[2] for t in to_embed]) if to_embed else []
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if dead_ids:
+                    for i in range(0, len(dead_ids), 500):
+                        chunk = dead_ids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        conn.execute(f"DELETE FROM ws_claim_vec WHERE fact_id IN ({ph})", chunk)
+                if to_embed:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO ws_claim_vec(fact_id,entity_id,model,dim,text_sha256,vec,updated_at) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        [
+                            (fid, ent, self.embedder.model_name, self.embedder.dim, sha, _pack(vec), now_iso)
+                            for (fid, ent, _, sha), vec in zip(to_embed, vectors)
+                        ],
+                    )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return {"embedded": len(to_embed), "pruned": len(dead_ids), "total": len(live)}
+
     def search(
         self,
         query: str,

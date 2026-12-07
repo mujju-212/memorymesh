@@ -10,6 +10,7 @@ from typing import Any
 from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import iso_utc
 from memorymesh.core.predicates import PredicateRegistry
+from memorymesh.scope import parse_subject
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
 _MONTHS.update({m.lower(): i for i, m in enumerate(calendar.month_abbr) if m})
@@ -17,9 +18,28 @@ _MONTHS.update({m.lower(): i for i, m in enumerate(calendar.month_abbr) if m})
 _ENV_RE = re.compile(r"\b(?:in\s+)?(prod|production|staging|dev|development)\b", re.I)
 _REGION_RE = re.compile(r"\bregion[=:\s]+([a-z0-9-]+)\b|\b(eu|us|apac)\b", re.I)
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_MONTH_NAMES_PAT = "|".join(sorted(_MONTHS.keys(), key=len, reverse=True))
 _MONTH_YEAR_RE = re.compile(
-    r"\b(?:in|on|as\s+of|during|around|before)\s+([A-Za-z]{3,9})\s+(\d{1,2},?\s+)?(\d{4})\b",
+    rf"\b(?:in|on|as\s+of|during|around|before|since)\s+({_MONTH_NAMES_PAT})(?:\s+(\d{{1,2}}),?)?(?:\s+(\d{{4}}))?\b",
     re.I,
+)
+_RANGE_MONTH_RE = re.compile(
+    r"\bbetween\s+([A-Za-z]{3,9})(?:\s+(\d{4}))?\s+and\s+([A-Za-z]{3,9})(?:\s+(\d{4}))?\b",
+    re.I,
+)
+_HISTORY_CUES = (
+    "history",
+    "timeline",
+    "evolution",
+    "evolved",
+    "evolve",
+    "historically",
+    "changed over time",
+    "all versions",
+    "across commits",
+    "across branches",
+    "superseded",
+    "over time",
 )
 
 
@@ -37,10 +57,10 @@ def parse_nl_query(
 
     # 1. Intent detection
     intent = "current"
-    if any(w in ql for w in ("dispute", "conflict", "contradict", "disagree")):
-        intent = "disputes"
-    elif any(w in ql for w in ("history", "timeline", "evolution", "changed over time", "all versions")):
+    if any(w in ql for w in _HISTORY_CUES) or _RANGE_MONTH_RE.search(q):
         intent = "history"
+    elif any(w in ql for w in ("dispute", "conflict", "contradict", "disagree")):
+        intent = "disputes"
     elif any(w in ql for w in ("impact", "depend", "cascade", "broken", "break", "affected", "importers")):
         intent = "impact"
 
@@ -54,15 +74,16 @@ def parse_nl_query(
     m_iso = _ISO_DATE_RE.search(q)
     if m_iso:
         as_of = f"{m_iso.group(1)}T12:00:00Z"
-    else:
+    elif not _RANGE_MONTH_RE.search(q):
         m_my = _MONTH_YEAR_RE.search(q)
         if m_my:
             mon_str = m_my.group(1).lower()
             day_raw = m_my.group(2)
-            year = int(m_my.group(3))
+            year_raw = m_my.group(3)
             mon = _MONTHS.get(mon_str)
             if mon:
-                day = int(re.sub(r"\D", "", day_raw)) if day_raw else 15
+                year = int(year_raw) if year_raw else ref_now.year
+                day = int(day_raw) if day_raw else 15
                 day = min(day, calendar.monthrange(year, mon)[1])
                 as_of = iso_utc(datetime(year, mon, day, 12, 0, 0, tzinfo=timezone.utc))
         elif "yesterday" in ql:
@@ -96,8 +117,18 @@ def parse_nl_query(
     for ent in getattr(entity_resolver, "_entities", {}).keys():
         if ent not in candidates:
             candidates.append(ent)
-    # Also check raw configured/runtime aliases
-    alias_pairs: list[tuple[str, str]] = [(c, c) for c in candidates]
+    # Also check raw configured/runtime aliases and unqualified local names of scoped entities
+    alias_pairs: list[tuple[str, str]] = []
+    for c in candidates:
+        alias_pairs.append((c, c))
+        parsed_c = parse_subject(c)
+        if parsed_c is not None:
+            if parsed_c.owner_id:
+                owner_canon = f"{parsed_c.kind}:{parsed_c.owner_id}"
+                alias_pairs.append((parsed_c.owner_id, owner_canon))
+            surface = parsed_c.local if parsed_c.local else parsed_c.owner_id
+            if surface and surface != c:
+                alias_pairs.append((surface, c))
     raw_aliases = getattr(entity_resolver, "_raw_aliases", None)
     if isinstance(raw_aliases, dict):
         for canon, al_list in raw_aliases.items():
@@ -109,19 +140,24 @@ def parse_nl_query(
             alias_pairs.append((canon, canon))
     # Sort longest first so "Server A2" matches before "Server A"
     subject: str | None = None
+    matched_surface: str | None = None
     for surface, canon in sorted(alias_pairs, key=lambda x: -len(x[0])):
         if re.search(rf"(?<!\w){re.escape(surface)}(?!\w)", q, re.I):
             subject = entity_resolver.resolve(canon).entity_id
+            matched_surface = surface
             break
     if subject is None:
         # Check hyphenated/underscore service tokens like checkout-api, redis-cluster-eu
         for tok in re.findall(r"\b[a-zA-Z][a-zA-Z0-9_-]*[-_][a-zA-Z0-9_-]+\b", q):
             if tok.lower() not in {"read_only", "python_version", "db_port", "api_latency", "supports_plugin"}:
                 subject = entity_resolver.resolve(tok).entity_id
+                matched_surface = tok
                 break
+    if matched_surface:
+        q_for_pred = re.sub(rf"(?<!\w){re.escape(matched_surface)}(?!\w)", " ", q_for_pred, flags=re.I)
 
-    # 5. Predicate extraction (match registered predicates & aliases, longest first)
-    predicate: str | None = None
+    # 5. Predicate extraction (match registered predicates & aliases, longest first; support multi-part)
+    matched_predicates: list[str] = []
     pred_pairs: list[tuple[str, str]] = []
     for pname, spec in getattr(predicate_registry, "_specs", {}).items():
         pred_pairs.append((pname, pname))
@@ -129,10 +165,20 @@ def parse_nl_query(
         for al in spec.aliases:
             pred_pairs.append((al, pname))
     if not (intent == "impact" and target_file):
+        occupied_spans: list[tuple[int, int]] = []
+        found_spans: list[tuple[int, str]] = []
         for surface, canon in sorted(pred_pairs, key=lambda x: -len(x[0])):
-            if re.search(rf"(?<!\w){re.escape(surface)}(?!\w)", q_for_pred, re.I):
-                predicate = canon
+            for m in re.finditer(rf"(?<!\w){re.escape(surface)}(?!\w)", q_for_pred, re.I):
+                s, e = m.start(), m.end()
+                if any(not (e <= os_ or s >= oe) for os_, oe in occupied_spans):
+                    continue
+                occupied_spans.append((s, e))
+                found_spans.append((s, canon))
                 break
+        for _, canon in sorted(found_spans, key=lambda x: x[0]):
+            if canon not in matched_predicates:
+                matched_predicates.append(canon)
+    predicate: str | None = matched_predicates[0] if matched_predicates else None
 
     # Natural conversational phrasing that may not contain literal predicate names
     specs = getattr(predicate_registry, "_specs", {})
@@ -144,7 +190,9 @@ def parse_nl_query(
         elif re.search(r"\bwhat\s+does\b.*\bprefer\b", q, re.I) and "prefers" in specs:
             predicate = "prefers"
         elif re.search(r"\bwhere\s+(?:does|is)\b.*\b(?:live|based)\b", q, re.I) and "location" in specs:
-            predicate = "location" 
+            predicate = "location"
+        if predicate is not None:
+            matched_predicates = [predicate] 
 
     _stop = {
         "what", "which", "who", "where", "when", "does", "did", "do", "is", "are", "was", "were",
@@ -161,6 +209,7 @@ def parse_nl_query(
     return {
         "subject": subject,
         "predicate": predicate,
+        "predicates": matched_predicates or None,
         "query": None if (subject or predicate or target_file) else q,
         "intent": intent,
         "as_of": as_of,

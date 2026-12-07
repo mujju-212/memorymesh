@@ -28,3 +28,4 @@ parameters:
   epsilon_time_hours: 24    # Tolerance below which inferred timestamps count as simultaneous
   echo_window_hours: 24     # Window for recall-echo detection
   max_rejected_per_agent: 50
+  strict_predicates: false  # Set true to flag project-specific unmapped:* predicates in review_queue

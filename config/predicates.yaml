@@ -47,6 +47,18 @@ predicates:
       - backend
       - backend_framework
       - backend technology
+      - uses_backend
+      - backend_stack
+      - api_framework
+  frontend_framework:
+    cardinality: single
+    type: string
+    aliases:
+      - frontend
+      - ui_framework
+      - client_framework
+      - uses_frontend
+      - frontend_stack
   version:
     cardinality: single
     type: semver
@@ -61,11 +73,119 @@ predicates:
     type: string
     aliases:
       - db_engine
+      - uses_database
+      - primary_database
+      - storage_engine
+      - vector_store
+      - vector_database
+      - embedding_storage
   deploy_target:
     cardinality: single
     type: string
     aliases:
       - hosting
+      - deployment
+      - deployed_on
+      - runs_on
+      - cloud_provider
+      - infrastructure
+  rag_model:
+    cardinality: single
+    type: string
+    aliases:
+      - uses_rag_model
+      - llm_model
+      - embedding_model
+      - ai_model
+      - uses_model
+  schema_migration_policy:
+    cardinality: single
+    type: string
+    aliases:
+      - migration_policy
+      - migrations
+      - db_migration
+      - migration_strategy
+  auth_method:
+    cardinality: single
+    type: string
+    aliases:
+      - authentication
+      - auth_strategy
+  architecture:
+    cardinality: single
+    type: string
+    aliases:
+      - architecture_pattern
+      - design_pattern
+      - system_architecture
+  invariant:
+    cardinality: multi
+    type: string
+    aliases:
+      - constraint
+      - rule
+      - policy
+      - convention
+      - coding_convention
+  cache:
+    cardinality: single
+    type: string
+    aliases:
+      - caching
+      - cache_backend
+      - uses_cache
+      - cache_service
+  message_broker:
+    cardinality: single
+    type: string
+    aliases:
+      - queue
+      - task_queue
+      - broker
+      - async_queue
+  realtime_transport:
+    cardinality: single
+    type: string
+    aliases:
+      - websocket
+      - realtime
+      - pub_sub
+  api_protocol:
+    cardinality: single
+    type: string
+    aliases:
+      - api_style
+      - protocol
+      - api_type
+  test_framework:
+    cardinality: single
+    type: string
+    aliases:
+      - testing_framework
+      - test_runner
+      - uses_tests
+  orm:
+    cardinality: single
+    type: string
+    aliases:
+      - data_layer
+      - uses_orm
+  branch:
+    cardinality: single
+    type: string
+    aliases:
+      - active_branch
+      - git_branch
+      - default_branch
+  description:
+    cardinality: single
+    type: string
+    aliases:
+      - summary
+      - purpose
+      - overview
+      - responsibility
   on_call:
     cardinality: single
     type: string
@@ -202,6 +322,10 @@ predicates:
   docker_base_image:
     cardinality: single
     type: string
+    aliases:
+      - python_image
+      - base_image
+      - docker_container
   exposes_port:
     cardinality: multi
     type: string
@@ -256,7 +380,6 @@ predicates:
       - builds
       - building
       - working_on
-      - project
   uses:
     cardinality: multi
     type: string
@@ -305,3 +428,120 @@ predicates:
     aliases:
       - wiki_summary
       - architecture_summary
+  feature:
+    cardinality: multi
+    type: string
+    aliases:
+      - capability
+      - functionality
+      - added_feature
+  bugfix:
+    cardinality: multi
+    type: string
+    aliases:
+      - fix
+      - issue_fix
+      - resolved_bug
+  ui_fix:
+    cardinality: multi
+    type: string
+    aliases:
+      - overlay_fix
+      - layout_fix
+      - ui_bugfix
+  navigation:
+    cardinality: multi
+    type: string
+    aliases:
+      - profile_nav
+      - nav
+      - nav_flow
+      - menu_navigation
+  routing:
+    cardinality: multi
+    type: string
+    aliases:
+      - routes
+      - url_routing
+      - navigation_route
+  endpoint:
+    cardinality: multi
+    type: string
+    aliases:
+      - api_endpoint
+      - route_handler
+  schema:
+    cardinality: multi
+    type: string
+    aliases:
+      - db_schema
+      - database_schema
+      - data_model
+  migration:
+    cardinality: multi
+    type: string
+    aliases:
+      - schema_migration
+      - db_migration_step
+  ui_component:
+    cardinality: multi
+    type: string
+    aliases:
+      - component
+      - view
+      - screen
+  styling:
+    cardinality: single
+    type: string
+    aliases:
+      - css
+      - theme
+      - design_system
+  deployment_note:
+    cardinality: multi
+    type: string
+    aliases:
+      - deploy_note
+      - ops_note
+  branch_merged:
+    cardinality: multi
+    type: string
+    aliases:
+      - merged_branch
+      - git_merge
+  dependency:
+    cardinality: multi
+    type: string
+    aliases:
+      - relies_on
+      - runtime_dependency
+  runtime:
+    cardinality: single
+    type: string
+    aliases:
+      - runtime_env
+      - execution_runtime
+  container:
+    cardinality: multi
+    type: string
+    aliases:
+      - docker_service
+      - container_image
+  security_policy:
+    cardinality: multi
+    type: string
+    aliases:
+      - security
+      - security_rule
+  performance_fix:
+    cardinality: multi
+    type: string
+    aliases:
+      - perf_fix
+      - optimization
+  auth_flow:
+    cardinality: multi
+    type: string
+    aliases:
+      - login_flow
+      - session_flow
