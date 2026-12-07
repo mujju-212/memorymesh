@@ -1,16 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "version": 2,
   "buildCommand": "cd web_ui && npm install && npm run build",
-  "outputDirectory": "web_static",
   "functions": {
     "api/index.py": {
-      "excludeFiles": "{web_ui/**,web_static/**,tests/**,.benchmarks/**,.hypothesis/**,.pytest_cache/**}"
+      "excludeFiles": "{web_ui/**,tests/**,.benchmarks/**,.hypothesis/**,.pytest_cache/**}"
     }
-  },
-  "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
-    { "source": "/v1/(.*)", "destination": "/api/index.py" },
-    { "source": "/(.*)", "destination": "/index.html" }
-  ]
+  }
 }

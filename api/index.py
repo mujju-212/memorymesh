@@ -9,6 +9,8 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import importlib.util
@@ -258,3 +260,37 @@ async def cloud_explorer_proxy(path: str, request: Request) -> Response:
         return Response(content=b"".join(chunks), status_code=status_code, headers=resp_headers)
     finally:
         mm.close()
+
+
+_WEB_STATIC = _REPO_ROOT / "web_static"
+if (_WEB_STATIC / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_WEB_STATIC / "assets")), name="web-assets")
+if (_WEB_STATIC / "docs-assets").is_dir():
+    app.mount("/docs-assets", StaticFiles(directory=str(_WEB_STATIC / "docs-assets")), name="web-docs-assets")
+
+
+def _serve_spa_index() -> Response:
+    index_html = _WEB_STATIC / "index.html"
+    if index_html.is_file():
+        return FileResponse(
+            str(index_html),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+    return HTMLResponse(
+        "<html><body style='font-family:sans-serif;padding:2rem;color:#00171f'>"
+        "<h2>MemoryMesh Cloud API is running</h2>"
+        "<p>Build <code>web_ui</code> to serve the Cloud Web Explorer here.</p>"
+        "</body></html>"
+    )
+
+
+@app.get("/", include_in_schema=False)
+def cloud_index() -> Response:
+    return _serve_spa_index()
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def cloud_spa_fallback(full_path: str) -> Response:
+    if full_path.startswith(("api/", "v1/")) or full_path in {"api", "v1"}:
+        raise HTTPException(status_code=404, detail="Not Found")
+    return _serve_spa_index()
