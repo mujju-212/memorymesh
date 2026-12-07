@@ -69,11 +69,29 @@ class OnnxEmbedder:
         return [[float(x) for x in v] for v in self._model.embed(list(texts))]
 
 
-def default_embedder(prefer_onnx: bool = True) -> Embedder:
-    """Return OnnxEmbedder when fastembed is installed, else HashedNgramEmbedder."""
-    if prefer_onnx:
+_CACHED_ONNX: dict[str, Embedder] = {}
+_CACHED_HASHED: Embedder | None = None
+_ONNX_FAILED: set[str] = set()
+
+
+def default_embedder(prefer_onnx: bool = True, model_name: str = "BAAI/bge-small-en-v1.5") -> Embedder:
+    """Return cached OnnxEmbedder (BAAI/bge-small-en-v1.5) when fastembed is available, else HashedNgramEmbedder.
+
+    Set `MEMORYMESH_EMBEDDER=hashed` to force zero-dependency hashed n-grams.
+    """
+    import os
+
+    global _CACHED_HASHED
+    mode = os.environ.get("MEMORYMESH_EMBEDDER", "auto").strip().lower()
+    if prefer_onnx and mode != "hashed" and model_name not in _ONNX_FAILED:
+        if model_name in _CACHED_ONNX:
+            return _CACHED_ONNX[model_name]
         try:
-            return OnnxEmbedder()
+            emb = OnnxEmbedder(model_name=model_name)
+            _CACHED_ONNX[model_name] = emb
+            return emb
         except Exception:
-            pass
-    return HashedNgramEmbedder()
+            _ONNX_FAILED.add(model_name)
+    if _CACHED_HASHED is None:
+        _CACHED_HASHED = HashedNgramEmbedder()
+    return _CACHED_HASHED

@@ -22,7 +22,10 @@ from memorymesh.core.events import (
     iso_utc,
 )
 from memorymesh.core.alerts import AlertDispatcher
+from memorymesh.core.context_retrieval import rewrite_query_with_history
+from memorymesh.core.multihop import answer_multihop_question, traverse_memory_graph
 from memorymesh.core.nl_query import parse_nl_query
+from memorymesh.core.semantic_contradiction import detect_semantic_contradictions, verify_draft_against_memory
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_incremental, replay_store
 from memorymesh.core.retrieval import execute_recall
@@ -50,6 +53,8 @@ class MemoryMesh:
         self._entity_resolver = EntityResolver(self.cfg.aliases)
         self._predicate_registry = PredicateRegistry(self.cfg.predicates)
         self.alert_dispatcher = alert_dispatcher
+        self._db_path_str = str(db_path)
+        self._sessions: dict[str, list[dict[str, Any]]] = {}
 
     def close(self) -> None:
         self.store.close()
@@ -226,6 +231,11 @@ class MemoryMesh:
                 if self.store.conn.in_transaction:
                     self.store.conn.rollback()
                 raise
+        if auto_replay and self._db_path_str != ":memory:":
+            try:
+                self.sync_vectors()
+            except Exception:
+                pass
         if auto_replay and self.alert_dispatcher is not None:
             self._emit_alerts_for_current_state()
         return {
@@ -976,11 +986,111 @@ class MemoryMesh:
         self.rebuild()
         return {"canonical_entity": canonical_entity, "alias": alias, "entity_type": entry["type"]}
 
-    def ask(self, question: str, now: datetime | str | None = None, agent_id: str = "claude-code@laptop") -> dict[str, Any]:
-        """Parse a natural-language question and execute context-aware bi-temporal recall."""
-        known_ents = sorted({f["entity_id"] for f in self.store.list_facts()})
+    def _quote_for_fact(self, fact: dict[str, Any]) -> str:
+        ev = self.store.get_event(fact["fact_id"])
+        if ev is not None and ev.kind == EventKind.CLAIM:
+            q_sha = ev.payload.get("quote_sha256")
+            if q_sha:
+                return self.store.get_blob(q_sha) or ""
+            return str(ev.payload.get("quote") or "")
+        return ""
+
+    def sync_vectors(self) -> dict[str, int]:
+        """Synchronize the local contextual vector index (`ws_claim_vec`) for hybrid search."""
+        if self._db_path_str == ":memory:":
+            return {"embedded": 0, "pruned": 0, "total": 0}
+        from memorymesh.search.hybrid import VectorIndex
+
+        vi = VectorIndex(self._db_path_str)
+        return vi.sync_from_facts(self.store.list_facts(), store=self.store)
+
+    def detect_semantic_contradictions(
+        self,
+        subject: str | None = None,
+        nli_fn: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Detect cross-predicate & free-text semantic contradictions on ACTIVE facts (Pillar 3)."""
+        facts = self.store.list_facts()
+        if subject:
+            ent_id = self._entity_resolver.resolve(subject).entity_id
+            facts = [f for f in facts if f["entity_id"] == ent_id]
+        return detect_semantic_contradictions(facts, resolve_quote=self._quote_for_fact, nli_fn=nli_fn)
+
+    def verify_draft(self, draft_text: str, subject: str | None = None) -> dict[str, Any]:
+        """Post-generation self-contradiction verifier: check an LLM draft against ACTIVE beliefs (Pillar 3)."""
+        facts = self.store.list_facts()
+        if subject:
+            ent_id = self._entity_resolver.resolve(subject).entity_id
+            facts = [f for f in facts if f["entity_id"] == ent_id]
+        active = [f for f in facts if f["status"] == "ACTIVE"]
+        hist = [f for f in facts if f["status"] in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}]
+        return verify_draft_against_memory(
+            draft_text,
+            active,
+            historical_facts=hist,
+            resolve_quote=self._quote_for_fact,
+        )
+
+    def traverse(
+        self,
+        start_entity: str,
+        *,
+        target_predicate: str | None = None,
+        target_value: str | None = None,
+        direction: str = "forward",
+        max_hops: int = 3,
+        as_of: datetime | str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Traverse 2-to-3-hop bi-temporal paths across the memory graph (Pillar 4)."""
+        return traverse_memory_graph(
+            self.store.list_facts(),
+            start_entity,
+            target_predicate=target_predicate,
+            target_value=target_value,
+            direction=direction,
+            max_hops=max_hops,
+            as_of=as_of,
+            resolve_quote=self._quote_for_fact,
+        )
+
+    def ask(
+        self,
+        question: str,
+        now: datetime | str | None = None,
+        agent_id: str = "claude-code@laptop",
+        conversation_history: list[dict[str, Any]] | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Context-aware, multi-hop, contradiction-checked bi-temporal natural-language QA."""
+        all_facts = self.store.list_facts()
+        known_ents = sorted({f["entity_id"] for f in all_facts})
         ref_now = ensure_utc(now) if now is not None else None
-        parsed = parse_nl_query(question, self._entity_resolver, self._predicate_registry, known_entities=known_ents, now=ref_now)
+
+        # Pillar 5: Conversation-aware query rewriting & pronoun coreference resolution
+        parsed_initial = parse_nl_query(
+            question, self._entity_resolver, self._predicate_registry, known_entities=known_ents, now=ref_now
+        )
+        effective_history = list(conversation_history or [])
+        if session_id and session_id in self._sessions:
+            effective_history = self._sessions[session_id] + effective_history
+
+        rewrite_info = rewrite_query_with_history(
+            question,
+            parsed_current=parsed_initial,
+            history=effective_history,
+        )
+        effective_question = rewrite_info["rewritten_query"]
+        if rewrite_info["rewritten"]:
+            parsed = parse_nl_query(
+                effective_question, self._entity_resolver, self._predicate_registry, known_entities=known_ents, now=ref_now
+            )
+            if parsed.get("subject") is None and rewrite_info.get("inherited_subject"):
+                parsed["subject"] = rewrite_info["inherited_subject"]
+            if parsed.get("predicate") is None and rewrite_info.get("inherited_predicate"):
+                parsed["predicate"] = rewrite_info["inherited_predicate"]
+        else:
+            parsed = parsed_initial
+
         res = self.recall(
             subject=parsed["subject"],
             predicate=parsed["predicate"],
@@ -991,4 +1101,71 @@ class MemoryMesh:
             agent_id=agent_id,
             now=ref_now,
         )
-        return {"question": question, "parsed": parsed, "result": res}
+
+        # Narrow broad subject-only recall when the user asked about a specific unmapped topic
+        topic_terms = parsed.get("topic_terms") or []
+        if topic_terms and res.get("primary_beliefs"):
+            _exp = {
+                "frontend": {"frontend", "react", "web", "ui", "bootstrap", "vue", "next", "vite", "angular"},
+                "mobile": {"mobile", "expo", "react-native", "native", "android", "ios"},
+                "auth": {"auth", "authentication", "jwt", "otp", "oauth", "csrf", "login", "bcrypt"},
+                "authentication": {"auth", "authentication", "jwt", "otp", "oauth", "csrf", "login", "bcrypt"},
+                "security": {"security", "jwt", "csrf", "rate_limit", "rate", "xss", "auth"},
+            }
+            expanded: set[str] = set()
+            for t in topic_terms:
+                expanded.add(t)
+                expanded.update(_exp.get(t, ()))
+            narrowed = []
+            for b in res["primary_beliefs"]:
+                blob = f"{b.get('predicate','')} {b.get('value','')} {b.get('context','')}".lower()
+                if any(tok in blob for tok in expanded):
+                    narrowed.append(b)
+            if narrowed:
+                res["primary_beliefs"] = narrowed
+
+        # Pillar 4: Multi-hop memory graph traversal when 1-hop is empty or question implies relational hops
+        ql = effective_question.lower()
+        wants_multihop = (
+            not res.get("primary_beliefs")
+            or "'s " in ql
+            or any(cue in ql for cue in ("whose", "work on a project", "worked on", "connected to", "using ", "depends on"))
+        )
+        graph_paths: list[dict[str, Any]] = []
+        if wants_multihop and all_facts:
+            graph_paths = answer_multihop_question(
+                effective_question,
+                all_facts,
+                subject=parsed.get("subject"),
+                predicate=parsed.get("predicate"),
+                as_of=parsed.get("as_of"),
+                resolve_quote=self._quote_for_fact,
+            )
+
+        # Pillar 3: Cross-predicate semantic contradictions on the queried entity
+        semantic_contradictions = self.detect_semantic_contradictions(subject=parsed.get("subject"))
+
+        # Record turn in session history for future follow-ups
+        if session_id:
+            sess = self._sessions.setdefault(session_id, [])
+            sess.append(
+                {
+                    "question": question,
+                    "rewritten_query": effective_question,
+                    "subject": parsed.get("subject"),
+                    "predicate": parsed.get("predicate"),
+                    "context": parsed.get("context"),
+                }
+            )
+            if len(sess) > 12:
+                del sess[:-12]
+
+        return {
+            "question": question,
+            "rewritten_query": effective_question,
+            "rewrite": rewrite_info,
+            "parsed": parsed,
+            "result": res,
+            "graph_paths": graph_paths,
+            "semantic_contradictions": semantic_contradictions,
+        }

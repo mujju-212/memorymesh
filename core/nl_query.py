@@ -41,8 +41,13 @@ def parse_nl_query(
         intent = "disputes"
     elif any(w in ql for w in ("history", "timeline", "evolution", "changed over time", "all versions")):
         intent = "history"
-    elif any(w in ql for w in ("impact", "depend", "cascade", "broken", "affected")):
+    elif any(w in ql for w in ("impact", "depend", "cascade", "broken", "break", "affected", "importers")):
         intent = "impact"
+
+    # Extract explicit file path if present (e.g. backend/utils/database.py)
+    m_file = re.search(r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]+)\b", q)
+    target_file: str | None = m_file.group(1) if m_file else None
+    q_for_pred = q.replace(target_file, " ") if target_file else q
 
     # 2. Temporal extraction (as_of)
     as_of: str | None = None
@@ -123,20 +128,43 @@ def parse_nl_query(
         pred_pairs.append((pname.replace("_", " "), pname))
         for al in spec.aliases:
             pred_pairs.append((al, pname))
-    for surface, canon in sorted(pred_pairs, key=lambda x: -len(x[0])):
-        if re.search(rf"(?<!\w){re.escape(surface)}(?!\w)", q, re.I):
-            predicate = canon
-            break
+    if not (intent == "impact" and target_file):
+        for surface, canon in sorted(pred_pairs, key=lambda x: -len(x[0])):
+            if re.search(rf"(?<!\w){re.escape(surface)}(?!\w)", q_for_pred, re.I):
+                predicate = canon
+                break
 
-    # Natural "who owns X" questions don't contain the literal alias "owner".
-    if predicate is None and re.search(r"\bwho\s+(?:owns|maintains)\b", q, re.I):
-        predicate = "owner" if "owner" in getattr(predicate_registry, "_specs", {}) else None
+    # Natural conversational phrasing that may not contain literal predicate names
+    specs = getattr(predicate_registry, "_specs", {})
+    if predicate is None:
+        if re.search(r"\bwho\s+(?:owns|maintains)\b", q, re.I) and "owner" in specs:
+            predicate = "owner"
+        elif re.search(r"\bwhere\s+(?:does|did)\b.*\bwork\b|\bwhich\s+company\b", q, re.I) and "works_at" in specs:
+            predicate = "works_at"
+        elif re.search(r"\bwhat\s+does\b.*\bprefer\b", q, re.I) and "prefers" in specs:
+            predicate = "prefers"
+        elif re.search(r"\bwhere\s+(?:does|is)\b.*\b(?:live|based)\b", q, re.I) and "location" in specs:
+            predicate = "location" 
+
+    _stop = {
+        "what", "which", "who", "where", "when", "does", "did", "do", "is", "are", "was", "were",
+        "use", "uses", "used", "using", "the", "a", "an", "in", "on", "of", "for", "to", "and", "or",
+        "currently", "now", "method", "type", "kind", "show", "tell", "me", "about", "files", "change", "if", "i",
+    }
+    topic_terms: list[str] = []
+    if subject and predicate is None and intent == "current":
+        subj_toks = set(re.findall(r"[a-z0-9]+", subject.lower()))
+        for tok in re.findall(r"[a-z0-9]+", q_for_pred.lower()):
+            if len(tok) >= 3 and tok not in _stop and tok not in subj_toks and tok not in topic_terms:
+                topic_terms.append(tok)
 
     return {
         "subject": subject,
         "predicate": predicate,
-        "query": None if (subject or predicate) else q,
+        "query": None if (subject or predicate or target_file) else q,
         "intent": intent,
         "as_of": as_of,
         "context": context or None,
+        "target_file": target_file,
+        "topic_terms": topic_terms or None,
     }

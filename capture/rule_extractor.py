@@ -1,4 +1,5 @@
-"""Deterministic rule-based offline extractor with date anchoring and quote validation (PRD §9.4)."""
+"""Deterministic rule-based offline extractor with date anchoring, general entity-relation
+patterns, proposal/decision separation, and quote validation (PRD §9.4)."""
 
 from __future__ import annotations
 
@@ -19,7 +20,10 @@ _NEGATION_RE = re.compile(
 )
 _FUTURE_RE = re.compile(r"\b(will|would|plan to|might|maybe|perhaps|if we)\b", re.I)
 _CORRECTION_RE = re.compile(r"\b(correction|actually|was always|mistakenly|in fact)\b", re.I)
-_UPDATE_RE = re.compile(r"\b(migrated to|upgraded to|changed to|moved to|switched to|now uses|now runs)\b", re.I)
+_UPDATE_RE = re.compile(
+    r"\b(migrated to|upgraded to|changed to|moved to|switched to|joined|now uses|now runs|is now|updated to)\b",
+    re.I,
+)
 _EXPLICIT_DATE_RE = re.compile(r"\bon\s+(\d{4}-\d{2}-\d{2})\b", re.I)
 _QUARTER_RE = re.compile(r"\bin\s+Q([1-4])\s+(\d{4})\b", re.I)
 _KNOWN_SUBJECT_LOOKAHEAD = (
@@ -31,6 +35,7 @@ _CLAUSE_SPLIT_RE = re.compile(
 )
 _TRAILING_PREP_RE = re.compile(r"\s+(?:in|on|at|for|with)$", re.I)
 
+# Legacy deterministic patterns (kept intact for 100% benchmark/extractor_eval compatibility)
 _PATTERNS: list[tuple[re.Pattern[str], str, ExtractionLabel]] = [
     # "Server A migrated to Python 3.12 in prod" / "Server A uses Python 3.10"
     (
@@ -85,6 +90,83 @@ _PATTERNS: list[tuple[re.Pattern[str], str, ExtractionLabel]] = [
     ),
 ]
 
+# General-purpose conversational patterns
+_ENTITY_TOKEN = r"[A-Z][A-Za-z0-9_.-]*(?:\s+[A-Z][A-Za-z0-9_.-]*){0,2}"
+_STOP_SUBJECTS = {
+    "We", "I", "They", "He", "She", "It", "The", "This", "That", "There",
+    "Production", "Staging", "Development", "Prod", "Dev", "Migration",
+    "Actually", "Correction", "Update", "Note", "Today", "Yesterday",
+}
+
+_PROJECT_INTRO_RE = re.compile(
+    rf"\b(?:we\s+are\s+building|we're\s+building|building\s+(?:a\s+project\s+called\s+|an?\s+app\s+called\s+)?|project\s+is\s+called|project:\s*)(?P<proj>{_ENTITY_TOKEN})\b",
+    re.I,
+)
+_PROPOSAL_RE = re.compile(
+    r"\b(?:i\s+think\s+we\s+should|we\s+should|we\s+are\s+considering|considering|propose\s+to|suggest\s+(?:we\s+)?)\s+"
+    r"(?P<prop>(?:migrate|switch|move|upgrade|adopt|use)\b[^.!?;]+)",
+    re.I,
+)
+_DECISION_RE = re.compile(
+    r"\b(?:we\s+(?:have\s+)?decided\s+to|decided\s+to|agreed\s+to)\s+"
+    r"(?P<dec>[^.,!?;]+)",
+    re.I,
+)
+_INCOMPLETE_MARKER_RE = re.compile(
+    r"\b(not\s+complete|not\s+completed|haven't\s+completed|in\s+progress|pending|not\s+yet|incomplete)\b",
+    re.I,
+)
+
+# Person / Org / General entity-relation patterns
+_PERSON_WORKS_AT_RE = re.compile(
+    rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+(?:\s+[A-Z][a-zA-Z0-9_-]+)?)\s+"
+    r"(?:currently\s+|still\s+)?(?P<verb>works\s+at|works\s+for|joined|moved\s+to)\s+"
+    rf"(?P<val>{_ENTITY_TOKEN})\b"
+)
+_PERSON_PREFERS_RE = re.compile(
+    rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+(?:\s+[A-Z][a-zA-Z0-9_-]+)?)\s+"
+    r"(?:also\s+)?prefers\s+(?P<val>[A-Za-z0-9_+.#-]+(?:\s+[A-Za-z0-9_+.#-]+)?)\b"
+)
+_PERSON_PREFERS_CONT_RE = re.compile(
+    r"\band\s+(?:also\s+)?prefers\s+(?P<val>[A-Za-z0-9_+.#-]+(?:\s+[A-Za-z0-9_+.#-]+)?)\b",
+    re.I,
+)
+_PERSON_BUILDS_RE = re.compile(
+    rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+)\s+is\s+building\s+(?:a\s+|an\s+)?(?P<val>{_ENTITY_TOKEN})\b"
+)
+_PERSON_LOCATION_RE = re.compile(
+    rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+)\s+(?:lives\s+in|is\s+based\s+in)\s+(?P<val>{_ENTITY_TOKEN})\b"
+)
+
+# Explicit & implicit project/stack/deadline patterns
+_EXPLICIT_FRAMEWORK_RE = re.compile(
+    rf"\b(?P<subj>{_ENTITY_TOKEN})\s+(?:(?:prod|production|staging|dev)\s+)?(?:backend|web\s+framework|framework)\s*"
+    r"(?:currently\s+|now\s+)?(?:uses|runs|is|:|=)\s*(?P<val>[A-Za-z0-9_.+#-]+)\b"
+)
+_IMPLICIT_BACKEND_RE = re.compile(
+    r"\b(?:the\s+)?(?:(?:prod|production|staging|dev)\s+)?(?:backend|web\s+framework|framework)\s+"
+    r"(?:currently\s+|now\s+)?(?:uses|runs|migrated\s+to|switched\s+to|is)\s+(?P<val>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_ENV_NOW_USES_RE = re.compile(
+    r"\b(?P<env>prod|production|staging|dev)\s+(?:now\s+|currently\s+|still\s+)?(?:uses|runs)\s+(?P<val>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_EXPLICIT_DB_RE = re.compile(
+    rf"\b(?P<subj>{_ENTITY_TOKEN})\s+(?:(?:prod|production|staging|dev)\s+)?database\s*"
+    r"(?:currently\s+|now\s+)?(?:is|uses|runs|:|=)\s*(?P<val>[A-Za-z0-9_.+#-]+)\b"
+)
+_IMPLICIT_DB_RE = re.compile(
+    r"\b(?:the\s+)?(?:(?:prod|production|staging|dev)\s+)?database\s+"
+    r"(?:currently\s+|now\s+)?(?:is|uses|runs)\s+(?P<val>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_DEADLINE_RE = re.compile(
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?(?:project\s+)?deadline\s+"
+    r"(?:is|was\s+moved\s+to|moved\s+to|changed\s+to|updated\s+to|:)\s*"
+    r"(?P<val>(?:[A-Z][a-z]+\s+\d{1,2}(?:,\s*\d{4})?|\d{4}-\d{2}-\d{2}))\b"
+)
+
 
 def _extract_context(text: str) -> dict[str, str]:
     ctx: dict[str, str] = {}
@@ -124,10 +206,32 @@ def _resolve_time_phrase(text: str, occurred_at: datetime) -> tuple[datetime, bo
     return occurred_at, False, None
 
 
+def _pick_default_subject(known_subjects: list[str] | None) -> str | None:
+    if not known_subjects:
+        return None
+    for subj in reversed(known_subjects):
+        s = str(subj).strip()
+        if s and not s.startswith(("code:", "doc:", "config:", "project:")):
+            return s
+    return None
+
+
+def _clean_entity(raw: str) -> str:
+    return " ".join(raw.strip(" .,;:\"'").split())
+
+
+def _is_valid_subject(subj: str) -> bool:
+    if not subj or subj in _STOP_SUBJECTS:
+        return False
+    first = subj.split()[0]
+    return first not in _STOP_SUBJECTS
+
+
 def extract_claims_rule_based(
     text: str,
     occurred_at: datetime | str,
     role: Role = Role.DOCUMENT,
+    known_subjects: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract structured candidate assertions from text without LLM calls."""
     if role == Role.ASSISTANT:
@@ -137,11 +241,104 @@ def extract_claims_rule_based(
         occ = ensure_utc(occurred_at)
     except (ValueError, TypeError):
         occ = datetime.now(timezone.utc)
+
     results: list[dict[str, Any]] = []
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text.strip()) if s.strip()]
+    active_subject = _pick_default_subject(known_subjects)
+    last_person: str | None = None
+
+    def _emit(
+        subj: str,
+        pred: str,
+        val: str,
+        ctx: dict[str, str],
+        ev_type: EventType,
+        vf: datetime,
+        vf_explicit: bool,
+        vt: datetime | None,
+        label: ExtractionLabel,
+        quote: str,
+        seen_keys: set[tuple[str, str, str]],
+    ) -> None:
+        key = (subj.lower(), pred.lower(), val.lower())
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        results.append(
+            {
+                "subject": subj,
+                "predicate": pred,
+                "value": val,
+                "context": ctx,
+                "event_type": ev_type.value,
+                "valid_from": iso_utc(vf),
+                "valid_from_explicit": vf_explicit,
+                "valid_to": iso_utc(vt) if vt else None,
+                "extraction_label": label.value,
+                "quote": quote,
+                "assertion": True,
+                "extractor_version": "rule-v2",
+            }
+        )
 
     for sent in sentences:
-        # Drop questions, hypotheticals, conditionals, negations, and future statements (PRD §9.4)
+        # Track project introduction even if the sentence itself doesn't emit a stack fact yet
+        m_proj = _PROJECT_INTRO_RE.search(sent)
+        if m_proj:
+            cand = _clean_entity(m_proj.group("proj"))
+            if _is_valid_subject(cand):
+                active_subject = cand
+
+        try:
+            vf, vf_explicit, vt = _resolve_time_phrase(sent, occ)
+        except (ValueError, TypeError, OverflowError):
+            vf, vf_explicit, vt = occ, False, None
+        sent_ctx = _extract_context(sent)
+        seen_keys: set[tuple[str, str, str]] = set()
+
+        # 1. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
+        if not sent.endswith("?"):
+            m_prop = _PROPOSAL_RE.search(sent)
+            if m_prop and active_subject and not _HYPOTHETICAL_RE.search(sent):
+                prop_val = re.split(r"\bbecause\b", m_prop.group("prop"), maxsplit=1, flags=re.I)[0].strip(" .,;")
+                if prop_val:
+                    _emit(
+                        active_subject,
+                        "proposed_change",
+                        prop_val,
+                        sent_ctx,
+                        EventType.STATE,
+                        vf,
+                        vf_explicit,
+                        vt,
+                        ExtractionLabel.INFERRED_STRONG,
+                        sent,
+                        seen_keys,
+                    )
+                continue
+
+            # 2. Decisions (especially pending/incomplete ones like "decided to migrate..., but not complete")
+            m_dec = _DECISION_RE.search(sent)
+            if m_dec and active_subject:
+                dec_val = m_dec.group("dec").strip(" .,;")
+                if _INCOMPLETE_MARKER_RE.search(sent):
+                    dec_val = f"{dec_val} (pending)"
+                _emit(
+                    active_subject,
+                    "decision",
+                    dec_val,
+                    sent_ctx,
+                    EventType.STATE,
+                    vf,
+                    vf_explicit,
+                    vt,
+                    ExtractionLabel.EXTRACTED,
+                    sent,
+                    seen_keys,
+                )
+                continue
+
+        # 3. Drop questions, hypotheticals, conditionals, negations, and future statements (PRD §9.4)
         if (
             sent.endswith("?")
             or _HYPOTHETICAL_RE.search(sent)
@@ -157,38 +354,108 @@ def extract_claims_rule_based(
         elif _UPDATE_RE.search(sent):
             ev_type = EventType.UPDATE
 
-        try:
-            vf, vf_explicit, vt = _resolve_time_phrase(sent, occ)
-        except (ValueError, TypeError, OverflowError):
-            # Invalid/unparseable date phrase: fall back to occurred_at, not explicit
-            vf, vf_explicit, vt = occ, False, None
-        sent_ctx = _extract_context(sent)
-
         clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sent) if c.strip()]
+        legacy_matched_sent = False
         for clause in clauses:
             clause_ctx = _extract_context(clause)
             ctx = {**sent_ctx, **clause_ctx} if clause_ctx else sent_ctx
             for pat, pred, label in _PATTERNS:
                 for m in pat.finditer(clause):
+                    legacy_matched_sent = True
                     subj = " ".join(m.group("subj").split())
                     val = " ".join(m.group("val").strip(".,;").split())
                     if pred == "owner":
                         val = _TRAILING_PREP_RE.sub("", val).strip()
-                    results.append(
-                        {
-                            "subject": subj,
-                            "predicate": pred,
-                            "value": val,
-                            "context": ctx,
-                            "event_type": ev_type.value,
-                            "valid_from": iso_utc(vf),
-                            "valid_from_explicit": vf_explicit,
-                            "valid_to": iso_utc(vt) if vt else None,
-                            "extraction_label": label.value,
-                            "quote": sent,
-                            "assertion": True,
-                            "extractor_version": "rule-v1",
-                        }
-                    )
+                    _emit(subj, pred, val, ctx, ev_type, vf, vf_explicit, vt, label, sent, seen_keys)
+
+        if legacy_matched_sent:
+            continue
+
+        # 4. General conversational entity-relation extraction
+        # 4a. Person / Organization / Preferences / Location
+        for m in _PERSON_WORKS_AT_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                last_person = subj
+                verb = m.group("verb").lower()
+                et = EventType.UPDATE if verb in {"joined", "moved to"} else ev_type
+                _emit(subj, "works_at", val, sent_ctx, et, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _PERSON_PREFERS_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                last_person = subj
+                _emit(subj, "prefers", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        if last_person:
+            for m in _PERSON_PREFERS_CONT_RE.finditer(sent):
+                val = _clean_entity(m.group("val"))
+                if val:
+                    _emit(last_person, "prefers", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _PERSON_BUILDS_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                last_person = subj
+                active_subject = val
+                _emit(subj, "owns_project", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _PERSON_LOCATION_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                last_person = subj
+                _emit(subj, "location", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        # 4b. Explicit project framework / database / deadline
+        fw_matched = False
+        for m in _EXPLICIT_FRAMEWORK_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                fw_matched = True
+                _emit(subj, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        if not fw_matched and active_subject:
+            for m in _IMPLICIT_BACKEND_RE.finditer(sent):
+                val = _clean_entity(m.group("val"))
+                if val:
+                    fw_matched = True
+                    _emit(active_subject, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        if not fw_matched and active_subject:
+            for m in _ENV_NOW_USES_RE.finditer(sent):
+                val = _clean_entity(m.group("val"))
+                env_raw = m.group("env").lower()
+                env_norm = "prod" if env_raw.startswith("prod") else ("dev" if env_raw.startswith("dev") else env_raw)
+                ctx = {**sent_ctx, "env": env_norm}
+                if val:
+                    _emit(active_subject, "framework", val, ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        db_matched = False
+        for m in _EXPLICIT_DB_RE.finditer(sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                db_matched = True
+                _emit(subj, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        if not db_matched and active_subject:
+            for m in _IMPLICIT_DB_RE.finditer(sent):
+                val = _clean_entity(m.group("val"))
+                if val:
+                    _emit(active_subject, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
+        for m in _DEADLINE_RE.finditer(sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                _emit(subj, "deadline", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
     return results

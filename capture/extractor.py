@@ -139,7 +139,7 @@ def extract_claims(
         occ = datetime.now(timezone.utc)
 
     if llm_fn is None:
-        return extract_claims_rule_based(text, occ, role=role)
+        return extract_claims_rule_based(text, occ, role=role, known_subjects=known_subjects)
 
     subj_hint = ""
     if known_subjects:
@@ -150,18 +150,22 @@ def extract_claims(
         )
 
     prompt = (
-        "Extract ONLY key durable factual assertions (configs, versions, ports, hosts, owners, rate limits, environments, operational facts) as a concise JSON array (at most 8 items; return [] for trivial file-write logs, questions, or hypotheticals).\n"
+        "Extract key durable facts, relationships, decisions, and proposals from the text (people, organizations, projects, preferences, deadlines, architecture/business decisions, tech stack, configs, and operational facts) as a concise JSON array (at most 10 items; return [] for pure questions, hypotheticals, or trivial chatter).\n"
+        "CRITICAL DISTINCTION RULES:\n"
+        "- Never turn a tentative proposal (e.g. 'we should migrate to FastAPI') into an active state claim (framework=FastAPI); use predicate 'proposed_change' instead.\n"
+        "- Never turn an incomplete/pending decision (e.g. 'decided to migrate, not complete yet') into an active state claim; use predicate 'decision' with '(pending)' instead.\n"
+        "- Only emit event_type='UPDATE' on an active state predicate (e.g. 'framework', 'works_at', 'deadline') when a change is confirmed or completed.\n"
         "Each object MUST have these exact keys:\n"
-        '- "subject": entity/service/project name (e.g. "marketing_site", "inventory-api", "db-1")\n'
+        '- "subject": canonical person, organization, project, or service name (e.g. "CampusConnect", "Rahul", "db-1")\n'
         + subj_hint
-        + '- "predicate": concise snake_case attribute name (e.g. "port", "framework", "version", "rate_limit", "owner", "host", "database")\n'
-        '- "value": concise factual value string (e.g. "8080", "1.1.0", "500", "growth-team")\n'
+        + '- "predicate": concise snake_case relation/attribute (e.g. "works_at", "prefers", "owns_project", "framework", "database", "deadline", "proposed_change", "decision", "owner", "port", "version")\n'
+        '- "value": concise factual value string (e.g. "FastAPI", "PostgreSQL", "Company B", "December 25")\n'
         '- "context": JSON object of scope dimensions like {"env": "prod"} or {"env": "staging"} (use {} if global/unspecified; NEVER a string)\n'
-        '- "event_type": "STATE" (initial/current), "UPDATE" (change/migration), or "CORRECTION" (fixing an error)\n'
+        '- "event_type": "STATE" (initial/current), "UPDATE" (confirmed change/migration), or "CORRECTION" (fixing an error)\n'
         '- "time_phrase": explicit date substring from text if present (e.g. "on 2026-12-01"), else null\n'
         '- "extraction_label": "EXTRACTED", "INFERRED_STRONG", or "INFERRED_WEAK"\n'
         '- "quote": short exact verbatim substring from the input text supporting this claim\n'
-        '- "assertion": boolean true for confirmed facts; false for questions, hypotheticals, negations, or unconfirmed rumors\n'
+        '- "assertion": boolean true for confirmed facts/decisions/proposals; false for questions, hypotheticals, negations, or unconfirmed rumors\n'
         "Return ONLY valid JSON.\n\nText:\n"
         + text
     )
@@ -379,7 +383,7 @@ def ingest_transcript(
             occ,
             role=role,
             llm_fn=llm_fn,
-            known_subjects=seen_subjects if llm_fn is not None and seen_subjects else None,
+            known_subjects=seen_subjects if seen_subjects else None,
         )
         for c in claims:
             subj_str = str(c.get("subject") or "").strip()

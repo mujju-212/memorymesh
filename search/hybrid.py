@@ -55,9 +55,23 @@ def _dot(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
-def _fact_text(fact: dict) -> str:
+def _fact_text(fact: dict, quote: str = "", source_id: str = "") -> str:
+    """Build Anthropic-style contextual chunk text combining entity, source, date, scope, and verbatim quote."""
     ctx = " ".join(f"{k}={v}" for k, v in sorted((fact.get("context") or {}).items()))
-    return f"{fact['entity_id']} {fact['predicate']} {fact['value']} {ctx}".strip()
+    vf = str(fact.get("valid_from") or "")[:10]
+    header_parts = [f"Entity: {fact['entity_id']}"]
+    if source_id:
+        header_parts.append(f"Source: {source_id}")
+    if vf:
+        header_parts.append(f"Date: {vf}")
+    if ctx:
+        header_parts.append(f"Scope: {ctx}")
+    header = " | ".join(header_parts)
+    pred = str(fact["predicate"]).replace("_", " ")
+    base = f"[{header}] {pred} = {fact['value']}"
+    if quote:
+        base += f" — Quote: {quote}"
+    return base.strip()
 
 
 def rrf_fuse(rankings: Sequence[Sequence[str]], *, k: int = 60, limit: int = 30) -> list[tuple[str, float]]:
@@ -74,17 +88,29 @@ class VectorIndex:
 
     def __init__(self, db_path: str | Path, embedder: Embedder | None = None) -> None:
         self.db_path = str(db_path)
-        self.embedder = embedder or default_embedder(prefer_onnx=False)
+        self.embedder = embedder or default_embedder(prefer_onnx=True)
         with _connect(self.db_path) as conn:
             conn.executescript(_VEC_SCHEMA)
 
-    def sync_from_facts(self, facts: Iterable[dict]) -> dict[str, int]:
-        """Incrementally embed new/changed indexable facts and prune deleted/inactive ones."""
+    def sync_from_facts(self, facts: Iterable[dict], *, store: object | None = None) -> dict[str, int]:
+        """Incrementally embed new/changed indexable facts (with contextual quote headers) and prune inactive ones."""
         live: dict[str, tuple[str, str, str]] = {}
         for f in facts:
             if f.get("status") not in _INDEXABLE_STATUSES:
                 continue
-            txt = _fact_text(f)
+            quote = str(f.get("quote") or "")
+            source_id = str(f.get("source_id") or "")
+            if store is not None and not quote:
+                try:
+                    ev = store.get_event(f["fact_id"])  # type: ignore[attr-defined]
+                    if ev is not None:
+                        q_sha = ev.payload.get("quote_sha256")
+                        if q_sha:
+                            quote = store.get_blob(q_sha) or ""  # type: ignore[attr-defined]
+                        source_id = source_id or str(ev.payload.get("source_id") or "")
+                except Exception:
+                    pass
+            txt = _fact_text(f, quote=quote, source_id=source_id)
             sha = hashlib.sha256(txt.encode("utf-8")).hexdigest()
             live[str(f["fact_id"])] = (str(f["entity_id"]), txt, sha)
 

@@ -44,6 +44,9 @@ predicates:
     type: string
     aliases:
       - web_framework
+      - backend
+      - backend_framework
+      - backend technology
   version:
     cardinality: single
     type: semver
@@ -223,3 +226,82 @@ predicates:
   env_var_declared:
     cardinality: single
     type: bool
+
+  # General-purpose conversational & organizational memory predicates
+  works_at:
+    cardinality: single
+    type: string
+    aliases:
+      - employer
+      - company
+      - works for
+  role:
+    cardinality: single
+    type: string
+    aliases:
+      - job_title
+      - position
+  prefers:
+    cardinality: multi
+    type: string
+    aliases:
+      - preference
+      - likes
+      - preferred_language
+      - preferred_tool
+  owns_project:
+    cardinality: multi
+    type: string
+    aliases:
+      - builds
+      - building
+      - working_on
+      - project
+  uses:
+    cardinality: multi
+    type: string
+    aliases:
+      - uses_tech
+      - tech_stack
+      - stack
+  deadline:
+    cardinality: single
+    type: string
+    aliases:
+      - due_date
+      - target_date
+      - project_deadline
+  status:
+    cardinality: single
+    type: string
+    aliases:
+      - project_status
+      - migration_status
+      - current_status
+  location:
+    cardinality: single
+    type: string
+    aliases:
+      - based_in
+      - lives_in
+      - city
+  proposed_change:
+    cardinality: multi
+    type: string
+    aliases:
+      - proposal
+      - considering
+      - suggested_change
+  decision:
+    cardinality: multi
+    type: string
+    aliases:
+      - decided
+      - architecture_decision
+      - agreed_on
+  wiki_article:
+    cardinality: single
+    type: string
+    aliases:
+      - wiki_summary
+      - architecture_summary
