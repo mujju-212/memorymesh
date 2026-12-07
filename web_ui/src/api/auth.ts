@@ -9,17 +9,57 @@ export interface CloudSession {
 const STORAGE_KEY = "mm_cloud_session_v1";
 let memorySession: CloudSession | null = null;
 
+function decodeJwtEmail(jwt: string): string | null {
+  try {
+    const parts = jwt.split(".");
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { email?: string };
+    return payload.email || null;
+  } catch {
+    return null;
+  }
+}
+
+function cleanHashToExplorer(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.history.replaceState(null, "", `${window.location.pathname}#explorer`);
+  } catch {
+    window.location.hash = "#explorer";
+  }
+}
+
 export function parseOAuthHashIfPresent(): CloudSession | null {
   if (typeof window === "undefined") return null;
   const hash = window.location.hash || "";
-  if (!hash.includes("access_token=")) return null;
-  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const idx = hash.indexOf("access_token=");
+  if (idx === -1) return null;
+  const params = new URLSearchParams(hash.slice(idx));
   const tok = params.get("access_token");
   if (!tok) return null;
-  const session: CloudSession = { access_token: tok, email: null, via: "supabase" };
+  const session: CloudSession = { access_token: tok, email: decodeJwtEmail(tok), via: "supabase" };
   saveSession(session);
-  window.location.hash = "#explorer";
+  cleanHashToExplorer();
   return session;
+}
+
+export function parseOAuthErrorIfPresent(): string | null {
+  if (typeof window === "undefined") return null;
+  const hash = window.location.hash || "";
+  const search = window.location.search || "";
+  const raw = hash.includes("error=")
+    ? hash.slice(hash.indexOf("error="))
+    : search.includes("error=")
+    ? search.replace(/^\?/, "")
+    : "";
+  if (!raw) return null;
+  const params = new URLSearchParams(raw);
+  const desc = params.get("error_description") || params.get("error");
+  if (!desc) return null;
+  cleanHashToExplorer();
+  return desc;
 }
 
 export function getSession(): CloudSession | null {
@@ -125,6 +165,6 @@ export function buildOAuthUrl(supabaseUrl: string, provider: "github" | "google"
     typeof window !== "undefined" && window.location.origin && window.location.origin !== "null"
       ? window.location.origin
       : "";
-  const redirectTo = encodeURIComponent(`${origin}/#explorer`);
+  const redirectTo = encodeURIComponent(`${origin}/`);
   return `${supabaseUrl.replace(/\/$/, "")}/auth/v1/authorize?provider=${provider}&redirect_to=${redirectTo}`;
 }

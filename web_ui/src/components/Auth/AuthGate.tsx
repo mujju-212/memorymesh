@@ -11,6 +11,7 @@ import {
 export interface AuthGateProps {
   supabaseUrl: string | null;
   supabaseAnonKey: string | null;
+  initialError?: string | null;
   onAuthenticated: (session: CloudSession) => void;
   onBackLanding: () => void;
   onOpenDocs: () => void;
@@ -19,6 +20,7 @@ export interface AuthGateProps {
 export function AuthGate({
   supabaseUrl,
   supabaseAnonKey,
+  initialError = null,
   onAuthenticated,
   onBackLanding,
   onOpenDocs,
@@ -29,7 +31,7 @@ export function AuthGate({
   const [password, setPassword] = useState("");
   const [syncToken, setSyncToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(initialError);
   const [info, setInfo] = useState<string | null>(null);
 
   const handleAccountSubmit = async (e: FormEvent) => {

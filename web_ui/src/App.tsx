@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type CloudSession, clearSession, getSession, parseOAuthHashIfPresent } from "./api/auth";
+import { type CloudSession, clearSession, getSession, parseOAuthErrorIfPresent, parseOAuthHashIfPresent } from "./api/auth";
 import { api } from "./api/client";
 import { AuthGate } from "./components/Auth/AuthGate";
 import { ImpactView } from "./components/CodeGraph/ImpactView";
@@ -25,8 +25,17 @@ import type { GraphKind, GraphNode, GraphResponse, OverviewResponse, ViewMode } 
 export default function App() {
   const [surface, setSurface] = useState<"landing" | "explorer" | "docs">(() => {
     if (typeof window === "undefined") return "landing";
-    if (window.location.hash === "#explorer") return "explorer";
-    if (window.location.hash === "#docs") return "docs";
+    const h = window.location.hash || "";
+    if (
+      h === "#explorer" ||
+      h.startsWith("#explorer") ||
+      h.includes("access_token=") ||
+      h.includes("error=") ||
+      window.location.search.includes("error=")
+    ) {
+      return "explorer";
+    }
+    if (h === "#docs") return "docs";
     return "landing";
   });
   const [apiOnline, setApiOnline] = useState(true);
@@ -36,6 +45,7 @@ export default function App() {
     supabase_url?: string | null;
     supabase_anon_key?: string | null;
   } | null>(null);
+  const [oauthError] = useState<string | null>(() => parseOAuthErrorIfPresent());
   const [session, setSession] = useState<CloudSession | null>(() => parseOAuthHashIfPresent() || getSession());
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
@@ -65,8 +75,19 @@ export default function App() {
       setApiOnline(true);
       setOverview(ov);
       setRefreshKey((k) => k + 1);
-    } catch {
-      setApiOnline(false);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (
+        getSession() &&
+        (msg.includes("Invalid or expired session") ||
+          msg.includes("Invalid or revoked sync token") ||
+          msg.includes("HTTP 401"))
+      ) {
+        clearSession();
+        setSession(null);
+      } else {
+        setApiOnline(false);
+      }
     } finally {
       setLoading(false);
     }
@@ -79,7 +100,14 @@ export default function App() {
       .catch(() => {});
     reloadAll();
     const onHash = () => {
-      setSurface(window.location.hash === "#explorer" ? "explorer" : window.location.hash === "#docs" ? "docs" : "landing");
+      const h = window.location.hash || "";
+      setSurface(
+        h === "#explorer" || h.startsWith("#explorer") || h.includes("access_token=") || h.includes("error=")
+          ? "explorer"
+          : h === "#docs"
+          ? "docs"
+          : "landing"
+      );
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -209,6 +237,7 @@ export default function App() {
       <AuthGate
         supabaseUrl={modeInfo.supabase_url ?? null}
         supabaseAnonKey={modeInfo.supabase_anon_key ?? null}
+        initialError={oauthError}
         onAuthenticated={(sess) => {
           setSession(sess);
           void reloadAll();
