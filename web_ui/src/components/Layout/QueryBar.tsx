@@ -39,7 +39,7 @@ export function QueryBar({ onSubmitQuery, loading }: QueryBarProps) {
         type="search"
         value={text}
         onChange={(e) => setText(e.target.value)}
-        placeholder="Query facts, modules, or ask temporal questions...  (press /)"
+        placeholder="Ask memory or search facts… (/)"
         aria-label="MemoryMesh query input"
       />
       <div className="pill-group" role="group" aria-label="Query mode">

@@ -40,6 +40,10 @@ _CONFIG_LOCAL_PREFIXES = (
 )
 
 
+class TokenCreateRequest(BaseModel):
+    label: str = "My Laptop"
+
+
 class RememberRequest(BaseModel):
     subject: str
     predicate: str
@@ -75,7 +79,13 @@ class AskRequest(BaseModel):
     agent_id: str = "claude-code@laptop"
     project: str | None = None
     scope: str = "project"
+    session_id: str | None = None
+    conversation_history: list[dict[str, Any]] | None = None
 
+
+class VerifyDraftRequest(BaseModel):
+    draft_text: str
+    subject: str | None = None
 
 class ContextRequest(BaseModel):
     query: str | None = None
@@ -87,6 +97,31 @@ class ContextRequest(BaseModel):
 class ProjectActionRequest(BaseModel):
     project: str | None = None
 
+
+
+class IngestRequest(BaseModel):
+    text: str
+    source_id: str = "web-chat"
+    source_class: str = "AUTHORITATIVE_USER"
+    role: str = "USER"
+    agent_id: str = "claude-code@laptop"
+    occurred_at: str | None = None
+
+
+class MergeAliasRequest(BaseModel):
+    canonical: str
+    alias: str
+
+
+class PromotePredicateRequest(BaseModel):
+    name: str
+    cardinality: str = "single"
+    value_type: str = "string"
+
+
+class ConnectProjectRequest(BaseModel):
+    path: str
+    name: str | None = None
 
 def _is_file_db(db_path: str | Path) -> bool:
     return bool(db_path) and str(db_path) != ":memory:"
@@ -274,6 +309,78 @@ def create_web_router(
                 mem_edges = [
                     e for e in mem_edges if e["source"] in allowed and e["target"] in allowed
                 ]
+            # Expand memory facts into connected attribute/value nodes + labeled predicate edges
+            # so memory-only graphs visualize real relationships, disputes, and cascades.
+            existing_ids = {n["id"] for n in mem_nodes}
+            existing_edge_keys = {(e.get("source"), e.get("target"), e.get("type")) for e in mem_edges}
+            val_nodes: dict[str, dict[str, Any]] = {}
+            visible_statuses = {"ACTIVE", "DISPUTED", "INVALIDATED_BY_CASCADE"}
+            if include_historical:
+                visible_statuses.add("HISTORICAL")
+
+            for n in list(mem_nodes):
+                ent_id = n["id"]
+                ent_facts = n.get("facts") or []
+                for f in ent_facts:
+                    st = str(f.get("status", ""))
+                    if st not in visible_statuses:
+                        continue
+                    pred = str(f.get("predicate", "")).strip()
+                    val = str(f.get("value", "")).strip()
+                    if not pred or not val:
+                        continue
+                    # Skip noisy internal file metadata predicates from bloating the memory graph
+                    if pred in {"file_sha256", "file_line_count", "file_status", "file_language"}:
+                        continue
+                    # If the value itself is another known entity, connect directly; otherwise create a clean value node
+                    if val in existing_ids and val != ent_id:
+                        target_id = val
+                    else:
+                        short_val = val if len(val) <= 38 else val[:35] + "..."
+                        target_id = f"val:{pred}:{short_val}"
+                        if target_id not in val_nodes and target_id not in existing_ids:
+                            val_nodes[target_id] = {
+                                "id": target_id,
+                                "label": short_val,
+                                "kind": "value",
+                                "layer": n.get("layer", "chat"),
+                                "cluster": n.get("cluster", "memory"),
+                                "graph_kind": "memory",
+                                "facts": [f],
+                                "active_count": 1 if st == "ACTIVE" else 0,
+                                "historical_count": 1 if st == "HISTORICAL" else 0,
+                                "disputed_count": 1 if st == "DISPUTED" else 0,
+                                "cascade_count": 1 if st == "INVALIDATED_BY_CASCADE" else 0,
+                                "degree": 1,
+                                "summary": f"{pred} = {val}",
+                            }
+                        elif target_id in val_nodes:
+                            vn = val_nodes[target_id]
+                            vn["facts"].append(f)
+                            vn["degree"] = int(vn.get("degree", 0)) + 1
+                            if st == "DISPUTED":
+                                vn["disputed_count"] = int(vn.get("disputed_count", 0)) + 1
+                            elif st == "INVALIDATED_BY_CASCADE":
+                                vn["cascade_count"] = int(vn.get("cascade_count", 0)) + 1
+                            elif st == "ACTIVE":
+                                vn["active_count"] = int(vn.get("active_count", 0)) + 1
+
+                    ekey = (ent_id, target_id, pred)
+                    if ekey not in existing_edge_keys:
+                        existing_edge_keys.add(ekey)
+                        mem_edges.append({
+                            "source": ent_id,
+                            "target": target_id,
+                            "type": pred,
+                            "status": st,
+                            "confidence": str(f.get("extraction_label") or "EXTRACTED"),
+                            "fact_id": f.get("fact_id"),
+                            "graph_kind": "memory",
+                        })
+                        n["degree"] = int(n.get("degree", 0)) + 1
+
+            mem_nodes.extend(val_nodes.values())
+
             mem_bundle = {
                 "nodes": mem_nodes,
                 "edges": mem_edges,
@@ -792,7 +899,32 @@ def create_web_router(
     def api_ask(req: AskRequest) -> dict[str, Any]:
         ws, entries = _projects()
         pid = req.project or (entries[0].project_id if len(entries) == 1 else None)
-        res = mm.ask(question=req.question, agent_id=req.agent_id)
+        res = mm.ask(question=req.question, agent_id=req.agent_id, conversation_history=req.conversation_history, session_id=req.session_id)
+        parsed = res.get("parsed") or {}
+        if parsed.get("intent") == "impact" and parsed.get("target_file") and pid and _is_file_db(db_path):
+            try:
+                cg = CodeGraphStore(db_path)
+                imp = cg.impact(pid, str(parsed["target_file"]))
+                res["impact_report"] = {
+                    "target_path": imp.target_path,
+                    "direct_importers": list(imp.direct_importers),
+                    "transitive_importers": list(imp.transitive_importers),
+                    "related_tests": list(imp.related_tests),
+                }
+                res["result"]["primary_beliefs"] = [
+                    {
+                        "fact_id": f"impact:{imp.target_path}",
+                        "entity": imp.target_path,
+                        "predicate": "impact_blast_radius",
+                        "value": f"{len(imp.direct_importers)} direct importers ({', '.join(imp.direct_importers[:6])}{'...' if len(imp.direct_importers) > 6 else ''}), {len(imp.transitive_importers)} transitive",
+                        "status": "ACTIVE",
+                        "confidence": 1.0,
+                        "valid_from": "",
+                    }
+                ]
+                res["result"]["notes"] = []
+            except Exception:
+                pass
         return {**res, "project_id": pid, "workspace_id": ws.workspace_id if ws else None}
 
     @router.post("/context")
@@ -804,6 +936,586 @@ def create_web_router(
         loc = locate(path=str(ws.root), project_id=pid)
         ctx = build_context(loc, query=req.query, budget_tokens=req.budget_tokens, scope=req.scope, mesh=mm)
         return ctx.as_dict()
+
+    @router.get("/wiki")
+    def api_wiki(project: str | None = None) -> dict[str, Any]:
+        ws, entries = _projects()
+        all_facts = mm.store.list_facts()
+        if project:
+            pid_low = project.strip().lower()
+            all_facts = [
+                f for f in all_facts
+                if _match_project(str(f.get("entity_id", "")), project)
+                or str(f.get("entity_id", "")).strip().lower() == pid_low
+            ]
+
+        # Load verbatim quotes and source provenance from CLAIM/EPISODE events
+        claim_quotes: dict[str, tuple[str | None, str | None, str | None]] = {}
+        try:
+            import json as _j
+            for row in mm.store.conn.execute("SELECT event_id, payload FROM events WHERE kind='CLAIM'").fetchall():
+                pl = _j.loads(row["payload"])
+                cid = pl.get("claim_id") or row["event_id"]
+                qtxt = pl.get("quote")
+                if not qtxt and pl.get("quote_sha256"):
+                    qtxt = mm.store.get_blob(str(pl["quote_sha256"]))
+                claim_quotes[str(cid)] = (qtxt, pl.get("source_id"), pl.get("source_class"))
+        except Exception:
+            pass
+
+        pages_by_entity: dict[str, dict[str, Any]] = {}
+        for f in all_facts:
+            raw_ent = str(f.get("entity_id") or "").strip()
+            if not raw_ent:
+                continue
+            # Collapse noisy per-dep / per-env scanner sub-entities into their parent project Wiki page
+            if raw_ent.startswith("project:") and "/" in raw_ent:
+                proj_root, sub = raw_ent.split("/", 1)
+                if sub.startswith(("dep.", "env:", "dockerfile:", "compose:", "ci:", "make:")):
+                    ent = proj_root
+                else:
+                    ent = raw_ent
+            else:
+                ent = raw_ent
+            page = pages_by_entity.setdefault(
+                ent,
+                {
+                    "entity_id": ent,
+                    "title": ent.split("/", 1)[-1] if ent.startswith("project:") else ent,
+                    "kind": "project" if ent.startswith("project:") else ("code" if ent.startswith("code:") else "entity"),
+                    "active_facts": [],
+                    "proposals": [],
+                    "decisions": [],
+                    "disputes": [],
+                    "historical_facts": [],
+                    "cascade_warnings": [],
+                },
+            )
+            st = str(f.get("status", ""))
+            pred = str(f.get("predicate", ""))
+            entry = {
+                "fact_id": f.get("fact_id"),
+                "predicate": f"{raw_ent.split('/', 1)[1]}" if (raw_ent != ent and "/" in raw_ent) else pred,
+                "value": f.get("value"),
+                "status": st,
+                "confidence": f.get("confidence"),
+                "trust": f.get("trust"),
+                "valid_from": f.get("valid_from"),
+                "valid_to": f.get("valid_to"),
+                "context": f.get("context") or {},
+                "quote": f.get("quote") or (claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))[0]),
+                "source_id": claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))[1],
+                "source_class": claim_quotes.get(str(f.get("fact_id", "")), (None, None, None))[2],
+            }
+            if st == "DISPUTED":
+                page["disputes"].append(entry)
+            elif st == "HISTORICAL":
+                page["historical_facts"].append(entry)
+            elif st == "INVALIDATED_BY_CASCADE":
+                page["cascade_warnings"].append(entry)
+            elif st == "ACTIVE":
+                if pred == "proposed_change":
+                    page["proposals"].append(entry)
+                elif pred == "decision":
+                    page["decisions"].append(entry)
+                else:
+                    page["active_facts"].append(entry)
+
+        # Attach linked README / code summary for connected projects
+        project_readmes: dict[str, str] = {}
+        if ws is not None:
+            for e in entries:
+                readme_path = ws.root / e.rel_path / "README.md"
+                if readme_path.is_file():
+                    try:
+                        project_readmes[f"project:{e.project_id}"] = readme_path.read_text(encoding="utf-8")[:1200]
+                    except OSError:
+                        pass
+
+        pages = []
+        for ent, page in sorted(pages_by_entity.items(), key=lambda kv: (-len(kv[1]["active_facts"]) - len(kv[1]["disputes"]), kv[0])):
+            if ent in project_readmes:
+                page["readme_excerpt"] = project_readmes[ent]
+
+            # Pull optional host-agent-authored wiki_article separately from attribute table
+            agent_art = None
+            filtered_active = []
+            for af in page["active_facts"]:
+                if af.get("predicate") == "wiki_article" and agent_art is None:
+                    agent_art = str(af.get("value") or "")
+                else:
+                    filtered_active.append(af)
+            page["active_facts"] = filtered_active
+            page["agent_article"] = agent_art
+
+            # Synthesize a crisp, living narrative paragraph directly from verified memory state
+            parts: list[str] = []
+            title = page["title"]
+            if page["active_facts"]:
+                highlights = ", ".join(
+                    f"{f['predicate'].replace('_', ' ')} is {f['value']}"
+                    + (f" ({','.join(f'{k}={v}' for k, v in (f.get('context') or {}).items())})" if f.get("context") else "")
+                    for f in page["active_facts"][:4]
+                )
+                parts.append(f"{title} currently has verified state where {highlights}.")
+            else:
+                parts.append(f"{title} is tracked in MemoryMesh with no uncontested active attributes right now.")
+
+            if page["disputes"]:
+                d_vals = " vs. ".join(f"{d['value']} ({d['predicate']})" for d in page["disputes"][:3])
+                parts.append(
+                    f"Attention: there are {len(page['disputes'])} conflicting claims awaiting resolution ({d_vals})."
+                )
+            if page["decisions"] or page["proposals"]:
+                dp_items = [d["value"] for d in (page["decisions"] + page["proposals"])[:2]]
+                parts.append(f"Recorded decisions and proposals include: {'; '.join(dp_items)}.")
+            if page["historical_facts"]:
+                h0 = page["historical_facts"][0]
+                parts.append(
+                    f"Historically, {h0['predicate'].replace('_', ' ')} was {h0['value']} "
+                    f"({str(h0.get('valid_from') or '')[:10]} to {str(h0.get('valid_to') or 'superseded')[:10]}), "
+                    f"with {len(page['historical_facts'])} archived transition(s) preserved for time-travel."
+                )
+            if page["cascade_warnings"]:
+                c0 = page["cascade_warnings"][0]
+                parts.append(
+                    f"Dependency cascade alert: {c0['predicate']}={c0['value']} was automatically invalidated after a premise change."
+                )
+
+            page["narrative"] = " ".join(parts)
+            page["summary"] = (
+                f"{len(page['active_facts'])} active beliefs · "
+                f"{len(page['decisions']) + len(page['proposals'])} decisions/proposals · "
+                f"{len(page['disputes'])} disputes · "
+                f"{len(page['historical_facts'])} historical"
+            )
+            pages.append(page)
+
+        for pg in pages:
+            pg["category"] = "memory"
+
+        # Auto-generate categorized Code Subsystem Wiki pages from ws_code_nodes / ws_code_edges
+        pid_for_code = project or (entries[0].project_id if len(entries) == 1 else None)
+        if _is_file_db(db_path) and pid_for_code:
+            try:
+                CodeGraphStore(db_path)
+                conn = mm.store.conn
+                c_nodes = conn.execute(
+                    "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=?",
+                    (pid_for_code,),
+                ).fetchall()
+                c_edges = conn.execute(
+                    "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','references')",
+                    (pid_for_code,),
+                ).fetchall()
+
+                def _subsys_key(rel: str) -> str:
+                    parts = rel.split("/")
+                    if len(parts) == 1:
+                        return "root"
+                    if parts[0] in {"src", "backend"} and len(parts) >= 3:
+                        return f"{parts[0]}/{parts[1]}"
+                    return parts[0]
+
+                subsys_files: dict[str, list[dict[str, Any]]] = {}
+                subsys_syms: dict[str, list[dict[str, str]]] = {}
+                file_to_subsys: dict[str, str] = {}
+                file_sym_counts: dict[str, int] = {}
+
+                for r in c_nodes:
+                    rel = str(r["path"])
+                    sk = _subsys_key(rel)
+                    if r["kind"] == "file":
+                        file_to_subsys[str(r["node_id"])] = sk
+                        subsys_files.setdefault(sk, []).append(
+                            {"path": rel, "name": str(r["name"]), "lang": str(r["lang"])}
+                        )
+                    else:
+                        file_sym_counts[rel] = file_sym_counts.get(rel, 0) + 1
+                        subsys_syms.setdefault(sk, []).append(
+                            {"kind": str(r["kind"]), "name": str(r["name"]), "path": rel, "lang": str(r["lang"])}
+                        )
+
+                out_links: dict[str, set[str]] = {}
+                in_links: dict[str, set[str]] = {}
+                for e in c_edges:
+                    s_sub = file_to_subsys.get(str(e["src"]))
+                    d_sub = file_to_subsys.get(str(e["dst"]))
+                    if s_sub and d_sub and s_sub != d_sub:
+                        out_links.setdefault(s_sub, set()).add(d_sub)
+                        in_links.setdefault(d_sub, set()).add(s_sub)
+
+                for sk, flist in sorted(subsys_files.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+                    if len(flist) == 0:
+                        continue
+                    flist_sorted = sorted(flist, key=lambda x: x["path"])
+                    for fitem in flist_sorted:
+                        fitem["symbols"] = file_sym_counts.get(fitem["path"], 0)
+                    syms = subsys_syms.get(sk, [])
+                    langs = sorted({fitem["lang"] for fitem in flist_sorted})
+                    top_files = ", ".join(f["name"] for f in flist_sorted[:5])
+                    top_syms = ", ".join(s["name"] for s in syms[:6])
+                    imports_from = sorted(out_links.get(sk, set()))
+                    used_by = sorted(in_links.get(sk, set()))
+
+                    narr = f"`{sk}/` contains {len(flist_sorted)} source file(s) ({', '.join(langs)})"
+                    if top_files:
+                        narr += f", including {top_files}"
+                    narr += "."
+                    if top_syms:
+                        narr += f" Key defined symbols include {top_syms} ({len(syms)} total indexed symbols)."
+                    if imports_from:
+                        narr += f" Depends on: {', '.join(imports_from[:6])}."
+                    if used_by:
+                        narr += f" Imported by: {', '.join(used_by[:6])}."
+
+                    pages.append(
+                        {
+                            "entity_id": f"subsystem:{pid_for_code}:{sk}",
+                            "title": f"{sk}/" if sk != "root" else "Repository Root",
+                            "kind": "subsystem",
+                            "category": "subsystem",
+                            "summary": f"{len(flist_sorted)} files · {len(syms)} symbols · {', '.join(langs)}",
+                            "narrative": narr,
+                            "agent_article": None,
+                            "source_files": flist_sorted[:40],
+                            "key_symbols": syms[:24],
+                            "wiring": {"imports": imports_from, "imported_by": used_by},
+                            "active_facts": [],
+                            "proposals": [],
+                            "decisions": [],
+                            "disputes": [],
+                            "historical_facts": [],
+                            "cascade_warnings": [],
+                        }
+                    )
+            except Exception:
+                pass
+
+        return {
+            "workspace_id": ws.workspace_id if ws else None,
+            "total_pages": len(pages),
+            "pages": pages,
+        }
+
+    @router.post("/ingest")
+    def api_ingest(
+        req: IngestRequest,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        import tempfile
+        from memorymesh.capture.extractor import ingest_transcript
+        from memorymesh.core.events import iso_utc
+        from datetime import datetime, timezone
+
+        _guard_write(authorization, x_agent_id)
+        raw = req.text.strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Input text cannot be empty")
+
+        occ = req.occurred_at or iso_utc(datetime.now(timezone.utc))
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        jsonl_lines: list[str] = []
+        for ln in lines:
+            if ln.startswith("{") and ln.endswith("}"):
+                jsonl_lines.append(ln)
+            else:
+                import json as _json
+                jsonl_lines.append(
+                    _json.dumps(
+                        {
+                            "role": req.role,
+                            "source_id": req.source_id,
+                            "source_class": req.source_class,
+                            "occurred_at": occ,
+                            "text": ln,
+                        }
+                    )
+                )
+
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tmp:
+            tmp.write("\n".join(jsonl_lines) + "\n")
+            tmp_path = Path(tmp.name)
+        try:
+            res = ingest_transcript(mm, tmp_path, agent_id=req.agent_id, occurred_at=occ)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return res
+
+    @router.post("/projects/connect")
+    def api_connect_project(
+        req: ConnectProjectRequest,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        from memorymesh.scan.init import InitOptions, init_project
+
+        _guard_write(authorization, x_agent_id)
+        repo_path = Path(req.path).expanduser().resolve()
+        if not repo_path.is_dir():
+            raise HTTPException(status_code=400, detail=f"Directory not found: {repo_path}")
+
+        try:
+            init_res = init_project(
+                InitOptions(
+                    path=repo_path,
+                    project_name=req.name or repo_path.name,
+                    create_workspace=True,
+                )
+            )
+            cg_stats: dict[str, Any] = {}
+            try:
+                cg = CodeGraphStore(init_res.db_path)
+                cg_stats = cg.build_project(init_res.project_id, repo_path)
+            except Exception:
+                cg_stats = {}
+            return {
+                "ok": True,
+                "project_id": init_res.project_id,
+                "path": str(repo_path),
+                "db_path": str(init_res.db_path),
+                "files_scanned": init_res.files_scanned,
+                "claims_stored": init_res.claims_stored,
+                "codegraph": cg_stats,
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/aliases/merge")
+    def api_merge_alias(
+        req: MergeAliasRequest,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _guard_write(authorization, x_agent_id)
+        try:
+            res = mm.register_alias(req.canonical.strip(), req.alias.strip())
+            mm.replay()
+            return {"ok": True, "result": res}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/predicates/promote")
+    def api_promote_predicate(
+        req: PromotePredicateRequest,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _guard_write(authorization, x_agent_id)
+        try:
+            res = mm.promote_predicate(req.name.strip(), cardinality=req.cardinality, value_type=req.value_type)
+            mm.replay()
+            return {"ok": True, "result": res}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/compare")
+    def api_compare(req: AskRequest) -> dict[str, Any]:
+        # 1. Real MemoryMesh conflict-aware, bi-temporal recall
+        mm_ans = mm.ask(question=req.question, agent_id=req.agent_id)
+        parsed = mm_ans.get("parsed") or {}
+        mm_res = mm_ans.get("result") or {}
+        mm_beliefs = mm_res.get("primary_beliefs") or []
+
+        # 2. Real Naive Append-Only Baseline on the EXACT same DB (ignores status/history/trust/quarantine)
+        all_facts = mm.store.list_facts()
+        subj = parsed.get("subject")
+        pred = parsed.get("predicate")
+        q_tokens = [tok for tok in req.question.lower().replace("?", "").split() if len(tok) >= 3]
+        naive_hits = []
+        for f in all_facts:
+            ent = str(f.get("entity_id") or "")
+            fp = str(f.get("predicate") or "")
+            val = str(f.get("value") or "")
+            if subj and pred:
+                if ent.lower() == str(subj).lower() and fp.lower() == str(pred).lower():
+                    naive_hits.append(f)
+            elif subj:
+                if ent.lower() == str(subj).lower():
+                    naive_hits.append(f)
+            else:
+                blob = f"{ent} {fp} {val}".lower()
+                if any(tok in blob for tok in q_tokens):
+                    naive_hits.append(f)
+
+        naive_chunks = [
+            {
+                "entity": str(f.get("entity_id") or ""),
+                "predicate": str(f.get("predicate") or ""),
+                "value": str(f.get("value") or ""),
+                "status": str(f.get("status") or ""),
+            }
+            for f in naive_hits[:12]
+        ]
+        stale_or_risky = sum(1 for c in naive_chunks if c["status"] != "ACTIVE")
+        return {
+            "question": req.question,
+            "memorymesh": {
+                "beliefs": [
+                    {
+                        "entity": b.get("entity") or b.get("entity_id") or "",
+                        "predicate": b.get("predicate") or "",
+                        "value": b.get("value") or "",
+                        "status": b.get("status") or "",
+                        "confidence": b.get("confidence"),
+                    }
+                    for b in mm_beliefs
+                ],
+                "disputes": len(mm_res.get("disputes") or []),
+                "abstain": bool(mm_res.get("abstain")),
+                "stale_leaked": 0,
+            },
+            "naive_store": {
+                "chunks": naive_chunks,
+                "stale_or_conflicting_count": stale_or_risky,
+            },
+        }
+
+    @router.get("/activity")
+    def api_activity(limit: int = Query(default=100, ge=1, le=300)) -> dict[str, Any]:
+        import json as _j
+        rows = mm.store.conn.execute(
+            "SELECT event_id, kind, payload, agent_id, recorded_at FROM events ORDER BY seq DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        events_out = []
+        for r in rows:
+            kind = str(r["kind"])
+            try:
+                pl = _j.loads(r["payload"])
+            except Exception:
+                pl = {}
+            ep_id = None
+            if kind == "CLAIM":
+                summary = f"{pl.get('subject','?')}.{pl.get('predicate','?')} = {pl.get('value','?')} ({pl.get('event_type','STATE')})"
+                ep_id = pl.get("episode_id")
+            elif kind == "EPISODE":
+                ep_id = pl.get("episode_id") or r["event_id"]
+                summary = f"Episode from {pl.get('source_id','?')} ({pl.get('source_class','?')})"
+            elif kind == "RETRACTION":
+                summary = f"Retracted {pl.get('target_kind','?')} {str(pl.get('target_id',''))[:10]} — {pl.get('reason','')}"
+            elif kind == "TOMBSTONE":
+                summary = f"Redacted episode {str(pl.get('episode_id',''))[:10]} — {pl.get('reason','')}"
+            elif kind == "RESOLUTION":
+                summary = f"Resolved dispute -> winner {str(pl.get('winner_claim_id',''))[:10]} ({pl.get('reason','')})"
+            else:
+                summary = str(pl)[:120]
+            events_out.append(
+                {
+                    "event_id": str(r["event_id"]),
+                    "kind": kind,
+                    "agent_id": str(r["agent_id"] or "system"),
+                    "recorded_at": str(r["recorded_at"]),
+                    "summary": summary,
+                    "episode_id": ep_id,
+                }
+            )
+        return {"total": len(events_out), "events": events_out}
+
+
+    def _ensure_local_tokens_table() -> None:
+        mm.store.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS mm_local_tokens (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                token_prefix TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
+            )
+            """
+        )
+        mm.store.conn.commit()
+
+    @router.get("/mode")
+    def api_mode() -> dict[str, Any]:
+        return {
+            "mode": "local",
+            "auth_required": False,
+            "db_path": str(db_path),
+            "supabase_url": None,
+            "supabase_anon_key": None,
+        }
+
+    @router.get("/tokens")
+    def api_list_tokens() -> dict[str, Any]:
+        _ensure_local_tokens_table()
+        rows = mm.store.conn.execute(
+            "SELECT id, label, token_prefix, created_at, last_used_at FROM mm_local_tokens ORDER BY created_at DESC"
+        ).fetchall()
+        return {
+            "tokens": [
+                {
+                    "id": str(r["id"]),
+                    "label": str(r["label"]),
+                    "token_prefix": str(r["token_prefix"]),
+                    "created_at": str(r["created_at"]),
+                    "last_used_at": r["last_used_at"],
+                }
+                for r in rows
+            ]
+        }
+
+    @router.post("/tokens")
+    def api_create_token(body: TokenCreateRequest) -> dict[str, Any]:
+        import uuid as _uuid
+        from datetime import datetime as _dt, timezone as _tz
+        from memorymesh.sync.supabase_store import generate_sync_token, hash_token
+
+        _ensure_local_tokens_table()
+        raw_token, prefix, tok_hash = generate_sync_token()
+        tid = str(_uuid.uuid4())
+        now = _dt.now(_tz.utc).isoformat()
+        mm.store.conn.execute(
+            "INSERT INTO mm_local_tokens (id, label, token_hash, token_prefix, created_at) VALUES (?, ?, ?, ?, ?)",
+            (tid, body.label.strip() or "My Laptop", tok_hash, prefix, now),
+        )
+        mm.store.conn.commit()
+        return {
+            "id": tid,
+            "label": body.label.strip() or "My Laptop",
+            "token": raw_token,
+            "token_prefix": prefix,
+            "created_at": now,
+        }
+
+    @router.delete("/tokens/{token_id}")
+    def api_revoke_token(token_id: str) -> dict[str, Any]:
+        _ensure_local_tokens_table()
+        cur = mm.store.conn.execute("DELETE FROM mm_local_tokens WHERE id = ?", (token_id,))
+        mm.store.conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Token not found")
+        return {"ok": True, "revoked": token_id}
+
+
+    @router.get("/contradictions/semantic")
+    def api_semantic_contradictions(subject: str | None = None) -> dict[str, Any]:
+        items = mm.detect_semantic_contradictions(subject=subject)
+        return {"total": len(items), "contradictions": items}
+
+    @router.post("/verify-draft")
+    def api_verify_draft(req: VerifyDraftRequest) -> dict[str, Any]:
+        return mm.verify_draft(req.draft_text, subject=req.subject)
+
+    @router.get("/traverse")
+    def api_traverse(
+        start: str = Query(..., min_length=1),
+        predicate: str | None = None,
+        direction: str = Query(default="forward"),
+        max_hops: int = Query(default=3, ge=1, le=5),
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        paths = mm.traverse(
+            start,
+            target_predicate=predicate,
+            direction=direction,
+            max_hops=max_hops,
+            as_of=as_of,
+        )
+        return {"start": start, "direction": direction, "total": len(paths), "paths": paths}
 
     return router
 
@@ -835,6 +1547,9 @@ def mount_web_ui(
     assets_dir = dist / "assets"
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="web-assets")
+    docs_assets_dir = dist / "docs-assets"
+    if docs_assets_dir.is_dir():
+        app.mount("/docs-assets", StaticFiles(directory=str(docs_assets_dir)), name="web-docs-assets")
 
     @app.get("/", include_in_schema=False)
     def serve_index() -> Any:

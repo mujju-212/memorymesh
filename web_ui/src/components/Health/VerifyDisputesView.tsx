@@ -14,6 +14,23 @@ interface HealthProps {
 export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMutated }: HealthProps) {
   const [verifyRep, setVerifyRep] = useState<VerifyReport | null>(null);
   const [disputesData, setDisputesData] = useState<DisputesResponse | null>(null);
+  const [semConflicts, setSemConflicts] = useState<
+    Array<{
+      entity_id: string;
+      kind: string;
+      reason: string;
+      confidence: number;
+      fact_a: { fact_id: string; predicate: string; value: string; quote?: string; valid_from?: string };
+      fact_b: { fact_id: string; predicate: string; value: string; quote?: string; valid_from?: string };
+    }>
+  >([]);
+  const [draftText, setDraftText] = useState("");
+  const [draftResult, setDraftResult] = useState<{
+    grounded: boolean;
+    contradictions: Array<{ kind: string; sentence: string; detail: string; active_quote?: string }>;
+    checked_sentences: number;
+    checked_active_facts: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -24,6 +41,10 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
       api.verify(project).then(setVerifyRep).catch((e) => setErr(String(e)));
     } else {
       api.disputes(project).then(setDisputesData).catch((e) => setErr(String(e)));
+      api
+        .semanticContradictions()
+        .then((r) => setSemConflicts((r.contradictions as never[]) ?? []))
+        .catch(() => {});
     }
   };
 
@@ -179,7 +200,7 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
             return (
               <div key={idx} className="bracket-card corner-marks" style={{ padding: 14 }}>
                 <div className="mono" style={{ fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 10 }}>
-                  {grp.claims[0]?.entity}.{grp.claims[0]?.predicate}
+                  {grp.claims[0]?.entity}.{String(grp.claims[0]?.predicate || "").replace(/^unmapped:/, "")}
                 </div>
                 <div className="grid-cards">
                   {grp.claims.map((c) => (
@@ -189,7 +210,7 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
                         <span className="pill-badge pill-DISPUTED">conf {Number(c.confidence).toFixed(2)}</span>
                       </div>
                       <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", margin: "6px 0" }}>
-                        source: {c.source} · {String(c.valid_from).slice(0, 10)}
+                        source: {c.source}{c.valid_from ? ` · ${String(c.valid_from).slice(0, 10)}` : ""}
                       </div>
                       {c.quote && <div className="quote-box" style={{ marginBottom: 8 }}>{c.quote}</div>}
                       <button
@@ -208,21 +229,144 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
           })
         )}
 
+        {/* Cross-Predicate Semantic Contradictions (Pillar 3) */}
+        <div style={{ marginTop: 10 }}>
+          <div className="mono" style={{ fontSize: 11, marginBottom: 6, color: "var(--deep-space-blue)", fontWeight: 700 }}>
+            CROSS-PREDICATE SEMANTIC CONTRADICTIONS ({semConflicts.length})
+          </div>
+          {semConflicts.length === 0 ? (
+            <div className="bracket-card" style={{ padding: 14, fontSize: 13, color: "var(--text-muted)" }}>
+              No cross-predicate negation or mutual-exclusion clashes detected across active beliefs.
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {semConflicts.map((sc, idx) => (
+                <div
+                  key={idx}
+                  className="bracket-card corner-marks"
+                  style={{ padding: 14, borderColor: "rgba(180, 83, 9, 0.35)" }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                    <span className="mono" style={{ fontWeight: 700, color: "var(--deep-space-blue)" }}>
+                      {sc.entity_id}
+                    </span>
+                    <span className="pill-badge pill-DISPUTED">{sc.kind}</span>
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "#92400e", marginBottom: 10 }}>{sc.reason}</div>
+                  <div className="grid-cards">
+                    {[sc.fact_a, sc.fact_b].map((f, fi) => (
+                      <div key={fi} className="bracket-card" style={{ padding: 11 }}>
+                        <div className="mono" style={{ fontSize: 11, color: "var(--cerulean)" }}>{String(f.predicate || "").replace(/^unmapped:/, "")}</div>
+                        <div style={{ fontWeight: 700, margin: "4px 0" }}>{f.value}</div>
+                        {f.quote && <div className="quote-box" style={{ fontSize: 12 }}>{f.quote}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Post-Generation Draft Verifier (Pillar 3) */}
+        <div className="bracket-card" style={{ padding: 16, marginTop: 10 }}>
+          <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 6 }}>
+            VERIFY LLM DRAFT AGAINST ACTIVE MEMORY
+          </div>
+          <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--text-secondary)" }}>
+            Paste any drafted answer to check for superseded stale values or policy contradictions before sending.
+          </p>
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+            <input
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              placeholder="e.g. CampusConnect currently runs on Flask and uses HTTP-only cookies."
+              className="input-ctl"
+              style={{ flex: 1 }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !draftText.trim()}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const res = await api.verifyDraft(draftText);
+                  setDraftResult(res as never);
+                } catch (ex) {
+                  setErr(String(ex));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Verify Draft
+            </button>
+          </div>
+          {draftResult && (
+            <div style={{ marginTop: 10 }}>
+              <span className={`pill-badge ${draftResult.grounded ? "pill-ACTIVE" : "pill-REJECTED"}`}>
+                {draftResult.grounded
+                  ? `Grounded (${draftResult.checked_active_facts} active facts checked)`
+                  : `${draftResult.contradictions.length} Contradiction(s) Found in Draft`}
+              </span>
+              {draftResult.contradictions.map((c, ci) => (
+                <div key={ci} className="quote-box" style={{ marginTop: 8, borderLeftColor: "#b91c1c" }}>
+                  <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "#991b1b" }}>{c.kind}</div>
+                  <div style={{ fontSize: 12.5, margin: "3px 0" }}>{c.detail}</div>
+                  {c.active_quote && (
+                    <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      Active evidence: &ldquo;{c.active_quote}&rdquo;
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {(disputesData?.review_queue ?? []).length > 0 && (
           <div style={{ marginTop: 12 }}>
             <div className="mono" style={{ fontSize: 11, marginBottom: 6 }}>
               SCHEMA &amp; ENTITY REVIEW QUEUE ({disputesData!.review_queue.length})
             </div>
             <table className="data-table">
-              <thead><tr><th>Kind</th><th>Claim ID</th><th>Detail</th></tr></thead>
+              <thead><tr><th>Kind</th><th>Claim ID</th><th>Detail</th><th>Action</th></tr></thead>
               <tbody>
-                {disputesData!.review_queue.map((rq) => (
-                  <tr key={rq.item_id}>
-                    <td><span className="pill-badge pill-neutral">{rq.kind}</span></td>
-                    <td className="mono" style={{ fontSize: 11 }}>{rq.claim_id}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{JSON.stringify(rq.detail)}</td>
-                  </tr>
-                ))}
+                {disputesData!.review_queue.map((rq) => {
+                  const det = (rq.detail as Record<string, unknown> | undefined) ?? {};
+                  const predName = String(det.raw_predicate || det.predicate || "");
+                  return (
+                    <tr key={rq.item_id}>
+                      <td><span className="pill-badge pill-neutral">{rq.kind}</span></td>
+                      <td className="mono" style={{ fontSize: 11 }}>{rq.claim_id.slice(0, 12)}…</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{JSON.stringify(rq.detail)}</td>
+                      <td>
+                        {rq.kind === "UNMAPPED_PREDICATE" && predName ? (
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!editMode || busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                await api.promotePredicate(predName);
+                                onMutated();
+                                load();
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            Promote
+                          </button>
+                        ) : (
+                          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>tracked</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -181,6 +181,119 @@ export function InspectorDrawer({
 
         {state.kind === "query" && (
           <>
+            {(() => {
+              const ans = state.answer as Record<string, unknown> | undefined;
+              const rewrite = ans?.rewrite as { rewritten?: boolean; original_query?: string; rewritten_query?: string } | undefined;
+              const graphPaths = (ans?.graph_paths as Array<{
+                hops: number;
+                direction: string;
+                answer_value: string;
+                summary: string;
+                path: Array<{ from: string; predicate: string; value: string; quote?: string }>;
+              }> | undefined) ?? [];
+              const semConflicts = (ans?.semantic_contradictions as Array<{
+                entity_id: string;
+                kind: string;
+                reason: string;
+                fact_a: { predicate: string; value: string; quote?: string };
+                fact_b: { predicate: string; value: string; quote?: string };
+              }> | undefined) ?? [];
+              return (
+                <>
+                  {rewrite?.rewritten && (
+                    <div
+                      className="bracket-card"
+                      style={{
+                        padding: 10,
+                        borderRadius: "var(--radius-sm)",
+                        background: "#f0f9ff",
+                        borderColor: "rgba(0, 126, 167, 0.35)",
+                      }}
+                    >
+                      <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--cerulean)", marginBottom: 4 }}>
+                        CONTEXT-AWARE QUERY REWRITE
+                      </div>
+                      <div style={{ fontSize: 12.5, color: "var(--ink-black)" }}>
+                        <span style={{ opacity: 0.7 }}>{rewrite.original_query}</span>
+                        {" → "}
+                        <strong>{rewrite.rewritten_query}</strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {graphPaths.length > 0 && (
+                    <div className="bracket-card corner-marks" style={{ padding: 12, borderRadius: "var(--radius-sm)" }}>
+                      <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 8 }}>
+                        MULTI-HOP GRAPH PATHS ({graphPaths.length})
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {graphPaths.slice(0, 5).map((gp, gi) => (
+                          <div
+                            key={gi}
+                            style={{
+                              padding: 9,
+                              borderRadius: 6,
+                              background: "var(--bg-subtle)",
+                              border: "1px solid var(--border-subtle)",
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                              <span className="pill-badge pill-ACTIVE">{gp.hops}-HOP ({gp.direction})</span>
+                              <strong style={{ fontSize: 13, color: "var(--deep-space-blue)" }}>{gp.answer_value}</strong>
+                            </div>
+                            <div className="mono" style={{ fontSize: 11.5, color: "var(--ink-black)", lineHeight: 1.5, wordBreak: "break-word" }}>
+                              {gp.summary}
+                            </div>
+                            {gp.path.some((h) => h.quote) && (
+                              <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 4 }}>
+                                {gp.path.map((hop, hi) =>
+                                  hop.quote ? (
+                                    <div key={hi} className="quote-box" style={{ fontSize: 11, padding: "4px 8px" }}>
+                                      <span className="mono" style={{ opacity: 0.7 }}>Hop {hi + 1}:</span> {hop.quote}
+                                    </div>
+                                  ) : null
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {semConflicts.length > 0 && (
+                    <div
+                      className="bracket-card"
+                      style={{
+                        padding: 12,
+                        borderRadius: "var(--radius-sm)",
+                        background: "#fffbeb",
+                        borderColor: "rgba(180, 83, 9, 0.35)",
+                      }}
+                    >
+                      <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "#92400e", marginBottom: 6 }}>
+                        CROSS-PREDICATE SEMANTIC CONTRADICTIONS ({semConflicts.length})
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {semConflicts.map((sc, si) => (
+                          <div key={si} style={{ fontSize: 12.5 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 6, marginBottom: 3 }}>
+                              <strong className="mono" style={{ fontSize: 11.5 }}>{sc.entity_id}</strong>
+                              <span className="pill-badge pill-DISPUTED">{sc.kind}</span>
+                            </div>
+                            <div style={{ fontSize: 12, color: "#78350f", marginBottom: 4 }}>{sc.reason}</div>
+                            <div className="mono" style={{ fontSize: 11, color: "var(--ink-black)" }}>
+                              • {sc.fact_a.predicate} = <strong>{sc.fact_a.value}</strong>
+                              <br />• {sc.fact_b.predicate} = <strong>{sc.fact_b.value}</strong>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             {state.contextText !== undefined && (
               <div className="bracket-card corner-marks" style={{ padding: 12 }}>
                 <div className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", marginBottom: 6 }}>

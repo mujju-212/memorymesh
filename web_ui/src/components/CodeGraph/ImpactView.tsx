@@ -60,15 +60,15 @@ export function ImpactView({ project, editMode, onExplainFact, onRebuilt }: Impa
     <div className="stage-scroll blueprint-grid">
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.02em" }}>Python AST Code Graph &amp; Blast Radius</h1>
+          <h1 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.02em" }}>Polyglot Code Graph &amp; Blast Radius</h1>
           <p style={{ margin: "2px 0 0", fontSize: 13, color: "var(--text-secondary)" }}>
-            Inspect direct &amp; transitive reverse importers, related tests, AST symbols, and linked MemoryMesh facts.
+            Inspect direct &amp; transitive reverse importers, related tests, polyglot symbols (Python, JS/TS, Go, Rust, Java, C/C++, SQL, MD/PDF), and linked MemoryMesh facts.
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <select
             className="select-ctl mono"
-            aria-label="Target Python file"
+            aria-label="Target source file"
             value={selectedFile}
             onChange={(e) => setSelectedFile(e.target.value)}
             style={{ minWidth: 240 }}
@@ -80,7 +80,7 @@ export function ImpactView({ project, editMode, onExplainFact, onRebuilt }: Impa
             ))}
           </select>
           <button type="button" className="btn btn-primary" disabled={!editMode || rebuilding} onClick={rebuild}>
-            <RefreshCw size={13} /> {rebuilding ? "Rebuilding..." : "Rebuild AST Graph"}
+            <RefreshCw size={13} /> {rebuilding ? "Rebuilding..." : "Rebuild Code Graph"}
           </button>
         </div>
       </div>
@@ -89,7 +89,7 @@ export function ImpactView({ project, editMode, onExplainFact, onRebuilt }: Impa
 
       {pyFiles.length === 0 ? (
         <div className="bracket-card corner-marks" style={{ padding: 24 }}>
-          No Python AST code graph built yet for this project. Enable <strong>Edit On</strong> and click <strong>Rebuild AST Graph</strong>.
+          No code graph built yet for this project. Connect a local repo or Enable <strong>Edit On</strong> and click <strong>Rebuild Code Graph</strong>.
         </div>
       ) : impact && (
         <>

@@ -5,12 +5,15 @@ import type { FactRecord } from "../../types/memory";
 interface VaultViewProps {
   project: string | null;
   refreshKey: number;
+  editMode?: boolean;
   onExplainFact: (factId: string) => void;
+  onMutated?: () => void;
 }
 
 const STATUSES = ["", "ACTIVE", "DISPUTED", "HISTORICAL", "QUARANTINED", "RETRACTED", "INVALIDATED_BY_CASCADE"];
 
-export function VaultView({ project, refreshKey, onExplainFact }: VaultViewProps) {
+export function VaultView({ project, refreshKey, editMode = true, onExplainFact, onMutated }: VaultViewProps) {
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
   const [facts, setFacts] = useState<FactRecord[]>([]);
@@ -101,7 +104,7 @@ export function VaultView({ project, refreshKey, onExplainFact }: VaultViewProps
                   <td className="mono" style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>
                     {f.entity_id || f.entity}
                   </td>
-                  <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)" }}>{f.predicate}</td>
+                  <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)" }}>{String(f.predicate || "").replace(/^unmapped:/, "")}</td>
                   <td style={{ fontWeight: 600, maxWidth: 260, wordBreak: "break-word" }}>{f.value}</td>
                   <td>
                     <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
@@ -118,9 +121,35 @@ export function VaultView({ project, refreshKey, onExplainFact }: VaultViewProps
                     {f.quote ? <div className="quote-box">{f.quote}</div> : <span style={{ color: "var(--text-muted)" }}>—</span>}
                   </td>
                   <td>
-                    <button type="button" className="btn" onClick={() => onExplainFact(f.fact_id)}>
-                      Explain
-                    </button>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      <button type="button" className="btn" onClick={() => onExplainFact(f.fact_id)}>
+                        Explain
+                      </button>
+                      {editMode && f.episode_id && f.status !== "RETRACTED" && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyId === f.fact_id}
+                          style={{ color: "#991b1b", borderColor: "rgba(185,28,28,0.3)" }}
+                          title="Permanently forget (tombstone & redact) this memory episode"
+                          onClick={async () => {
+                            if (!f.episode_id) return;
+                            setBusyId(f.fact_id);
+                            try {
+                              await api.retract(f.episode_id, "Deleted by user in Memory Vault");
+                              await api.forget(f.episode_id, "Redacted by user in Memory Vault");
+                              onMutated?.();
+                            } catch (e) {
+                              setErr(String(e));
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                        >
+                          {busyId === f.fact_id ? "…" : "Forget"}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

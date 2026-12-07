@@ -1,10 +1,14 @@
 export type ViewMode =
   | "graph"
+  | "wiki"
   | "vault"
   | "timeline"
   | "codegraph"
   | "verify"
-  | "disputes";
+  | "disputes"
+  | "playground"
+  | "activity"
+  | "sync";
 
 export type GraphKind = "unified" | "memory" | "code";
 
@@ -101,6 +105,45 @@ export interface FactRecord {
   rrf_score?: number;
 }
 
+export interface WikiFactEntry {
+  fact_id: string;
+  predicate: string;
+  value: string;
+  status: string;
+  confidence?: number;
+  trust?: number;
+  valid_from?: string;
+  valid_to?: string | null;
+  context?: Record<string, string>;
+  quote?: string;
+}
+
+export interface WikiPage {
+  entity_id: string;
+  title: string;
+  kind: string;
+  category?: "memory" | "subsystem";
+  summary: string;
+  source_files?: { path: string; name: string; lang: string; symbols?: number }[];
+  key_symbols?: { kind: string; name: string; path: string; lang: string }[];
+  wiring?: { imports: string[]; imported_by: string[] };
+  narrative?: string;
+  agent_article?: string | null;
+  readme_excerpt?: string;
+  active_facts: WikiFactEntry[];
+  proposals: WikiFactEntry[];
+  decisions: WikiFactEntry[];
+  disputes: WikiFactEntry[];
+  historical_facts: WikiFactEntry[];
+  cascade_warnings: WikiFactEntry[];
+}
+
+export interface WikiResponse {
+  workspace_id: string | null;
+  total_pages: number;
+  pages: WikiPage[];
+}
+
 export interface VerifyReport {
   project_id: string | null;
   ok: boolean;
@@ -163,6 +206,6 @@ export interface DisputesResponse {
     item_id: string;
     kind: string;
     claim_id: string;
-    detail: Record<string, unknown>;
+    detail?: Record<string, unknown>;
   }[];
 }

@@ -1,11 +1,15 @@
 import {
   Activity,
+  BookOpen,
   Check,
   Clock,
+  Cloud,
   Copy,
   Database,
   GitBranch,
   Network,
+  History,
+  Scale,
   ShieldAlert,
 } from "lucide-react";
 import { useState } from "react";
@@ -25,11 +29,15 @@ interface SideNavProps {
 
 const MODES: { id: ViewMode; label: string; icon: typeof Network }[] = [
   { id: "graph", label: "Graph Explorer", icon: Network },
+  { id: "wiki", label: "Knowledge Wiki", icon: BookOpen },
   { id: "vault", label: "Memory Vault", icon: Database },
   { id: "timeline", label: "Time Travel", icon: Clock },
   { id: "codegraph", label: "Code & Impact", icon: GitBranch },
   { id: "verify", label: "Health & Verify", icon: Activity },
   { id: "disputes", label: "Disputes & Queue", icon: ShieldAlert },
+  { id: "playground", label: "Compare Live", icon: Scale },
+  { id: "activity", label: "Agent Ledger", icon: History },
+  { id: "sync", label: "Connect & Sync", icon: Cloud },
 ];
 
 export function SideNav({

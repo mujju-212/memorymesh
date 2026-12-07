@@ -1,3 +1,4 @@
+import { getAuthToken } from "./auth";
 import type {
   DisputesResponse,
   FactRecord,
@@ -6,11 +7,14 @@ import type {
   ImpactResponse,
   OverviewResponse,
   VerifyReport,
+  WikiResponse,
 } from "../types/memory";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
+  const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    headers: { "Content-Type": "application/json", ...authHeader, ...(init?.headers ?? {}) },
     ...init,
   });
   const text = await res.text();
@@ -34,6 +38,64 @@ function qs(params: Record<string, string | number | boolean | null | undefined>
 
 export const api = {
   overview: () => req<OverviewResponse>("/api/overview"),
+
+  mode: () =>
+    req<{
+      mode: string;
+      auth_required: boolean;
+      db_path?: string;
+      supabase_url?: string | null;
+      supabase_anon_key?: string | null;
+    }>("/api/mode"),
+
+  listTokens: () =>
+    req<{ tokens: Record<string, unknown>[] }>("/api/tokens"),
+
+  createToken: (label: string) =>
+    req<{ id: string; label: string; token: string; token_prefix: string; created_at: string }>(
+      "/api/tokens",
+      {
+        method: "POST",
+        body: JSON.stringify({ label }),
+      }
+    ),
+
+  revokeToken: (tokenId: string) =>
+    req<{ ok: boolean; revoked: string }>(`/api/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    }),
+
+  wiki: (project?: string | null) =>
+    req<WikiResponse>(`/api/wiki${qs({ project })}`),
+
+  ingest: (body: {
+    text: string;
+    source_id?: string;
+    source_class?: string;
+    role?: string;
+    agent_id?: string;
+    occurred_at?: string;
+  }) =>
+    req<{ claims_ingested: number; episodes_processed: number; results: Record<string, unknown>[]; rejected: Record<string, unknown>[] }>(
+      "/api/ingest",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+
+  connectProject: (body: { path: string; name?: string }) =>
+    req<{
+      ok: boolean;
+      project_id: string;
+      path: string;
+      files_scanned: number;
+      claims_stored: number;
+      codegraph: Record<string, unknown>;
+    }>("/api/projects/connect", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   graph: (opts: {
     kind: GraphKind;
@@ -129,16 +191,59 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  forget: (episodeId: string, reason: string) =>
+    req<Record<string, unknown>>("/api/forget", {
+      method: "POST",
+      body: JSON.stringify({ episode_id: episodeId, reason }),
+    }),
+
+  mergeAlias: (canonical: string, alias: string) =>
+    req<Record<string, unknown>>("/api/aliases/merge", {
+      method: "POST",
+      body: JSON.stringify({ canonical, alias }),
+    }),
+
+  promotePredicate: (name: string, cardinality = "single", valueType = "string") =>
+    req<Record<string, unknown>>("/api/predicates/promote", {
+      method: "POST",
+      body: JSON.stringify({ name, cardinality, value_type: valueType }),
+    }),
+
   retract: (episodeId: string, reason: string) =>
     req<Record<string, unknown>>("/api/retract", {
       method: "POST",
       body: JSON.stringify({ episode_id: episodeId, reason }),
     }),
 
-  ask: (question: string, project?: string | null) =>
-    req<Record<string, unknown>>("/api/ask", {
+  compare: (question: string, project?: string | null) =>
+    req<Record<string, unknown>>("/api/compare", {
       method: "POST",
       body: JSON.stringify({ question, project }),
+    }),
+
+  activity: (limit = 100) =>
+    req<{ total: number; events: Record<string, unknown>[] }>(`/api/activity${qs({ limit })}`),
+
+  ask: (question: string, project?: string | null, sessionId?: string | null) =>
+    req<Record<string, unknown>>("/api/ask", {
+      method: "POST",
+      body: JSON.stringify({ question, project, session_id: sessionId || undefined }),
+    }),
+
+  semanticContradictions: (subject?: string | null) =>
+    req<{ total: number; contradictions: Record<string, unknown>[] }>(
+      `/api/contradictions/semantic${qs({ subject })}`
+    ),
+
+  verifyDraft: (draftText: string, subject?: string | null) =>
+    req<{
+      grounded: boolean;
+      contradictions: Record<string, unknown>[];
+      checked_sentences: number;
+      checked_active_facts: number;
+    }>("/api/verify-draft", {
+      method: "POST",
+      body: JSON.stringify({ draft_text: draftText, subject: subject || undefined }),
     }),
 
   contextPreview: (query: string | null, project?: string | null, budgetTokens = 1500) =>

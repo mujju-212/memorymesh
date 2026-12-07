@@ -1,4 +1,4 @@
-import { AlertTriangle, Home, Lock, Menu, Network, Plus, RefreshCw, ShieldCheck, Unlock } from "lucide-react";
+import { AlertTriangle, FolderGit2, Home, Lock, Menu, MessageSquarePlus, Network, Plus, RefreshCw, ShieldCheck, Unlock } from "lucide-react";
 import type { OverviewResponse } from "../../types/memory";
 
 interface TopBarProps {
@@ -8,6 +8,8 @@ interface TopBarProps {
   editMode: boolean;
   onToggleEditMode: () => void;
   onOpenRemember: () => void;
+  onOpenIngest?: () => void;
+  onOpenConnectRepo?: () => void;
   onRefresh: () => void;
   onToggleRail: () => void;
   onOpenLanding?: () => void;
@@ -21,6 +23,8 @@ export function TopBar({
   editMode,
   onToggleEditMode,
   onOpenRemember,
+  onOpenIngest,
+  onOpenConnectRepo,
   onRefresh,
   onToggleRail,
   onOpenLanding,
@@ -112,6 +116,30 @@ export function TopBar({
           {editMode ? <Unlock size={14} /> : <Lock size={14} />}
           <span>{editMode ? "Edit On" : "Inspector"}</span>
         </button>
+
+        {onOpenConnectRepo && (
+          <button
+            type="button"
+            className="btn"
+            onClick={onOpenConnectRepo}
+            title="Connect and index a local repository"
+          >
+            <FolderGit2 size={14} />
+            <span>Connect Repo</span>
+          </button>
+        )}
+
+        {onOpenIngest && (
+          <button
+            type="button"
+            className="btn btn-sky"
+            onClick={onOpenIngest}
+            title="Ingest a conversation or JSONL transcript"
+          >
+            <MessageSquarePlus size={14} />
+            <span>Ingest Chat</span>
+          </button>
+        )}
 
         <button
           type="button"

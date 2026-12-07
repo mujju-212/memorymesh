@@ -100,8 +100,8 @@ export function GraphCanvas({
           const dx = a.x - b.x;
           const dy = a.y - b.y;
           const d2 = dx * dx + dy * dy + 0.01;
-          if (d2 < 18000) {
-            const f = 1400 / d2;
+          if (d2 < 48000) {
+            const f = 3400 / d2;
             const fx = (dx / Math.sqrt(d2)) * f;
             const fy = (dy / Math.sqrt(d2)) * f;
             a.vx += fx;
@@ -118,7 +118,7 @@ export function GraphCanvas({
         const dx = dst.x - src.x;
         const dy = dst.y - src.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const targetLen = e.graph_kind === "hierarchy" ? 95 : 120;
+        const targetLen = e.graph_kind === "hierarchy" ? 110 : 155;
         const pull = (dist - targetLen) * 0.04;
         src.vx += (dx / dist) * pull;
         src.vy += (dy / dist) * pull;
@@ -196,19 +196,25 @@ export function GraphCanvas({
         (!selectedCluster || n.cluster === selectedCluster) &&
         (!qLow || `${n.id} ${n.label} ${n.cluster}`.toLowerCase().includes(qLow));
 
-      // Cluster boundary labels
-      const clusterBounds = new Map<string, { x: number; y: number; n: number }>();
+      // Cluster boundary labels (anchored cleanly above cluster minY)
+      const clusterBounds = new Map<string, { x: number; minY: number; n: number }>();
       for (const n of nodes) {
         if (!matchesNode(n)) continue;
-        const b = clusterBounds.get(n.cluster) ?? { x: 0, y: 0, n: 0 };
+        const b = clusterBounds.get(n.cluster) ?? { x: 0, minY: Infinity, n: 0 };
         b.x += n.x;
-        b.y += n.y;
+        b.minY = Math.min(b.minY, n.y);
         b.n += 1;
         clusterBounds.set(n.cluster, b);
       }
 
-      // Edges
+      // Edges (track sibling edges per source+type to prevent label overlap)
       const edges: GraphEdge[] = data?.edges ?? [];
+      const siblingCount = new Map<string, number>();
+      const siblingIdx = new Map<string, number>();
+      for (const e of edges) {
+        const k = `${e.source}|${String(e.type || "").replace(/^unmapped:/, "")}`;
+        siblingCount.set(k, (siblingCount.get(k) ?? 0) + 1);
+      }
       for (const e of edges) {
         const src = byId.get(e.source);
         const dst = byId.get(e.target);
@@ -217,7 +223,7 @@ export function GraphCanvas({
         const visiblePair = matchesNode(src) && matchesNode(dst);
 
         ctx.beginPath();
-        if (e.graph_kind === "hierarchy" || e.graph_kind === "bridge" || e.type === "DEPENDS_ON" || e.type === "tests") {
+        if (e.graph_kind === "hierarchy" || e.graph_kind === "bridge" || String(e.type || "").replace(/^unmapped:/, "") === "DEPENDS_ON" || String(e.type || "").replace(/^unmapped:/, "") === "tests") {
           ctx.setLineDash([4, 4]);
         } else {
           ctx.setLineDash([]);
@@ -230,7 +236,7 @@ export function GraphCanvas({
           ctx.globalAlpha = 0.95;
         } else {
           ctx.strokeStyle =
-            e.type === "CONTRADICTS" || e.status === "DISPUTED"
+            String(e.type || "").replace(/^unmapped:/, "") === "CONTRADICTS" || e.status === "DISPUTED"
               ? "#d97706"
               : e.graph_kind === "code"
               ? "#007ea7"
@@ -239,18 +245,45 @@ export function GraphCanvas({
           ctx.globalAlpha = visiblePair ? (focusId ? 0.18 : 0.34) : 0.06;
         }
         ctx.stroke();
+
+        // Draw crisp predicate label at midpoint on small graphs or focused edges
+        if (String(e.type || "").replace(/^unmapped:/, "") && (touchingFocus || (visiblePair && nodes.length <= 36))) {
+          const sk = `${e.source}|${String(e.type || "").replace(/^unmapped:/, "")}`;
+          const totalSib = siblingCount.get(sk) ?? 1;
+          const curSib = siblingIdx.get(sk) ?? 0;
+          siblingIdx.set(sk, curSib + 1);
+          // Stagger label t-position and perpendicular offset when multiple edges share source+type
+          const tPos = totalSib > 1 ? 0.36 + (curSib / Math.max(1, totalSib - 1)) * 0.28 : 0.5;
+          const perpShift = totalSib > 1 ? (curSib % 2 === 0 ? -12 : 12) : 0;
+          const edx = dst.x - src.x;
+          const edy = dst.y - src.y;
+          const elen = Math.hypot(edx, edy) || 1;
+          const mx = src.x + edx * tPos + (-edy / elen) * perpShift;
+          const my = src.y + edy * tPos + (edx / elen) * perpShift;
+          const labelText = e.status === "DISPUTED" ? `${String(e.type || "").replace(/^unmapped:/, "")} [DISPUTED]` : String(e.type || "").replace(/^unmapped:/, "");
+          ctx.save();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = touchingFocus ? 1 : 0.85;
+          ctx.font = `600 ${Math.max(8.5, 9.5 / Math.max(0.85, cam.scale))}px ui-monospace, monospace`;
+          const tw = ctx.measureText(labelText).width;
+          ctx.fillStyle = e.status === "DISPUTED" ? "#fffbeb" : "rgba(255, 255, 255, 0.9)";
+          ctx.fillRect(mx - tw / 2 - 4, my - 7, tw + 8, 13);
+          ctx.fillStyle = e.status === "DISPUTED" ? "#92400e" : "#007ea7";
+          ctx.fillText(labelText, mx - tw / 2, my + 3);
+          ctx.restore();
+        }
       }
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
 
-      // Cluster tags
+      // Cluster tags anchored cleanly above cluster top edge
       ctx.font = `600 ${Math.max(10, 11 / cam.scale)}px ui-monospace, monospace`;
       clusterBounds.forEach((b, cname) => {
         if (b.n < 2) return;
         const cx = b.x / b.n;
-        const cy = b.y / b.n - 42;
-        ctx.fillStyle = "rgba(0, 52, 89, 0.72)";
-        ctx.fillText(`[${cname}]`, cx - 18, cy);
+        const cy = b.minY - 26;
+        ctx.fillStyle = "rgba(0, 52, 89, 0.65)";
+        ctx.fillText(`[${cname}]`, cx - 22, cy);
       });
 
       // Nodes
@@ -302,16 +335,21 @@ export function GraphCanvas({
           ctx.stroke();
         }
 
-        if (
+        const denseGraph = nodes.length > 80;
+        const showLabel =
           isSelected ||
           isHovered ||
-          (activeMatch && (Boolean(qLow) || Boolean(selectedCluster))) ||
-          cam.scale >= 1.15 ||
-          n.degree >= 5
-        ) {
+          (activeMatch && Boolean(qLow)) ||
+          (activeMatch && Boolean(selectedCluster) && (!denseGraph || n.degree >= 6 || cam.scale >= 1.1)) ||
+          cam.scale >= 1.25 ||
+          (denseGraph ? n.degree >= 16 : n.degree >= 5);
+        if (showLabel) {
+          const shortLabel = denseGraph && !isSelected && !isHovered && n.label.includes("/")
+            ? n.label.split("/").pop() || n.label
+            : n.label;
           ctx.fillStyle = "#00171f";
           ctx.font = `${isSelected ? "600" : "500"} ${Math.max(10, 11.5 / Math.max(0.85, cam.scale))}px "Space Grotesk", sans-serif`;
-          ctx.fillText(n.label, n.x + radius + 5, n.y + 4);
+          ctx.fillText(shortLabel, n.x + radius + 5, n.y + 4);
         }
       }
       ctx.restore();

@@ -96,7 +96,7 @@ export function TimelineView({ project, onExplainFact }: TimelineViewProps) {
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                 <span className={`pill-badge pill-${f.status}`}>{f.status}</span>
                 <span className="mono" style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)" }}>{f.entity_id || f.entity}</span>
-                <span className="mono" style={{ fontSize: 12, color: "var(--cerulean)" }}>{f.predicate}</span>
+                <span className="mono" style={{ fontSize: 12, color: "var(--cerulean)" }}>{String(f.predicate || "").replace(/^unmapped:/, "")}</span>
                 <strong>{f.value}</strong>
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>

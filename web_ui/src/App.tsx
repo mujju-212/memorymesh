@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { type CloudSession, clearSession, getSession, parseOAuthHashIfPresent } from "./api/auth";
 import { api } from "./api/client";
+import { AuthGate } from "./components/Auth/AuthGate";
 import { ImpactView } from "./components/CodeGraph/ImpactView";
 import { GraphCanvas } from "./components/Graph/GraphCanvas";
 import { VerifyDisputesView } from "./components/Health/VerifyDisputesView";
@@ -9,15 +11,32 @@ import { QueryBar, type QueryKind } from "./components/Layout/QueryBar";
 import { SideNav } from "./components/Layout/SideNav";
 import { TopBar } from "./components/Layout/TopBar";
 import { TimelineView } from "./components/Timeline/TimelineView";
+import { ConnectRepoModal } from "./components/Vault/ConnectRepoModal";
+import { IngestModal } from "./components/Vault/IngestModal";
 import { RememberModal } from "./components/Vault/RememberModal";
 import { VaultView } from "./components/Vault/VaultView";
+import { ActivityView } from "./components/Activity/ActivityView";
+import { PlaygroundView } from "./components/Playground/PlaygroundView";
+import { WikiView } from "./components/Wiki/WikiView";
+import { DocsView } from "./components/Docs/DocsView";
+import { SyncSettingsView } from "./components/Sync/SyncSettingsView";
 import type { GraphKind, GraphNode, GraphResponse, OverviewResponse, ViewMode } from "./types/memory";
 
 export default function App() {
-  const [surface, setSurface] = useState<"landing" | "explorer">(
-    typeof window !== "undefined" && window.location.hash === "#explorer" ? "explorer" : "landing"
-  );
+  const [surface, setSurface] = useState<"landing" | "explorer" | "docs">(() => {
+    if (typeof window === "undefined") return "landing";
+    if (window.location.hash === "#explorer") return "explorer";
+    if (window.location.hash === "#docs") return "docs";
+    return "landing";
+  });
   const [apiOnline, setApiOnline] = useState(true);
+  const [modeInfo, setModeInfo] = useState<{
+    mode: string;
+    auth_required: boolean;
+    supabase_url?: string | null;
+    supabase_anon_key?: string | null;
+  } | null>(null);
+  const [session, setSession] = useState<CloudSession | null>(() => parseOAuthHashIfPresent() || getSession());
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [mode, setMode] = useState<ViewMode>("graph");
@@ -28,12 +47,15 @@ export default function App() {
   const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
   const [graphData, setGraphData] = useState<GraphResponse | null>(null);
   const [drawer, setDrawer] = useState<DrawerState>({ kind: "closed" });
-  const [editMode, setEditMode] = useState(false);
+  const [editMode, setEditMode] = useState(true);
   const [rememberOpen, setRememberOpen] = useState(false);
+  const [ingestOpen, setIngestOpen] = useState(false);
+  const [connectRepoOpen, setConnectRepoOpen] = useState(false);
   const [mobileRail, setMobileRail] = useState(false);
   const [loading, setLoading] = useState(false);
   const [queryBusy, setQueryBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [askSessionId] = useState(() => `web-${Math.random().toString(36).slice(2, 10)}`);
 
   const reloadAll = async () => {
     setLoading(true);
@@ -53,9 +75,13 @@ export default function App() {
   };
 
   useEffect(() => {
+    api
+      .mode()
+      .then((m) => setModeInfo(m))
+      .catch(() => {});
     reloadAll();
     const onHash = () => {
-      setSurface(window.location.hash === "#explorer" ? "explorer" : "landing");
+      setSurface(window.location.hash === "#explorer" ? "explorer" : window.location.hash === "#docs" ? "docs" : "landing");
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -89,7 +115,7 @@ export default function App() {
         const res = await api.search(query, selectedProject, "project", 20);
         setDrawer({ kind: "query", query, queryKind, hits: res.hits });
       } else if (queryKind === "ask") {
-        const res = await api.ask(query, selectedProject);
+        const res = await api.ask(query, selectedProject, askSessionId);
         const resultObj = (res.result as Record<string, unknown> | undefined) ?? {};
         const beliefs = (resultObj.primary_beliefs as never[] | undefined) ?? [];
         setDrawer({ kind: "query", query, queryKind, hits: beliefs, answer: res });
@@ -126,11 +152,14 @@ export default function App() {
 
   const selectedNodeId = drawer.kind === "node" ? drawer.node.id : null;
 
-  const enterExplorer = (initialQuery?: string) => {
+  const enterExplorer = (initialQuery?: string, initialMode?: ViewMode, openModal?: "connect" | "ingest") => {
     window.location.hash = "#explorer";
     setSurface("explorer");
+    if (initialMode) setMode(initialMode);
+    if (openModal === "connect") setConnectRepoOpen(true);
+    if (openModal === "ingest") setIngestOpen(true);
     if (initialQuery) {
-      void handleQuery(initialQuery, "hybrid");
+      void handleQuery(initialQuery, "ask");
     }
   };
 
@@ -139,12 +168,42 @@ export default function App() {
     setSurface("landing");
   };
 
+  const openDocs = () => {
+    window.location.hash = "#docs";
+    setSurface("docs");
+  };
+
+  if (surface === "docs") {
+    return (
+      <DocsView
+        onBackLanding={openLanding}
+        onEnterExplorer={() => enterExplorer(undefined, "graph")}
+      />
+    );
+  }
+
   if (surface === "landing") {
     return (
       <LandingPage
         overview={overview}
         apiOnline={apiOnline}
         onEnterExplorer={enterExplorer}
+        onOpenDocs={openDocs}
+      />
+    );
+  }
+
+  if (modeInfo?.auth_required && !session) {
+    return (
+      <AuthGate
+        supabaseUrl={modeInfo.supabase_url ?? null}
+        supabaseAnonKey={modeInfo.supabase_anon_key ?? null}
+        onAuthenticated={(sess) => {
+          setSession(sess);
+          void reloadAll();
+        }}
+        onBackLanding={openLanding}
+        onOpenDocs={openDocs}
       />
     );
   }
@@ -158,6 +217,8 @@ export default function App() {
         editMode={editMode}
         onToggleEditMode={() => setEditMode((v) => !v)}
         onOpenRemember={() => setRememberOpen(true)}
+        onOpenIngest={() => setIngestOpen(true)}
+        onOpenConnectRepo={() => setConnectRepoOpen(true)}
         onRefresh={reloadAll}
         onToggleRail={() => setMobileRail((v) => !v)}
         onOpenLanding={openLanding}
@@ -199,11 +260,20 @@ export default function App() {
               onSelectNode={(node: GraphNode) => setDrawer({ kind: "node", node })}
             />
           )}
+          {mode === "wiki" && (
+            <WikiView
+              project={selectedProject}
+              refreshKey={refreshKey}
+              onOpenDisputes={() => setMode("disputes")}
+            />
+          )}
           {mode === "vault" && (
             <VaultView
               project={selectedProject}
               refreshKey={refreshKey}
+              editMode={editMode}
               onExplainFact={(factId) => setDrawer({ kind: "fact", factId })}
+              onMutated={reloadAll}
             />
           )}
           {mode === "timeline" && (
@@ -230,6 +300,24 @@ export default function App() {
             />
           )}
 
+          {mode === "playground" && <PlaygroundView project={selectedProject} />}
+          {mode === "activity" && (
+            <ActivityView refreshKey={refreshKey} editMode={editMode} onMutated={reloadAll} />
+          )}
+          {mode === "sync" && (
+            <SyncSettingsView
+              sessionEmail={session?.email}
+              onSignOut={
+                modeInfo?.auth_required
+                  ? () => {
+                      clearSession();
+                      setSession(null);
+                    }
+                  : undefined
+              }
+            />
+          )}
+
           <QueryBar onSubmitQuery={handleQuery} loading={queryBusy} />
         </main>
 
@@ -247,6 +335,18 @@ export default function App() {
         project={selectedProject}
         onClose={() => setRememberOpen(false)}
         onSaved={reloadAll}
+      />
+
+      <IngestModal
+        open={ingestOpen}
+        onClose={() => setIngestOpen(false)}
+        onSuccess={reloadAll}
+      />
+
+      <ConnectRepoModal
+        open={connectRepoOpen}
+        onClose={() => setConnectRepoOpen(false)}
+        onSuccess={reloadAll}
       />
     </div>
   );
