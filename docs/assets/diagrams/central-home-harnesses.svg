@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360">
+  <defs>
+    <style>
+      .bg { fill: #f4fafe; }
+      .grid { stroke: #d8ecf7; stroke-width: 1; }
+      .card { fill: #ffffff; stroke: #007ea7; stroke-width: 1.5; rx: 10; }
+      .dark { fill: #00171f; stroke: #00a8e8; stroke-width: 2; rx: 12; }
+      .mid { fill: #003459; stroke: #00a8e8; stroke-width: 1.5; rx: 10; }
+      .title { font: 700 15px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #ffffff; }
+      .sub { font: 500 11.5px ui-sans-serif, system-ui, sans-serif; fill: #bae6fd; }
+      .label { font: 700 13px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #00171f; }
+      .muted { font: 500 11px ui-sans-serif, system-ui, sans-serif; fill: #475569; }
+      .badge { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #007ea7; }
+      .line { stroke: #007ea7; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#007ea7"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="360" class="bg"/>
+  <g class="grid">
+    <path d="M0 60H960M0 120H960M0 180H960M0 240H960M0 300H960M120 0V360M240 0V360M360 0V360M480 0V360M600 0V360M720 0V360M840 0V360"/>
+  </g>
+
+  <text x="28" y="34" class="badge">CENTRAL HIDDEN HOME · ZERO PER-REPO CLUTTER</text>
+
+  <!-- Left: AI Agent Harnesses -->
+  <g transform="translate(28, 56)">
+    <rect width="220" height="58" class="card"/>
+    <text x="16" y="25" class="label">Antigravity</text>
+    <text x="16" y="44" class="muted">Global MCP + SKILL.md</text>
+  </g>
+  <g transform="translate(28, 128)">
+    <rect width="220" height="58" class="card"/>
+    <text x="16" y="25" class="label">Claude Code</text>
+    <text x="16" y="44" class="muted">~/.claude/skills/memorymesh</text>
+  </g>
+  <g transform="translate(28, 200)">
+    <rect width="220" height="58" class="card"/>
+    <text x="16" y="25" class="label">Cursor / Codex CLI</text>
+    <text x="16" y="44" class="muted">Instant cross-agent recall</text>
+  </g>
+  <g transform="translate(28, 272)">
+    <rect width="220" height="58" class="card"/>
+    <text x="16" y="25" class="label">Terminal: `memorymesh`</text>
+    <text x="16" y="44" class="muted">Launches local Web UI (:8787)</text>
+  </g>
+
+  <!-- Center: MCP + Global Skill -->
+  <g transform="translate(330, 110)">
+    <rect width="230" height="144" class="mid"/>
+    <text x="18" y="34" class="title">24-Tool MCP Server</text>
+    <text x="18" y="56" class="sub">remember · recall · ask</text>
+    <text x="18" y="76" class="sub">traverse · verify_draft</text>
+    <text x="18" y="96" class="sub">get_context · impact</text>
+    <text x="18" y="122" class="sub" style="fill:#38bdf8;">4.26 ms p95 · 100% offline</text>
+  </g>
+
+  <!-- Right: Central Hidden Home -->
+  <g transform="translate(640, 68)">
+    <rect width="292" height="226" class="dark"/>
+    <text x="20" y="36" class="title">~/.memorymesh/</text>
+    <text x="20" y="60" class="sub">Single hidden SQLite WAL database</text>
+
+    <rect x="20" y="78" width="252" height="40" rx="6" fill="#003459" stroke="#007ea7"/>
+    <text x="32" y="96" class="title" style="font-size:12px;">memory.db (Events + Blobs + Vecs)</text>
+    <text x="32" y="111" class="sub" style="font-size:10.5px;">project:quickcart · project:app2 · global</text>
+
+    <rect x="20" y="128" width="252" height="36" rx="6" fill="#003459" stroke="#007ea7"/>
+    <text x="32" y="150" class="title" style="font-size:12px;">Polyglot CodeGraph (2,193+ nodes)</text>
+
+    <rect x="20" y="174" width="252" height="36" rx="6" fill="#003459" stroke="#007ea7"/>
+    <text x="32" y="196" class="title" style="font-size:12px;">cloud.json (0600 optional sync key)</text>
+  </g>
+
+  <!-- Connectors -->
+  <path d="M248 85 C290 85 290 155 328 155" class="line"/>
+  <path d="M248 157 L328 172" class="line"/>
+  <path d="M248 229 L328 195" class="line"/>
+  <path d="M248 301 C290 301 290 225 328 225" class="line"/>
+  <path d="M560 182 L636 182" class="line" style="stroke:#00a8e8;stroke-width:2.5;"/>
+</svg>

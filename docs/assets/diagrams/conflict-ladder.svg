@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340">
+  <defs>
+    <style>
+      .bg { fill: #f4fafe; }
+      .step { fill: #ffffff; stroke: #007ea7; stroke-width: 1.6; rx: 10; }
+      .dark { fill: #00171f; stroke: #00a8e8; stroke-width: 1.8; rx: 10; }
+      .warn { fill: #fffbeb; stroke: #d97706; stroke-width: 1.6; rx: 10; }
+      .ok { fill: #f0f9ff; stroke: #00a8e8; stroke-width: 1.6; rx: 10; }
+      .h { font: 700 13px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #00171f; }
+      .hw { font: 700 13px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #ffffff; }
+      .p { font: 500 11px ui-sans-serif, system-ui, sans-serif; fill: #334155; }
+      .pw { font: 500 11px ui-sans-serif, system-ui, sans-serif; fill: #bae6fd; }
+      .badge { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #007ea7; }
+      .arr { stroke: #007ea7; stroke-width: 2; fill: none; marker-end: url(#a); }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 1 L10 5 L0 9 z" fill="#007ea7"/>
+    </marker>
+  </defs>
+  <rect width="960" height="340" class="bg"/>
+  <text x="24" y="30" class="badge">DETERMINISTIC CONFLICT LADDER + CROSS-PREDICATE SEMANTIC ENGINE (320/320 · 0.0% STALE)</text>
+
+  <!-- Incoming Claim -->
+  <g transform="translate(24, 52)">
+    <rect width="175" height="110" class="dark"/>
+    <text x="14" y="28" class="hw">Incoming Claim</text>
+    <text x="14" y="48" class="pw">(Subject, Predicate,</text>
+    <text x="14" y="64" class="pw">Value, Quote, Trust,</text>
+    <text x="14" y="80" class="pw">valid_from, Scope)</text>
+    <text x="14" y="99" class="pw" style="fill:#38bdf8;">SHA-256 Blob Stored</text>
+  </g>
+
+  <!-- Gate 1: Proposal & Trust Gate -->
+  <g transform="translate(230, 52)">
+    <rect width="200" height="110" class="step"/>
+    <text x="14" y="26" class="h">1. Trust &amp; Type Gate</text>
+    <text x="14" y="46" class="p">• Proposal/Conjecture →</text>
+    <text x="22" y="61" class="p">isolated (never overwrites)</text>
+    <text x="14" y="79" class="p">• Low-trust rumor →</text>
+    <text x="22" y="94" class="p">REJECTED (echo defense)</text>
+  </g>
+
+  <!-- Gate 2: Temporal & Scope -->
+  <g transform="translate(460, 52)">
+    <rect width="210" height="110" class="step"/>
+    <text x="14" y="26" class="h">2. Temporal &amp; Scope</text>
+    <text x="14" y="46" class="p">• Disjoint scope (prod vs dev)</text>
+    <text x="22" y="61" class="p">→ BOTH ACTIVE</text>
+    <text x="14" y="79" class="p">• Newer authoritative update</text>
+    <text x="22" y="94" class="p">→ Old fact = HISTORICAL</text>
+  </g>
+
+  <!-- Gate 3: Equal-Trust Dispute -->
+  <g transform="translate(700, 52)">
+    <rect width="236" height="110" class="warn"/>
+    <text x="14" y="26" class="h" style="fill:#92400e;">3. Equal-Trust Clash</text>
+    <text x="14" y="48" class="p" style="fill:#78350f;">Same scope + equal authority</text>
+    <text x="14" y="66" class="p" style="fill:#78350f;">→ Mark BOTH DISPUTED</text>
+    <text x="14" y="84" class="p" style="fill:#78350f;">→ Set abstain=true on query</text>
+    <text x="14" y="100" class="p" style="fill:#92400e;font-weight:700;">Never guess silently!</text>
+  </g>
+
+  <!-- Bottom Layer: Pillar 3 Semantic & Draft Verifier -->
+  <g transform="translate(24, 198)">
+    <rect width="446" height="116" class="ok"/>
+    <text x="16" y="28" class="h">4. Cross-Predicate Semantic Engine</text>
+    <text x="16" y="50" class="p">• Negation Clash: auth_policy="no cookies" vs session_storage="HTTP-only cookies"</text>
+    <text x="16" y="68" class="p">• Mutual Exclusion: sync_mode="offline-only" vs telemetry="streams to cloud"</text>
+    <text x="16" y="86" class="p">• Scope-safe (env=dev vs env=prod produces 0 false positives)</text>
+    <text x="16" y="104" class="p" style="fill:#007ea7;font-weight:700;">• Optional pluggable NLI / LLM-judge callback</text>
+  </g>
+
+  <g transform="translate(494, 198)">
+    <rect width="442" height="116" class="dark"/>
+    <text x="16" y="28" class="hw">5. Post-Generation Draft Verifier (/api/verify-draft)</text>
+    <text x="16" y="50" class="pw">• Checks every sentence of an LLM draft before sending to user</text>
+    <text x="16" y="68" class="pw">• Flags STALE_VALUE_IN_DRAFT (e.g. resurrecting superseded Flask)</text>
+    <text x="16" y="86" class="pw">• Flags DRAFT_NEGATION_CLASH against active security/arch policies</text>
+    <text x="16" y="104" class="pw" style="fill:#38bdf8;">• Dependency Cascade: invalidates downstream facts automatically</text>
+  </g>
+
+  <path d="M199 107 L226 107" class="arr"/>
+  <path d="M430 107 L456 107" class="arr"/>
+  <path d="M670 107 L696 107" class="arr"/>
+  <path d="M565 162 L565 194" class="arr"/>
+  <path d="M330 162 L330 194" class="arr"/>
+</svg>
