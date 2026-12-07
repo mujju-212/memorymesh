@@ -1,0 +1,133 @@
+[
+  {
+    "scenario": "site_build_and_deploy",
+    "episodes_processed": 7,
+    "skipped_assistant": 1,
+    "claims_ingested": 3,
+    "queries": [
+      {
+        "query": {
+          "subject": "marketing site",
+          "predicate": "framework",
+          "expect_any": [
+            "Next.js 15"
+          ]
+        },
+        "got": [
+          "Next.js 15"
+        ],
+        "abstain": false,
+        "hit": true
+      },
+      {
+        "query": {
+          "subject": "marketing site",
+          "predicate": "node_version",
+          "expect_any": [
+            "22.11.0"
+          ]
+        },
+        "got": [
+          "22.11.0"
+        ],
+        "abstain": false,
+        "hit": true
+      },
+      {
+        "query": {
+          "subject": "marketing site",
+          "predicate": "deploy_target",
+          "expect_any": [
+            "Vercel"
+          ]
+        },
+        "got": [
+          "Vercel"
+        ],
+        "abstain": false,
+        "hit": true
+      }
+    ],
+    "query_hits": "3/3"
+  },
+  {
+    "scenario": "db_incident_and_runbook",
+    "episodes_processed": 4,
+    "skipped_assistant": 1,
+    "claims_ingested": 2,
+    "queries": [
+      {
+        "query": {
+          "subject": "db-1",
+          "predicate": "database",
+          "expect_any": [
+            "Postgres 16.2"
+          ]
+        },
+        "got": [
+          "Postgres 16.2"
+        ],
+        "abstain": false,
+        "hit": true
+      },
+      {
+        "query": {
+          "subject": "db-1",
+          "predicate": "on_call",
+          "expect_any": [
+            "eng-alice"
+          ]
+        },
+        "got": [
+          "eng-alice"
+        ],
+        "abstain": false,
+        "hit": true
+      }
+    ],
+    "query_hits": "2/2"
+  },
+  {
+    "scenario": "config_migration",
+    "episodes_processed": 4,
+    "skipped_assistant": 0,
+    "claims_ingested": 3,
+    "queries": [
+      {
+        "query": {
+          "subject": "api-gateway",
+          "predicate": "rate_limit",
+          "context": {
+            "env": "prod"
+          },
+          "expect_any": [
+            "2500"
+          ]
+        },
+        "got": [
+          "2500"
+        ],
+        "abstain": false,
+        "hit": true
+      },
+      {
+        "query": {
+          "subject": "api-gateway",
+          "predicate": "rate_limit",
+          "context": {
+            "env": "staging"
+          },
+          "expect_any": [
+            "500"
+          ]
+        },
+        "got": [
+          "500"
+        ],
+        "abstain": false,
+        "hit": true
+      }
+    ],
+    "query_hits": "2/2"
+  }
+]
