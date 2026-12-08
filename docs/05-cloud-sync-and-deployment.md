@@ -10,7 +10,7 @@ Because MemoryMesh is **event-sourced with deterministic content-addressed IDs**
 
 1. **Local Speed Stays 4 ms Offline:** AI agents on Laptop A and Laptop B always read/write their local `~/.memorymesh/memory.db` SQLite database directly—no network latency on tool calls.
 2. **Verbatim Quote & Episode Blob Transport:** `memorymesh cloud sync` bundles each event's referenced `blobs` (`content_sha256` / `quote_sha256`) inside `_blobs` on push and restores them on pull so every machine has full quote provenance.
-3. **Deterministic Convergence:** Both laptops replay the union of all events through the exact same `core/policy.py` conflict ladder—converging to **identical active beliefs, historical timelines, and open disputes** (verified by `tests/test_cloud_sync_e2e.py`).
+3. **Deterministic Convergence:** Both laptops replay the union of all events through the exact same `core/policy.py` conflict ladder, so equivalent event sets converge to identical active beliefs, historical timelines, and open disputes.
 4. **Optional Cloud Login Gate:** When deployed to Vercel with Supabase credentials, `/api/mode` returns `"mode": "cloud", "auth_required": true`, automatically enabling the **Cloud Auth Gate** (GitHub OAuth, Google OAuth, Email/Password, or direct `mm_tok_...` unlock). Local `memorymesh` runs with `"mode": "local", "auth_required": false` and zero login friction.
 
 ![Cloud Mode Supabase Auth Gate](assets/screenshots/cloud-auth-gate.png)

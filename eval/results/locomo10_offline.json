@@ -1,0 +1,48 @@
+{
+  "locomo": {
+    "benchmark": "LoCoMo",
+    "llm_active": false,
+    "n_questions": 1986,
+    "f1": 2.51,
+    "exact_match": 0.0,
+    "evidence_retrieval": {
+      "recall_at_1": 29.71,
+      "recall_at_5": 50.55,
+      "recall_at_10": 58.71,
+      "mean_evidence_recall_at_1": 27.37,
+      "mean_evidence_recall_at_5": 46.45,
+      "mean_evidence_recall_at_10": 53.61
+    },
+    "by_category": {
+      "multi-hop": {
+        "n": 282,
+        "f1": 2.06,
+        "em": 0.0
+      },
+      "temporal": {
+        "n": 321,
+        "f1": 0.58,
+        "em": 0.0
+      },
+      "open-domain": {
+        "n": 96,
+        "f1": 1.94,
+        "em": 0.0
+      },
+      "single-hop": {
+        "n": 841,
+        "f1": 3.2,
+        "em": 0.0
+      },
+      "adversarial": {
+        "n": 446,
+        "f1": 3.0,
+        "em": 0.0
+      }
+    },
+    "elapsed_s": 95.6,
+    "retrieval_method": "local BM25-style lexical ranking over dialogue turns",
+    "scoring_method": "normalized token F1 and exact match; no LLM judge",
+    "note": "Offline extractive answer + local lexical retrieval; not directly comparable to published LLM-answerer/judge scores. Configure MEMORYMESH_LLM_API_KEY for synthesis."
+  }
+}

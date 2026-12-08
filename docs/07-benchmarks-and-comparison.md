@@ -44,11 +44,11 @@ Tested against a full-stack polyglot repository (`quickcart`: Python Flask backe
 
 ---
 
-## 3. End-to-End Automated Test Suites
+## 3. Test Suite and External QA Benchmark
 
 | Suite | Command | What It Verifies |
 |---|---|---|
-| **Conflict Benchmark** | `python3 -m memorymesh.eval.report` | 320 generated + 64 held-out conflict resolution cases + ablations |
-| **Extractor Eval** | `python3 -m memorymesh.eval.extractor_eval` | Precision `1.00` / Recall `1.00` (`44/44`) rule & proposal extraction |
-| **5-Pillar Core + REST E2E** | `python3 tests/test_five_pillars_e2e.py` | Cross-predicate negation & mutual exclusion (`0` scope false positives), draft verifier, 2–3-hop forward/reverse & bi-temporal `as_of` traversal, 3-turn query rewriting, contextual chunk vectors, and REST routes |
-| **2-Laptop Cloud Sync E2E** | `python3 tests/test_cloud_sync_e2e.py` | 7-stage real subprocess CLI simulation (`cloud login`, `0600` creds, offline divergent writes + equal-trust dispute convergence, dispute resolution convergence, idempotency, token revocation, `cloud logout`) |
+| **Pytest regression suite** | `python -m pytest tests/ -v` | Core memory/policy, bi-temporal retrieval, extractor fallback, graph, REST/MCP smoke checks, codebase indexing, latency guard, eval adapters, and benchmark metric handling |
+| **Conflict Benchmark** | `python -m memorymesh.eval.report` | 320 generated + 64 held-out conflict-resolution cases and ablations |
+| **LoCoMo-10 diagnostic adapter** | `python -m memorymesh.eval.industry_benchmark --locomo-path /path/to/locomo10.json --no-llm` | Full 1,986-question offline lexical/extractive diagnostic plus evidence recall@k. This adapter is not the production hybrid retriever and is not directly comparable to published LLM-judge scores. |
+| **LongMemEval adapter** | `python -m memorymesh.eval.industry_benchmark --longmemeval-path /path/to/longmemeval_s.json` | Runs token-F1/EM on a local upstream JSON dataset; dataset is not vendored. |

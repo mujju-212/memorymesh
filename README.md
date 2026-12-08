@@ -175,12 +175,24 @@ All numbers below are reproducible via `python3 -m memorymesh.eval.report` and r
 ## Running Tests & Benchmarks Locally
 
 ```bash
-# 1. Deterministic Conflict Benchmark (320 generated + 64 held-out cases)
-python3 -m memorymesh.eval.report
+# Install the package and developer test tools
+python -m pip install -e '.[dev]'
 
-# 2. 5-Pillar Core + REST API End-to-End Suite
-python3 tests/test_five_pillars_e2e.py
+# Pytest regression suite (core, bi-temporal, extractor, graph, API/MCP, eval)
+python -m pytest tests/ -v
 
-# 3. 7-Stage 2-Laptop Multi-Machine CLI Sync Simulation
-python3 tests/test_cloud_sync_e2e.py
+# Deterministic conflict benchmark (320 generated + 64 held-out cases)
+python -m memorymesh.eval.report
+
+# LoCoMo-10 external benchmark; download locomo10.json from snap-research/locomo
+# and pass its path. --limit 20 is a quick smoke run; --no-llm is offline.
+python -m memorymesh.eval.industry_benchmark \\
+  --locomo-path /path/to/locomo10.json --no-llm \\
+  --output eval/results/locomo10_offline.json
+
+# LongMemEval adapter accepts the upstream JSON file when available
+python -m memorymesh.eval.industry_benchmark \\
+  --longmemeval-path /path/to/longmemeval_s.json
 ```
+
+The LoCoMo adapter reports token-F1/EM and evidence recall@k using a local BM25-style diagnostic retriever over transcript turns; it does **not** measure MemoryMesh production hybrid retrieval. Its offline extractive score is not directly comparable to published LLM-answerer/judge scores. Configure `MEMORYMESH_LLM_API_KEY` for answer synthesis, and compare only runs with the same answerer, judge, and retrieval cutoff. See `eval/results/locomo10_offline.json` for the full locally run diagnostic result. LLM extraction defaults to `MEMORYMESH_EXTRACTOR=auto` (configured provider, then deterministic rules); set `MEMORYMESH_EXTRACTOR=rules` to force no-network operation.

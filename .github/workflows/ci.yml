@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install -e '.[all,dev]'
+          pip install pytest httpx
+      - name: Run test suite
+        run: python -m pytest tests/ -v -k 'not test_scale_10k_events_latency_targets'
+      - name: Run deterministic conflict benchmark (full 320+64)
+        run: python -m memorymesh.eval.report

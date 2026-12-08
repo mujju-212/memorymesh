@@ -59,3 +59,7 @@ packages = [
 memorymesh = ["config/*.yaml", "capture/snippets/*.md", "web_static/**"]
 "memorymesh.web_static" = ["*"]
 "memorymesh.web_static.assets" = ["*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
