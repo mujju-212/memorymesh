@@ -167,7 +167,10 @@ def test_solo_hub_auth_and_two_clone_dedup_sync(tmp_path: Path):
             mm_a.close()
             mm_b.close()
 
-        script = Path(__file__).resolve().parents[1] / "memorymesh" / "scripts" / "compare_events.py"
+        repo_root = Path(__file__).resolve().parents[1]
+        script = repo_root / "memorymesh" / "scripts" / "compare_events.py"
+        if not script.is_file():
+            script = repo_root / "scripts" / "compare_events.py"
         cmp_res = subprocess.run(
             [sys.executable, str(script), rep_a.db_path, rep_b.db_path],
             capture_output=True,

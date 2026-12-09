@@ -137,14 +137,16 @@ def test_extract_claims_with_fenced_json():
     assert claims[0]["extractor_version"] == "llm-v1"
 
 
-def test_extract_claims_llm_invalid_json_returns_empty():
+def test_extract_claims_llm_invalid_json_falls_back_to_rules():
     claims = extract_claims(
         "Server A uses Python 3.12.",
         "2026-01-01T00:00:00Z",
         role=Role.DOCUMENT,
         llm_fn=lambda p: "not json at all",
     )
-    assert claims == []
+    assert len(claims) == 1
+    assert claims[0]["value"] == "3.12"
+    assert claims[0]["extractor_version"] == "rule-v2"
 
 
 def test_scrub_asia_aws_secret_trailing_symbols_bearer_and_compound_keys():

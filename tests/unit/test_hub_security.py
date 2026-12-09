@@ -503,7 +503,10 @@ def test_policy_mismatch_pull_appends_nothing(tmp_path):
     )
 
     # Build a replica whose policy bundle hashes to a different policy_version.
-    src_cfg = Path(__file__).resolve().parents[2] / "memorymesh" / "config"
+    repo_root = Path(__file__).resolve().parents[2]
+    src_cfg = repo_root / "memorymesh" / "config"
+    if not src_cfg.is_dir():
+        src_cfg = repo_root / "config"
     alt_cfg = tmp_path / "config"
     alt_cfg.mkdir()
     for f in src_cfg.glob("*.yaml"):

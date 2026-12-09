@@ -1,8 +1,24 @@
-"""Pluggable LLM/offline extractor and transcript ingestion pipeline (PRD §9.4)."""
+"""Pluggable LLM/offline extractor and transcript ingestion pipeline (PRD §9.4).
+
+Extraction strategy (``MEMORYMESH_EXTRACTOR``):
+- ``auto`` (default): use the configured LLM when available, fall back to the
+  deterministic rule extractor on any LLM failure or unparseable output.
+- ``llm``: require the LLM; still falls back to rules if the call fails
+  (never silently drops a message).
+- ``rules``: force the offline rule extractor (no network, deterministic).
+
+LLM detection order (first configured wins):
+1. OpenAI-compatible via ``memorymesh.llm`` (``MEMORYMESH_LLM_API_KEY`` /
+   ``OPENAI_API_KEY`` + ``MEMORYMESH_LLM_BASE_URL`` / ``OPENAI_BASE_URL``).
+2. Gemini via ``GEMINI_API_KEY``.
+3. Ollama only when ``MEMORYMESH_LLM_PROVIDER=ollama`` (avoids probing
+   localhost on every call).
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +39,59 @@ from memorymesh.core.events import (
     ensure_utc,
     iso_utc,
 )
+
+
+def extractor_mode() -> str:
+    """Return the configured extraction mode: ``auto`` | ``llm`` | ``rules``."""
+    mode = (os.environ.get("MEMORYMESH_EXTRACTOR") or "auto").strip().lower()
+    if mode not in {"auto", "llm", "rules"}:
+        return "auto"
+    return mode
+
+
+def resolve_default_llm_fn() -> Callable[[str], str] | None:
+    """Return the default LLM callable when one is configured, else ``None``.
+
+    Returns ``None`` when ``MEMORYMESH_EXTRACTOR=rules`` or when no provider
+    is configured, so callers fall back to the offline rule extractor.
+    """
+    if extractor_mode() == "rules":
+        return None
+
+    forced = (os.environ.get("MEMORYMESH_LLM_PROVIDER") or "").strip().lower()
+
+    # 1. OpenAI-compatible (covers OpenAI, Azure, local vLLM, etc.)
+    try:
+        from memorymesh import llm as _llm
+
+        if _llm.is_llm_configured() and forced in {"", "openai"}:
+            def _openai_fn(prompt: str) -> str:
+                out = _llm.chat_completion([{"role": "user", "content": prompt}])
+                if out is None:
+                    raise RuntimeError("LLM chat_completion returned no content")
+                return out
+
+            return _openai_fn
+    except Exception:
+        pass
+
+    # 2. Gemini
+    if forced in {"", "gemini"} and (os.environ.get("GEMINI_API_KEY") or "").strip():
+        try:
+            return make_llm_extractor("gemini")
+        except Exception:
+            pass
+
+    # 3. Ollama — explicit opt-in only (no localhost probing in auto mode)
+    if forced == "ollama":
+        try:
+            return make_llm_extractor("ollama")
+        except Exception:
+            pass
+
+    # Explicit llm mode with no provider configured: still return None so the
+    # caller falls back to rules (with the mode visible via extractor_mode()).
+    return None
 
 
 class LLMExtractedClaim(BaseModel):
@@ -130,7 +199,14 @@ def extract_claims(
     llm_fn: Callable[[str], str] | None = None,
     known_subjects: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract claims via optional LLM JSON extractor (T=0) or offline rule extractor."""
+    """Extract claims via LLM JSON extractor (default when configured) or rules.
+
+    When ``llm_fn`` is ``None``, the default LLM is auto-resolved via
+    :func:`resolve_default_llm_fn` (``MEMORYMESH_EXTRACTOR=auto``). If the LLM
+    call raises or returns unparseable output, extraction falls back to the
+    deterministic rule extractor instead of silently returning ``[]``.
+    Pass ``MEMORYMESH_EXTRACTOR=rules`` to force offline-only extraction.
+    """
     if role == Role.ASSISTANT:
         return []
 
@@ -139,6 +215,8 @@ def extract_claims(
     except (ValueError, TypeError):
         occ = datetime.now(timezone.utc)
 
+    if llm_fn is None:
+        llm_fn = resolve_default_llm_fn()
     if llm_fn is None:
         return extract_claims_rule_based(text, occ, role=role, known_subjects=known_subjects)
 
@@ -170,7 +248,11 @@ def extract_claims(
         "Return ONLY valid JSON.\n\nText:\n"
         + text
     )
-    raw_resp = llm_fn(prompt)
+    try:
+        raw_resp = llm_fn(prompt)
+    except Exception:
+        # LLM unavailable / timed out / auth failure → deterministic fallback.
+        return extract_claims_rule_based(text, occ, role=role, known_subjects=known_subjects)
     cleaned_resp = re.sub(r"<think>[\s\S]*?</think>", "", raw_resp, flags=re.I).strip()
     # Extract JSON from markdown code fences even when prose surrounds the fence
     m = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned_resp)
@@ -185,13 +267,14 @@ def extract_claims(
         try:
             parsed = json.loads(candidate) if candidate else None
         except (json.JSONDecodeError, TypeError, ValueError):
-            return []
+            parsed = None
         if parsed is None:
-            return []
+            # Unparseable LLM output → rule fallback (never silently drop).
+            return extract_claims_rule_based(text, occ, role=role, known_subjects=known_subjects)
     if not isinstance(parsed, list):
         parsed = parsed.get("claims", []) if isinstance(parsed, dict) else []
     if not isinstance(parsed, list):
-        return []
+        return extract_claims_rule_based(text, occ, role=role, known_subjects=known_subjects)
 
     cleaned: list[dict[str, Any]] = []
     norm_source = _ws_norm(text)
@@ -242,6 +325,10 @@ def extract_claims(
                 "extractor_version": "llm-v1",
             }
         )
+    if parsed and not cleaned:
+        # LLM returned items but every one failed validation (e.g. quote
+        # mismatch) — recover via rules rather than dropping the message.
+        return extract_claims_rule_based(text, occ, role=role, known_subjects=known_subjects)
     return cleaned
 
 

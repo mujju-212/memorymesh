@@ -75,7 +75,10 @@ def test_quote_locators():
 
 
 def test_predicates_catalogue_matches_config():
-    cfg_path = Path(__file__).resolve().parents[1] / "memorymesh" / "config" / "predicates.yaml"
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg_path = repo_root / "memorymesh" / "config" / "predicates.yaml"
+    if not cfg_path.is_file():
+        cfg_path = repo_root / "config" / "predicates.yaml"
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     by_name = cfg["predicates"]
 

@@ -224,9 +224,20 @@ def execute_recall(
     context_mode: "applicable" (default) keeps a fact only when all its context dims are
     covered by the query; "filter" keeps facts whose dims include every query dim
     (extra fact dims allowed).
+
+    Bi-temporal footgun fix: passing ``as_of`` with the default ``intent="current"``
+    previously silently ignored ``as_of`` and returned current beliefs. When ``as_of``
+    is set and ``intent`` is still ``"current"``, the intent is inferred as ``"as_of"``
+    so the valid-time filter actually applies. ``known_at`` (transaction time) is
+    orthogonal and works regardless of intent.
     """
     if context_mode not in {"applicable", "filter"}:
         raise ValueError(f"Invalid context_mode: {context_mode!r}; expected 'applicable' or 'filter'")
+
+    inferred_intent_note: str | None = None
+    if as_of is not None and intent == "current":
+        intent = "as_of"
+        inferred_intent_note = "as_of provided with intent='current'; inferred intent='as_of'"
 
     now_dt = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     as_of_dt = ensure_utc(as_of) if as_of is not None else now_dt
@@ -388,6 +399,8 @@ def execute_recall(
         matched.append(f)
 
     notes: list[str] = []
+    if inferred_intent_note:
+        notes.append(inferred_intent_note)
     primary: list[dict[str, Any]] = []
     disputed_facts: list[dict[str, Any]] = []
     cascade_warnings: list[dict[str, Any]] = []
