@@ -351,9 +351,29 @@ class CodeGraphStore:
         all_nodes.extend(poly_nodes)
         all_edges.extend(poly_edges)
 
+        from datetime import datetime, timezone
+        from memorymesh.registry import ProjectRegistry
+
+        ProjectRegistry(self.db_path)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        rel_val = str(root)
         with _connect(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                existing_proj = conn.execute(
+                    "SELECT 1 FROM ws_projects WHERE project_id=?", (project_id,)
+                ).fetchone()
+                if existing_proj is None:
+                    # Avoid UNIQUE(rel_path) collision if another project registered the same path
+                    path_taken = conn.execute(
+                        "SELECT 1 FROM ws_projects WHERE rel_path=?", (rel_val,)
+                    ).fetchone()
+                    safe_rel = f"{rel_val}#{project_id}" if path_taken is not None else rel_val
+                    conn.execute(
+                        "INSERT OR IGNORE INTO ws_projects(project_id, name, rel_path, created_at) "
+                        "VALUES(?, ?, ?, ?)",
+                        (project_id, project_id, safe_rel, now_iso),
+                    )
                 conn.execute("DELETE FROM ws_code_edges WHERE project_id=?", (project_id,))
                 conn.execute("DELETE FROM ws_code_nodes WHERE project_id=?", (project_id,))
                 conn.executemany(

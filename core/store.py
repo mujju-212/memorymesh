@@ -307,14 +307,15 @@ class MemoryStore:
                     (EventKind.CLAIM.value,),
                 ).fetchall():
                     p = json.loads(r["payload"])
-                    h = p.get("quote_sha256")
-                    if not h:
-                        continue
                     ep_id = p.get("episode_id")
-                    if ep_id == episode_id:
-                        candidate_hashes.add(h)
-                    if ep_id not in tombstoned_eps:
-                        referenced_hashes.add(h)
+                    for h_key in ("quote_sha256", "value_sha256"):
+                        h = p.get(h_key)
+                        if not h:
+                            continue
+                        if ep_id == episode_id:
+                            candidate_hashes.add(h)
+                        if ep_id not in tombstoned_eps:
+                            referenced_hashes.add(h)
 
                 for h in candidate_hashes - referenced_hashes:
                     self.conn.execute("DELETE FROM blobs WHERE sha256 = ?", (h,))
@@ -358,14 +359,23 @@ class MemoryStore:
                     raise ValueError("content_sha256 does not match raw_text")
                 clean_payload["content_sha256"] = c_sha
                 blobs_to_write[c_sha] = str(raw_text)
-        elif kind_enum == EventKind.CLAIM and "quote" in clean_payload:
-            quote = clean_payload.pop("quote")
-            if quote is not None:
-                q_sha = sha256_text(str(quote))
-                if clean_payload.get("quote_sha256") and clean_payload["quote_sha256"] != q_sha:
-                    raise ValueError("quote_sha256 does not match quote")
-                clean_payload["quote_sha256"] = q_sha
-                blobs_to_write[q_sha] = str(quote)
+        elif kind_enum == EventKind.CLAIM:
+            if "quote" in clean_payload:
+                quote = clean_payload.pop("quote")
+                if quote is not None:
+                    q_sha = sha256_text(str(quote))
+                    if clean_payload.get("quote_sha256") and clean_payload["quote_sha256"] != q_sha:
+                        raise ValueError("quote_sha256 does not match quote")
+                    clean_payload["quote_sha256"] = q_sha
+                    blobs_to_write[q_sha] = str(quote)
+            if "value" in clean_payload:
+                val = clean_payload.pop("value")
+                if val is not None:
+                    v_sha = sha256_text(str(val))
+                    if clean_payload.get("value_sha256") and clean_payload["value_sha256"] != v_sha:
+                        raise ValueError("value_sha256 does not match value")
+                    clean_payload["value_sha256"] = v_sha
+                    blobs_to_write[v_sha] = str(val)
 
         event_id = preserve_event_id if preserve_event_id is not None else compute_event_id(kind_enum, clean_payload)
         id_field = {

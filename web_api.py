@@ -265,9 +265,12 @@ def create_web_router(
             return None, derive_memory_projects(mm)
         ws = _resolve_workspace(db_path)
         try:
-            return ws, list(ProjectRegistry(db_path).list_projects())
+            entries = list(ProjectRegistry(db_path).list_projects())
+            if entries:
+                return ws, entries
         except Exception:
-            return ws, []
+            pass
+        return ws, derive_memory_projects(mm)
 
     def _resolve_proj_dir(ws: Workspace | None, entry: Any) -> Path | None:
         raw = Path(entry.rel_path)
@@ -380,6 +383,7 @@ def create_web_router(
         include_symbols: bool = False,
         as_of: str | None = None,
         subject: str | None = None,
+        max_nodes: int = Query(default=600, ge=50, le=5000),
     ) -> dict[str, Any]:
         if as_of and as_of.strip():
             try:
@@ -680,6 +684,34 @@ def create_web_router(
             cl = str(n["cluster"])
             clusters[cl] = clusters.get(cl, 0) + 1
 
+        total_nodes_count = len(all_nodes)
+        total_edges_count = len(all_edges)
+        disputed_nodes_count = sum(1 for n in all_nodes if n.get("disputed_count", 0) > 0)
+        cascade_alert_count = sum(1 for n in all_nodes if n.get("cascade_count", 0) > 0)
+        truncated = total_nodes_count > max_nodes
+        if truncated:
+            # Keep highest-priority nodes (disputed/cascade alerts, then highest degree, then active facts)
+            ranked = sorted(
+                all_nodes,
+                key=lambda n: (
+                    1 if (n.get("disputed_count", 0) > 0 or n.get("cascade_count", 0) > 0) else 0,
+                    int(n.get("degree", 0)),
+                    int(n.get("active_count", 0)),
+                    str(n.get("id", "")),
+                ),
+                reverse=True,
+            )
+            all_nodes = ranked[:max_nodes]
+            kept_ids = {n["id"] for n in all_nodes}
+            all_edges = [
+                e for e in all_edges
+                if e.get("source") in kept_ids and e.get("target") in kept_ids
+            ]
+            claim_refs = [
+                cr for cr in claim_refs
+                if cr.get("node_id") in kept_ids or f"ast:{cr.get('node_id')}" in kept_ids
+            ]
+
         return {
             "kind": kind,
             "project_id": pid,
@@ -690,12 +722,16 @@ def create_web_router(
             "god_nodes": mem_bundle.get("god_nodes", []),
             "claim_refs": claim_refs,
             "summary": {
-                "total_nodes": len(all_nodes),
-                "total_edges": len(all_edges),
+                "total_nodes": total_nodes_count,
+                "total_edges": total_edges_count,
+                "returned_nodes": len(all_nodes),
+                "returned_edges": len(all_edges),
+                "truncated": truncated,
+                "max_nodes": max_nodes,
                 "memory_nodes": len(mem_bundle["nodes"]) if kind in {"memory", "unified"} else 0,
                 "code_nodes": len(ast_nodes),
-                "disputed_nodes": sum(1 for n in all_nodes if n.get("disputed_count", 0) > 0),
-                "cascade_alert_nodes": sum(1 for n in all_nodes if n.get("cascade_count", 0) > 0),
+                "disputed_nodes": disputed_nodes_count,
+                "cascade_alert_nodes": cascade_alert_count,
             },
         }
 
@@ -835,6 +871,8 @@ def create_web_router(
         ws, entries = _projects()
         pid = project or (entries[0].project_id if len(entries) == 1 else None)
         sf = (ws.workspace_id, pid, scope) if ws is not None and (pid or scope != "project") else None
+        enforce_project = bool(pid and scope == "project")
+        fetch_limit = min(max(limit * 4, 50), 200) if enforce_project else limit
 
         if _is_file_db(db_path):
             import re as _re
@@ -849,10 +887,19 @@ def create_web_router(
                     pass
             vi = VectorIndex(db_path)
             vi.sync_from_facts(mm.store.list_facts())
-            hits = hybrid_search(mm, vi, q, limit=limit, scope_filter=sf, extra_fact_ids=extra_ids)
+            hits = hybrid_search(mm, vi, q, limit=fetch_limit, scope_filter=sf, extra_fact_ids=extra_ids)
         else:
             rec = mm.recall(query=q, intent="current", scope_ctx=_scope_for(ws, entries, pid, scope))
-            hits = rec.get("primary_beliefs", [])[:limit]
+            hits = rec.get("primary_beliefs", [])[:fetch_limit]
+
+        if enforce_project and pid:
+            def _hit_in_project(h: dict[str, Any]) -> bool:
+                ent = str(h.get("entity_id") or h.get("entity") or "")
+                ctx = h.get("context") if isinstance(h.get("context"), dict) else {}
+                ctx_proj = str(ctx.get("project") or "")
+                return _match_project(ent, pid) or (ctx_proj == pid)
+
+            hits = [h for h in hits if _hit_in_project(h)][:limit]
 
         # Enrich hits with verbatim quote + source_class citations
         c_ids = [str(h.get("fact_id") or "") for h in hits if h.get("fact_id")]

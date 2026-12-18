@@ -104,11 +104,12 @@ class SyncClient:
                     if content is not None:
                         ev_blobs[c_sha] = content
             elif ev.kind == EventKind.CLAIM and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
-                q_sha = ev.payload.get("quote_sha256")
-                if q_sha:
-                    content = self.mm.store.get_blob(q_sha)
-                    if content is not None:
-                        ev_blobs[q_sha] = content
+                for h_key in ("quote_sha256", "value_sha256"):
+                    h = ev.payload.get(h_key)
+                    if h:
+                        content = self.mm.store.get_blob(h)
+                        if content is not None:
+                            ev_blobs[h] = content
 
             item: dict[str, Any] = {
                 "event_id": ev.event_id,
@@ -193,21 +194,23 @@ class SyncClient:
                     else:
                         live_hashes.add(h)
             elif kind_str == EventKind.CLAIM.value:
-                h = payload.get("quote_sha256")
-                if h:
-                    if str(payload.get("episode_id", "")) in tombstoned_episodes:
-                        tombstoned_hashes.add(h)
-                    else:
-                        live_hashes.add(h)
+                for h_key in ("quote_sha256", "value_sha256"):
+                    h = payload.get(h_key)
+                    if h:
+                        if str(payload.get("episode_id", "")) in tombstoned_episodes:
+                            tombstoned_hashes.add(h)
+                        else:
+                            live_hashes.add(h)
         for ev in self.mm.store.get_events(kinds=[EventKind.EPISODE, EventKind.CLAIM]):
             if ev.kind == EventKind.EPISODE:
                 h = ev.payload.get("content_sha256")
                 if h and ev.event_id not in tombstoned_episodes:
                     live_hashes.add(h)
             elif ev.kind == EventKind.CLAIM:
-                h = ev.payload.get("quote_sha256")
-                if h and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
-                    live_hashes.add(h)
+                for h_key in ("quote_sha256", "value_sha256"):
+                    h = ev.payload.get(h_key)
+                    if h and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
+                        live_hashes.add(h)
 
         skip_hashes = tombstoned_hashes - live_hashes
         safe_blobs = (
@@ -261,9 +264,10 @@ class SyncClient:
                         if c_sha and c_sha in safe_blobs:
                             ev_blobs[c_sha] = safe_blobs[c_sha]
                     elif kind_enum == EventKind.CLAIM and str(payload.get("episode_id", "")) not in tombstoned_episodes:
-                        q_sha = payload.get("quote_sha256")
-                        if q_sha and q_sha in safe_blobs:
-                            ev_blobs[q_sha] = safe_blobs[q_sha]
+                        for h_key in ("quote_sha256", "value_sha256"):
+                            h = payload.get(h_key)
+                            if h and h in safe_blobs:
+                                ev_blobs[h] = safe_blobs[h]
 
                     _, is_dup = self.mm.store.append_event(
                         kind=kind_enum,

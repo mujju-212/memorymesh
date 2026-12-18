@@ -142,7 +142,8 @@ class ClaimPayload(BaseModel):
     episode_id: str
     subject: str
     predicate: str
-    value: str
+    value: str | None = None
+    value_sha256: str | None = None
     polarity: bool = True
     context: dict[str, str] = Field(default_factory=dict)
     event_type: EventType = EventType.STATE
@@ -164,6 +165,8 @@ class ClaimPayload(BaseModel):
     def _require_quote_or_hash(self) -> "ClaimPayload":
         if self.quote is None and not self.quote_sha256:
             raise ValueError("ClaimPayload requires either quote or quote_sha256")
+        if self.value is None and not self.value_sha256:
+            raise ValueError("ClaimPayload requires either value or value_sha256")
         return self
 
     @field_validator("context", mode="before")

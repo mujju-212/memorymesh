@@ -8,6 +8,7 @@ import os
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from memorymesh.core.engine import MemoryMesh
@@ -96,6 +97,7 @@ def create_hub_app(
         )
     mm = MemoryMesh(db_path=db_path, config_dir=config_dir)
     app = FastAPI(title="MemoryMesh Hub", version="0.1.0")
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     def _authenticate(authorization: str | None, x_agent_id: str | None) -> str:
         if tokens:
@@ -219,11 +221,17 @@ def create_hub_app(
                 if payload.get("content_sha256") and payload["content_sha256"] != c_sha:
                     rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
                     continue
-            elif kind == EventKind.CLAIM and "quote" in payload and payload["quote"] is not None:
-                q_sha = sha256_text(str(payload["quote"]))
-                if payload.get("quote_sha256") and payload["quote_sha256"] != q_sha:
-                    rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
-                    continue
+            elif kind == EventKind.CLAIM:
+                if "quote" in payload and payload["quote"] is not None:
+                    q_sha = sha256_text(str(payload["quote"]))
+                    if payload.get("quote_sha256") and payload["quote_sha256"] != q_sha:
+                        rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
+                        continue
+                if "value" in payload and payload["value"] is not None:
+                    v_sha = sha256_text(str(payload["value"]))
+                    if payload.get("value_sha256") and payload["value_sha256"] != v_sha:
+                        rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
+                        continue
 
             # Verify content hash
             expected_id = compute_event_id(kind, payload)
@@ -402,11 +410,12 @@ def create_hub_app(
                 ep_id = str(ev.payload.get("episode_id", ""))
                 if ep_id in tombstoned_episodes:
                     continue
-                q_sha = ev.payload.get("quote_sha256")
-                if q_sha and q_sha not in blobs:
-                    content = mm.store.get_blob(q_sha)
-                    if content is not None:
-                        blobs[q_sha] = content
+                for h_key in ("quote_sha256", "value_sha256"):
+                    h = ev.payload.get(h_key)
+                    if h and h not in blobs:
+                        content = mm.store.get_blob(h)
+                        if content is not None:
+                            blobs[h] = content
 
         serialized = redact_tombstoned(
             [

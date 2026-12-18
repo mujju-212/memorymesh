@@ -111,6 +111,8 @@ def _run_gates_and_partitions(
             needed_hashes.append(ep.content_sha256)
         if cl.quote is None and cl.quote_sha256:
             needed_hashes.append(cl.quote_sha256)
+        if cl.value is None and cl.value_sha256:
+            needed_hashes.append(cl.value_sha256)
     blob_cache = store.get_blobs_by_hashes(needed_hashes) if hasattr(store, "get_blobs_by_hashes") else {}
 
     for cl, ev in claims:
@@ -127,6 +129,22 @@ def _run_gates_and_partitions(
         )
         if cl.episode_id in tombstoned_episodes:
             continue
+        if cl.value is None:
+            resolved_val = blob_cache.get(cl.value_sha256) if cl.value_sha256 else None
+            if resolved_val is None and not is_retracted:
+                review_queue.append(
+                    {
+                        "item_id": f"value:{cl.claim_id}",
+                        "kind": "BROKEN_QUOTE",
+                        "claim_id": cl.claim_id,
+                        "detail": {
+                            "value_sha256": cl.value_sha256,
+                            "episode_id": cl.episode_id,
+                        },
+                    }
+                )
+                continue
+            cl = cl.model_copy(update={"value": resolved_val if resolved_val is not None else "[REDACTED BY TOMBSTONE]"})
         if is_retracted:
             from memorymesh.core.policy import _make_fact
 
