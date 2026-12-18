@@ -142,8 +142,9 @@ def eval_condition(actual_raw: Any, op: str, target_raw: Any, value_type: str) -
     if value_type == "semver":
         actual_t = parse_semver(str(actual_raw))
         target_t = parse_semver(str(target_raw))
-        if op_norm in {"gt", "lt", "ne"}:
-            # Pad shorter tuple with zeros so e.g. 3.10.4 > 3.10 and 3.10.4 != 3.10 are True
+        if op_norm in {"gt", "lt", "eq", "ne"}:
+            # Pad shorter tuple with zeros so == and != are exact logical complements
+            # and e.g. 3.10.4 > 3.10, 3.10.4 != 3.10 are True while 3.10.4 == 3.10 is False
             max_len = max(len(actual_t), len(target_t))
             a_pad = actual_t + (0,) * (max_len - len(actual_t))
             t_pad = target_t + (0,) * (max_len - len(target_t))

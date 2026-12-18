@@ -1196,6 +1196,8 @@ def create_web_router(
         acting_agent = authed_agent if auth_guard is not None else req.agent_id
         try:
             return mm.retract_episode(req.episode_id, reason=req.reason, retracted_by=acting_agent)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1209,6 +1211,8 @@ def create_web_router(
         acting_agent = authed_agent if auth_guard is not None else req.agent_id
         try:
             return mm.forget_episode(req.episode_id, reason=req.reason, redacted_by=acting_agent)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

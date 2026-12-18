@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from memorymesh.core.events import EventType, ExtractionLabel, Role, ensure_utc, iso_utc
+from memorymesh.scan.injection import is_suspicious
 
 _HYPOTHETICAL_RE = re.compile(r"\b(maybe|perhaps|might|could|what if|suppose|if we|hypothetically)\b", re.I)
 _CONDITIONAL_RE = re.compile(r"\b(?:if|assuming|unless|suppose)\b", re.I)
@@ -442,9 +443,10 @@ def extract_claims_rule_based(
         sent_ctx = _extract_context(sent)
         seen_keys: set[tuple[str, str, str]] = set()
 
-        # 1. Drop questions, hypotheticals, conditionals, negations, unconfirmed rumors, and future statements (PRD §9.4)
+        # 1. Drop prompt injections, questions, hypotheticals, conditionals, negations, unconfirmed rumors, and future statements (PRD §9.4)
         if (
-            sent.endswith("?")
+            is_suspicious(sent)
+            or sent.endswith("?")
             or _HYPOTHETICAL_RE.search(sent)
             or _CONDITIONAL_RE.search(sent)
             or _NEGATION_RE.search(sent)
@@ -542,6 +544,26 @@ def extract_claims_rule_based(
                         val = _TRAILING_PREP_RE.sub("", val).strip()
                     _emit(subj, pred, val, ctx, ev_type, vf, vf_explicit, vt, label, sent, seen_keys)
 
+        # 3b. Natural engineering service patterns (timeout, port, framework, migration, env-scoped uses)
+        _SVC_PATTERNS = (
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+|[A-Z][A-Za-z0-9_.-]+)\s+timeout\s+(?:is|was|set\s+to)\s+(?P<val>\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|m|min|minutes))\b", re.I), "timeout", EventType.STATE),
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+|[A-Z][A-Za-z0-9_.-]+)\s+(?:runs|listens)\s+on\s+port\s+(?P<val>\d{2,5})\b", re.I), "port", EventType.STATE),
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+)\s+(?:backend\s+)?framework\s+(?:is|uses)\s+(?P<val>[A-Za-z][A-Za-z0-9_.+-]{1,30})\b", re.I), "framework", EventType.STATE),
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]{2,30})\s+migrated\s+from\s+[A-Za-z0-9_.+-]+\s+to\s+(?P<val>[A-Za-z][A-Za-z0-9_.+-]{1,30})\b", re.I), "database", EventType.UPDATE),
+            (re.compile(r"\bin\s+(?:prod|production|staging|stage|dev|development)\s*,\s*(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]{2,30})\s+(?:now\s+)?uses\s+(?P<val>[A-Za-z][A-Za-z0-9_.+-]{1,30})\b", re.I), "database", EventType.STATE),
+        )
+        svc_matched_in_sent = False
+        for _, _, clause, clause_ctx in clause_spans:
+            ctx = sent_ctx if len(clause_spans) <= 1 else ({**non_env_sent_ctx, **clause_ctx} if clause_ctx else dict(non_env_sent_ctx))
+            for spat, spred, sev in _SVC_PATTERNS:
+                for m in spat.finditer(clause):
+                    subj = _clean_entity(m.group("subj"))
+                    val = _clean_entity(m.group("val"))
+                    if _is_valid_subject(subj) and val:
+                        svc_matched_in_sent = True
+                        active_subject = subj
+                        _emit(subj, spred, val, ctx, sev if ev_type == EventType.STATE else ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+
         # 4. General conversational entity-relation extraction
         # 4a. Person / Organization / Preferences / Location
         for m in _PERSON_WORKS_AT_RE.finditer(sent):
@@ -610,7 +632,7 @@ def extract_claims_rule_based(
                 fw_matched = True
                 _emit(subj, "framework", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
-        if not fw_matched and active_subject:
+        if not fw_matched and not svc_matched_in_sent and active_subject:
             for m in _IMPLICIT_BACKEND_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 if val:

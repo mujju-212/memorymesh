@@ -130,7 +130,7 @@ def parse_python_file(project_id: str, relpath: str, text: str, sha: str) -> Fil
                 _add_edge(CodeEdge(project_id, parent_nid, fn_nid, "defines"))
                 if is_top_level:
                     defined_funcs[stmt.name] = fn_nid
-                    top_level_func_stmts.append((stmt, fn_nid))
+                top_level_func_stmts.append((stmt, fn_nid))
                 _walk_stmts(stmt.body, fn_nid, qname, is_top_level=False)
             elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                 _walk_stmts(stmt.body, parent_nid, qual_prefix, is_top_level=is_top_level)

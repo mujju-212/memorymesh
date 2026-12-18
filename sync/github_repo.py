@@ -92,16 +92,23 @@ def _safe_extract_zip(archive_bytes: bytes, dest_dir: Path) -> Path:
             except ValueError:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
+            entry_written = 0
             with zf.open(member, "r") as src, target.open("wb") as dst:
                 while True:
                     chunk = src.read(_EXTRACT_CHUNK_SIZE)
                     if not chunk:
                         break
                     total_bytes += len(chunk)
+                    entry_written += len(chunk)
                     if total_bytes > _MAX_UNCOMPRESSED_BYTES:
                         raise ValueError(
                             f"Repository archive exceeds {_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB uncompressed limit."
                         )
+                    if entry_written > 1024 * 1024 and member.compress_size > 0:
+                        if (entry_written / member.compress_size) > 100.0:
+                            raise ValueError(
+                                "Repository archive rejected: suspicious compression ratio (>100:1)."
+                            )
                     dst.write(chunk)
 
     children = [p for p in dest_dir.iterdir() if p.is_dir()]
