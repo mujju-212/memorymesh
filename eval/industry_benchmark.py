@@ -15,10 +15,12 @@ Mem0 / Zep / Letta, so scores are comparable to published industry numbers:
 
 Methodology (transparent, no cherry-picking):
 1. Each raw dialogue turn is stored as an immutable MemoryMesh episode.
-2. The adapter ranks stored dialogue turns with deterministic local lexical
+2. LongMemEval ingests session turns into MemoryMesh (episodes + claim
+   extraction + FTS-indexed turn claims) and queries via ``mm.recall`` and
+   ``mm.store.search_fts`` (with lexical fallback when FTS returns empty).
+   LoCoMo ranks stored dialogue turns with deterministic local lexical
    retrieval (BM25-style), then returns them extractively or passes them to a
-   configured LLM answerer. This is deliberately not presented as MemoryMesh's
-   production hybrid search or as an equivalent to published hosted pipelines.
+   configured LLM answerer.
 3. Scores are token-F1/EM plus LoCoMo evidence recall@k (using provided turn IDs).
    Published QA scores usually use an LLM answerer/judge, so offline F1 is a
    lower bound and must not be compared as like-for-like.
@@ -299,8 +301,116 @@ def _flatten_longmemeval_sessions(item: dict[str, Any]) -> list[dict[str, str]]:
     return turns
 
 
+def ingest_longmemeval_sessions(mm, turns: list[dict[str, str]], llm_fn=None) -> int:
+    """Ingest LongMemEval session turns into MemoryMesh (episodes + extracted & indexed claims)."""
+    from memorymesh.capture.extractor import extract_claims
+    from memorymesh.core.events import EventType, Role, SourceClass
+
+    n_episodes = 0
+    for idx, turn in enumerate(turns):
+        text = str(turn.get("text", "")).strip()
+        if not text:
+            continue
+        speaker = str(turn.get("speaker", "")).strip().lower()
+        role = Role.ASSISTANT if speaker in ("assistant", "model", "ai", "bot") else Role.USER
+        source_id = f"longmemeval:turn_{idx}"
+        ep_id = mm.add_episode(
+            raw_text=text,
+            source_id=source_id,
+            source_class=SourceClass.AUTHORITATIVE_USER,
+            agent_id="claude-code@laptop",
+            role=role,
+            occurred_at=None,
+        )
+        n_episodes += 1
+
+        # Extract any structured claims from user turns and store them in MemoryMesh.
+        if role != Role.ASSISTANT:
+            try:
+                extracted = extract_claims(text, occurred_at=None, role=role, llm_fn=llm_fn)
+            except Exception:
+                extracted = []
+            for cl in extracted:
+                subj = str(cl.get("subject", "")).strip()
+                pred = str(cl.get("predicate", "")).strip()
+                val = str(cl.get("value", "")).strip()
+                quote = str(cl.get("quote") or text)
+                if not (subj and pred and val):
+                    continue
+                try:
+                    mm.remember(
+                        subject=subj,
+                        predicate=pred,
+                        value=val,
+                        quote=quote if quote in text else text,
+                        source_id=source_id,
+                        source_class=SourceClass.AUTHORITATIVE_USER,
+                        agent_id="claude-code@laptop",
+                        episode_id=ep_id,
+                        event_type=cl.get("event_type", EventType.STATE),
+                        context=cl.get("context") or {},
+                        polarity=bool(cl.get("polarity", True)),
+                        auto_replay=False,
+                    )
+                except Exception:
+                    continue
+
+        # Also index the dialogue turn itself as a MemoryMesh claim so FTS5 and recall
+        # can retrieve verbatim turn evidence even when rule extraction yields no triples.
+        mm.remember(
+            subject=f"turn:{idx}",
+            predicate="dialogue_turn",
+            value=text,
+            quote=text,
+            source_id=source_id,
+            source_class=SourceClass.AUTHORITATIVE_USER,
+            agent_id="claude-code@laptop",
+            episode_id=ep_id,
+            auto_replay=False,
+        )
+
+    if n_episodes > 0:
+        mm.replay()
+    return n_episodes
+
+
+def _retrieve_from_memorymesh(mm, question: str, top_k: int = 6) -> list[str]:
+    """Query MemoryMesh via recall and store.search_fts, returning deduplicated evidence."""
+    evidence: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        cleaned = val.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            evidence.append(cleaned)
+
+    try:
+        rec = mm.recall(query=question, log_recall=False)
+        for belief in rec.get("primary_beliefs", []):
+            val = str(belief.get("value", ""))
+            _add(val)
+            if len(evidence) >= top_k:
+                return evidence[:top_k]
+    except Exception:
+        pass
+
+    try:
+        claim_ids = mm.store.search_fts(question, limit=top_k * 2)
+        for cid in claim_ids:
+            fact = mm.store.get_fact(cid)
+            if fact and fact.get("value"):
+                _add(str(fact["value"]))
+            if len(evidence) >= top_k:
+                break
+    except Exception:
+        pass
+
+    return evidence[:top_k]
+
+
 def run_longmemeval(path: str | Path, limit: int | None = None, use_llm: bool = True) -> dict[str, Any]:
-    """Run a local LongMemEval JSON file with token-F1 and exact match."""
+    """Run a local LongMemEval JSON file through MemoryMesh with token-F1 and exact match."""
     from memorymesh.capture.extractor import resolve_default_llm_fn
     from memorymesh.core.engine import MemoryMesh
 
@@ -320,8 +430,12 @@ def run_longmemeval(path: str | Path, limit: int | None = None, use_llm: bool = 
         turns = _flatten_longmemeval_sessions(item)
         mm = MemoryMesh(":memory:")
         try:
+            ingest_longmemeval_sessions(mm, turns, llm_fn=llm_fn)
             q = str(item.get("question", ""))
-            pred = answer_question(mm, q, llm_fn=llm_fn, turns=turns)
+            mm_evidence = _retrieve_from_memorymesh(mm, q, top_k=6)
+            if not mm_evidence:
+                mm_evidence = rank_transcript_turns(q, turns, top_k=6)
+            pred = answer_question(mm, q, llm_fn=llm_fn, turns=turns, evidence=mm_evidence)
             gold = item.get("answer", "")
             score = token_f1(pred, gold)
             em = exact_match(pred, gold)
@@ -341,7 +455,8 @@ def run_longmemeval(path: str | Path, limit: int | None = None, use_llm: bool = 
             for k, v in sorted(groups.items())
         },
         "elapsed_s": round(time.perf_counter() - t0, 1),
-        "note": "Token-F1/EM; local retrieval and optional configured LLM synthesis. "
+        "retrieval_method": "MemoryMesh episodes + recall + store.search_fts (with lexical fallback)",
+        "note": "Token-F1/EM via MemoryMesh ingestion/FTS/recall and optional configured LLM synthesis. "
                 "Compare only against runs using the same answer model, judge, and retrieval cutoff.",
     }
 

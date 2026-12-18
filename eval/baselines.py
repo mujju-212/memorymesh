@@ -10,7 +10,7 @@ from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import EventType, EvidenceBasis
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.trust import TrustEngine
-from memorymesh.eval.generator import EvalCase
+from memorymesh.eval.generator import EvalCase, EvalClaimSpec
 
 
 def _context_matches(fact_ctx: dict[str, str], query_ctx: dict[str, str]) -> bool:
@@ -20,60 +20,104 @@ def _context_matches(fact_ctx: dict[str, str], query_ctx: dict[str, str]) -> boo
     return True
 
 
-def run_b1_append_only(case: EvalCase) -> tuple[set[str], bool]:
-    """B1: Append-only retrieval returning all matching claims (vector-RAG style)."""
-    res_ent = EntityResolver(load_policy_config().aliases)
-    res_pred = PredicateRegistry(load_policy_config().predicates)
-    q_ent = res_ent.resolve(case.query_subject).entity_id
-    q_pred = res_pred.resolve(case.query_predicate).name
-
-    vals = set()
-    for cl in case.claims:
-        if (
-            res_ent.resolve(cl.subject).entity_id == q_ent
-            and res_pred.resolve(cl.predicate).name == q_pred
-            and _context_matches(cl.context, case.query_context)
-        ):
-            vals.add(cl.value)
-    return vals, False
-
-
-def run_b2_last_write_wins(case: EvalCase) -> tuple[set[str], bool]:
-    """B2: Last-write-wins overwrite (ingestion order)."""
-    res_ent = EntityResolver(load_policy_config().aliases)
-    res_pred = PredicateRegistry(load_policy_config().predicates)
-    q_ent = res_ent.resolve(case.query_subject).entity_id
-    q_pred = res_pred.resolve(case.query_predicate).name
-
-    latest: str | None = None
-    for cl in case.claims:
-        if (
-            res_ent.resolve(cl.subject).entity_id == q_ent
-            and res_pred.resolve(cl.predicate).name == q_pred
-            and _context_matches(cl.context, case.query_context)
-        ):
-            latest = cl.value
-    return ({latest} if latest is not None else set()), False
-
-
-def run_b3_max_timestamp(case: EvalCase) -> tuple[set[str], bool]:
-    """B3: Extraction + blind max(valid_from) without trust, disputes, or cascades."""
-    res_ent = EntityResolver(load_policy_config().aliases)
-    res_pred = PredicateRegistry(load_policy_config().predicates)
-    q_ent = res_ent.resolve(case.query_subject).entity_id
-    q_pred = res_pred.resolve(case.query_predicate).name
-
+def _select_baseline_claims(
+    case: EvalCase,
+    mode: str,
+    res_ent: EntityResolver,
+    res_pred: PredicateRegistry,
+    subject: str,
+    predicate: str,
+    context: dict[str, str],
+) -> list[EvalClaimSpec]:
+    q_ent = res_ent.resolve(subject).entity_id
+    q_pred = res_pred.resolve(predicate).name
     matching = [
         cl
         for cl in case.claims
         if res_ent.resolve(cl.subject).entity_id == q_ent
         and res_pred.resolve(cl.predicate).name == q_pred
-        and _context_matches(cl.context, case.query_context)
+        and _context_matches(cl.context, context)
     ]
     if not matching:
-        return set(), False
-    winner = max(matching, key=lambda c: c.valid_from)
-    return {winner.value}, False
+        return []
+    if mode == "b1":
+        return matching
+    if mode == "b2":
+        return [matching[-1]]
+    if mode == "b3":
+        # Tie-break equal valid_from by latest recorded_at, then last-written (ingestion order)
+        _, winner = max(
+            enumerate(matching),
+            key=lambda item: (item[1].valid_from, item[1].recorded_at or item[1].valid_from, item[0]),
+        )
+        return [winner]
+    raise ValueError(f"Unknown baseline mode: {mode}")
+
+
+def _run_baseline_detailed(case: EvalCase, mode: str) -> tuple[set[str], bool, dict[str, Any]]:
+    cfg = load_policy_config()
+    res_ent = EntityResolver(cfg.aliases)
+    res_pred = PredicateRegistry(cfg.predicates)
+
+    selected = _select_baseline_claims(
+        case, mode, res_ent, res_pred, case.query_subject, case.query_predicate, case.query_context
+    )
+    vals = {cl.value for cl in selected}
+    returned_polarities = {(cl.value, bool(cl.polarity)) for cl in selected}
+
+    review_kinds: set[str] = set()
+    has_ambiguous = False
+    for cl in case.claims:
+        ent_res = res_ent.resolve(cl.subject)
+        if ent_res.is_new and ent_res.ambiguous_candidates:
+            review_kinds.add("NEW_ENTITY")
+            has_ambiguous = True
+
+    unrelated_ok = True
+    if case.unrelated_check is not None:
+        u_subj, u_pred, u_exp = case.unrelated_check
+        u_selected = _select_baseline_claims(case, mode, res_ent, res_pred, u_subj, u_pred, {})
+        unrelated_ok = {cl.value for cl in u_selected} == {u_exp}
+
+    return vals, False, {
+        "returned_polarities": returned_polarities,
+        "review_kinds": review_kinds,
+        "has_ambiguous": has_ambiguous,
+        "unrelated_ok": unrelated_ok,
+    }
+
+
+def run_b1_append_only_detailed(case: EvalCase) -> tuple[set[str], bool, dict[str, Any]]:
+    """B1: Append-only retrieval returning all matching claims plus actual metadata."""
+    return _run_baseline_detailed(case, "b1")
+
+
+def run_b2_last_write_wins_detailed(case: EvalCase) -> tuple[set[str], bool, dict[str, Any]]:
+    """B2: Last-write-wins overwrite (ingestion order) plus actual metadata."""
+    return _run_baseline_detailed(case, "b2")
+
+
+def run_b3_max_timestamp_detailed(case: EvalCase) -> tuple[set[str], bool, dict[str, Any]]:
+    """B3: Extraction + max(valid_from, recorded_at, write_order) plus actual metadata."""
+    return _run_baseline_detailed(case, "b3")
+
+
+def run_b1_append_only(case: EvalCase) -> tuple[set[str], bool]:
+    """B1: Append-only retrieval returning all matching claims (vector-RAG style)."""
+    vals, abst, _ = run_b1_append_only_detailed(case)
+    return vals, abst
+
+
+def run_b2_last_write_wins(case: EvalCase) -> tuple[set[str], bool]:
+    """B2: Last-write-wins overwrite (ingestion order)."""
+    vals, abst, _ = run_b2_last_write_wins_detailed(case)
+    return vals, abst
+
+
+def run_b3_max_timestamp(case: EvalCase) -> tuple[set[str], bool]:
+    """B3: Extraction + blind max(valid_from) without trust, disputes, or cascades."""
+    vals, abst, _ = run_b3_max_timestamp_detailed(case)
+    return vals, abst
 
 
 def run_memorymesh(case: EvalCase, ablation: str | None = None) -> tuple[set[str], bool, dict[str, Any]]:
