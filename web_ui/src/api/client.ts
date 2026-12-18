@@ -18,7 +18,18 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let data: any = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!res.ok) {
+        throw new Error(text.slice(0, 200) || `HTTP ${res.status}`);
+      }
+      throw new Error(`Invalid JSON response (HTTP ${res.status})`);
+    }
+  }
   if (!res.ok) {
     throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
   }

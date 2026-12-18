@@ -42,7 +42,7 @@ def _norm_key(s: str) -> str:
 def _fact_valid_at(fact: dict[str, Any], as_of: datetime | None) -> bool:
     if as_of is None:
         return fact.get("status") in {"ACTIVE", "DISPUTED"}
-    if fact.get("status") in {"RETRACTED", "REJECTED", "CONJECTURE", "PROPOSAL"}:
+    if fact.get("status") in {"RETRACTED", "REJECTED", "CONJECTURE", "PROPOSAL", "QUARANTINED"}:
         return False
     vf_raw = fact.get("valid_from")
     vt_raw = fact.get("valid_to")

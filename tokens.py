@@ -15,6 +15,11 @@ def truncate_to_tokens(text: str, max_tokens: int, marker: str = "\n…[truncate
         return ""
     if estimate_tokens(text) <= max_tokens:
         return text
+    if max_tokens < estimate_tokens(marker):
+        cut = text[: max_tokens * 4]
+        while estimate_tokens(cut) > max_tokens and cut:
+            cut = cut[:-1]
+        return cut
     cut = text[: max(0, max_tokens * 4 - len(marker))]
     nl = cut.rfind("\n")
     if nl > len(cut) // 2:

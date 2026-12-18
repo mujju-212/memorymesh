@@ -42,6 +42,7 @@ class MemoryMesh:
         config_dir: str | Path | None = None,
         alert_dispatcher: AlertDispatcher | None = None,
     ) -> None:
+        self._config_dir = config_dir
         self.cfg: PolicyConfig = load_policy_config(config_dir)
         self.store = MemoryStore(db_path)
         for kind, name, spec in self.store.list_runtime_schema():
@@ -89,7 +90,7 @@ class MemoryMesh:
             sig = self._read_runtime_schema_sig()
             if sig == self._runtime_schema_sig:
                 return False
-            self.cfg = load_policy_config(None)
+            self.cfg = load_policy_config(self._config_dir)
             for kind, name, spec in self.store.list_runtime_schema():
                 if kind == "predicate":
                     self.cfg.predicates.setdefault("predicates", {})[name] = spec
@@ -568,6 +569,9 @@ class MemoryMesh:
         tomb_set = tombstoned if tombstoned is not None else self._tombstoned_episode_ids()
         if episode_id in tomb_set:
             redacted["quote"] = "[REDACTED BY TOMBSTONE]"
+            redacted["value"] = "[REDACTED BY TOMBSTONE]"
+            if redacted.get("context"):
+                redacted["context"] = {}
         else:
             q = redacted.get("quote")
             if q is None and redacted.get("quote_sha256"):
@@ -590,7 +594,7 @@ class MemoryMesh:
         is_tombstoned = episode_id in tombstoned
         evidence = self.store.list_evidence(fact_id=fact_id)
         edges = self.store.list_edges(node_id=fact_id)
-        decisions = self.store.list_decisions(claim_id=fact_id)
+        decisions = [] if is_tombstoned else self.store.list_decisions(claim_id=fact_id)
 
         corroborated_fact: dict[str, Any] | None = None
         if fact is None and not is_tombstoned:
@@ -1174,7 +1178,7 @@ class MemoryMesh:
         # Merge additional predicates for multi-part questions (e.g. "What framework and database...?")
         if len(pred_list) > 1:
             seen_fids = {b["fact_id"] for b in res.get("primary_beliefs", []) if "fact_id" in b}
-            seen_qids = {q_item.get("fact_id") for q_item in res.get("supporting_quotes", [])}
+            seen_pids = {p_item.get("fact_id") for p_item in res.get("provenance", [])}
             for extra_pred in pred_list[1:]:
                 extra = self.recall(
                     subject=parsed["subject"],
@@ -1191,10 +1195,10 @@ class MemoryMesh:
                     if b.get("fact_id") not in seen_fids:
                         seen_fids.add(b.get("fact_id"))
                         res.setdefault("primary_beliefs", []).append(b)
-                for q_item in extra.get("supporting_quotes", []):
-                    if q_item.get("fact_id") not in seen_qids:
-                        seen_qids.add(q_item.get("fact_id"))
-                        res.setdefault("supporting_quotes", []).append(q_item)
+                for p_item in extra.get("provenance", []):
+                    if p_item.get("fact_id") not in seen_pids:
+                        seen_pids.add(p_item.get("fact_id"))
+                        res.setdefault("provenance", []).append(p_item)
                 for d in extra.get("disputes", []):
                     if d not in res.get("disputes", []):
                         res.setdefault("disputes", []).append(d)

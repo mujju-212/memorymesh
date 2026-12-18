@@ -12,8 +12,11 @@ without modifying or slowing down same-predicate resolution:
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Callable
+
+from memorymesh.core.normalize import _TIME_UNITS_TO_SECONDS, parse_quantity_seconds
 
 # Explicit negation / prohibition triggers
 _NEG_PATTERNS = [
@@ -159,17 +162,100 @@ def _extract_tech_options(text: str, *, filter_negated: bool = False) -> dict[st
 def _norm_entity_names(entity_id: str) -> set[str]:
     """Extract normalized searchable names for entity scoping in draft verification."""
     raw = str(entity_id or "").strip().lower()
-    stripped = re.sub(r"^(?:project|code|subsystem):", "", raw)
+    stripped = re.sub(r"^(?:project|workspace|code|subsystem):", "", raw)
     names: set[str] = set()
     for cand in (raw, stripped, stripped.replace("_", " ").replace("-", " ")):
         cand = cand.strip()
         if len(cand) >= 3:
             names.add(cand)
     if "/" in stripped:
-        head = stripped.split("/", 1)[0].replace("_", " ").replace("-", " ").strip()
-        if len(head) >= 3:
-            names.add(head)
+        head_raw, tail_raw = stripped.split("/", 1)
+        for part in (head_raw, tail_raw):
+            for cand in (part, part.replace("_", " ").replace("-", " ")):
+                cand = cand.strip()
+                if len(cand) >= 3:
+                    names.add(cand)
     return names
+
+
+_SIZE_UNITS_TO_BYTES: dict[str, float] = {
+    "b": 1.0,
+    "kb": 1e3,
+    "mb": 1e6,
+    "gb": 1e9,
+    "tb": 1e12,
+    "kib": 1024.0,
+    "mib": 1024.0 ** 2,
+    "gib": 1024.0 ** 3,
+    "tib": 1024.0 ** 4,
+}
+
+_NUM_UNIT_FULL_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*([a-zA-Zµ%]+)?\s*$"
+)
+_CLAUSE_NUM_UNIT_RE = re.compile(
+    r"(?<![\w.])(\d+(?:\.\d+)?)\s*"
+    r"(ns|us|µs|ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|" 
+    r"tib|gib|mib|kib|tb|gb|mb|kb|b|%|s|m|h)?(?![\w.])",
+    re.IGNORECASE,
+)
+_PRED_GENERIC_TOKENS = {
+    "max", "min", "default", "value", "config", "setting", "per", "for", "the", "num", "count",
+}
+
+
+def _parse_numeric_unit(raw: str) -> tuple[str, float] | None:
+    """Parse a duration, byte size, percentage, or bare number into (dimension, canonical_float)."""
+    s = str(raw or "").strip()
+    m = _NUM_UNIT_FULL_RE.match(s)
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "").lower()
+    if not unit:
+        return ("number", num)
+    if unit == "%":
+        return ("percent", num)
+    if unit in _TIME_UNITS_TO_SECONDS:
+        try:
+            return ("duration", parse_quantity_seconds(s))
+        except ValueError:
+            return None
+    if unit in _SIZE_UNITS_TO_BYTES:
+        return ("size", round(num * _SIZE_UNITS_TO_BYTES[unit], 6))
+    return None
+
+
+def _extract_clause_quantities(clause: str) -> list[tuple[str, float, str]]:
+    """Extract non-negated numeric/unit literals from a clause."""
+    low = clause.lower()
+    found: list[tuple[str, float, str]] = []
+    for m in _CLAUSE_NUM_UNIT_RE.finditer(clause):
+        start = m.start()
+        prefix = low[max(0, start - 36) : start]
+        if _CLAUSE_NEG_OR_HIST_RE.search(prefix):
+            continue
+        # Skip version/port numbers handled by dedicated checks
+        if re.search(r"\b(?:python|node|port)\s*(?:is|:|=|v)?\s*$", prefix):
+            continue
+        surface = m.group(0).strip()
+        parsed = _parse_numeric_unit(surface)
+        if parsed is not None:
+            found.append((parsed[0], parsed[1], surface))
+    return found
+
+
+def _predicate_mentioned_in_clause(predicate: str, clause_low: str) -> bool:
+    pred_clean = re.sub(r"^unmapped:", "", str(predicate or "")).lower().strip()
+    if not pred_clean:
+        return False
+    pred_spaced = pred_clean.replace("_", " ").replace("-", " ")
+    if re.search(rf"(?<!\w){re.escape(pred_clean)}(?!\w)", clause_low):
+        return True
+    if re.search(rf"(?<!\w){re.escape(pred_spaced)}(?!\w)", clause_low):
+        return True
+    tokens = [t for t in re.split(r"[_\-\s]+", pred_clean) if len(t) >= 3 and t not in _PRED_GENERIC_TOKENS]
+    return any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", clause_low) for tok in tokens)
 
 
 def _extract_draft_env(text: str) -> str | None:
@@ -397,68 +483,88 @@ def verify_draft_against_memory(
 
     for sent in sentences:
         sent_low = sent.lower()
-
-        # Check 1: Stale value resurrection
-        for hf in hist_list:
-            if hf.get("status") not in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}:
-                continue
-            hval = str(hf.get("value") or "").strip()
-            if len(hval) < 3:
-                continue
-            act_matches = active_by_ep.get((str(hf["entity_id"]), str(hf["predicate"])), [])
-            if not act_matches:
-                continue
-            act_vals = {str(a.get("value") or "").strip().lower() for a in act_matches}
-            if hval.lower() in act_vals:
-                continue
-            if re.search(rf"(?<!\w){re.escape(hval.lower())}(?!\w)", sent_low):
-                # Ignore sentences that explicitly say "previously", "used to", "replaced", "migrated from"
-                if re.search(r"\b(previously|used to|formerly|replaced|migrated from|was)\b", sent_low):
-                    continue
-                curr = act_matches[0]
-                _add_issue(
-                    {
-                        "kind": "STALE_VALUE_IN_DRAFT",
-                        "sentence": sent,
-                        "detail": (
-                            f"Draft mentions superseded value '{hval}' for "
-                            f"{curr['entity_id']}.{curr['predicate']}, which is now '{curr['value']}'"
-                        ),
-                        "active_fact_id": curr["fact_id"],
-                        "entity_id": curr["entity_id"],
-                        "predicate": curr["predicate"],
-                        "active_value": curr["value"],
-                        "active_quote": resolve_quote(curr) if resolve_quote else str(curr.get("quote") or ""),
-                    }
-                )
-
-        # Check 2: Semantic negation / mutual-exclusion clash against active facts
-        for af in active_only:
-            qa = resolve_quote(af) if resolve_quote else str(af.get("quote") or "")
-            fact_txt = f"{af['predicate'].replace('_', ' ')} {af['value']} {qa}".strip()
-            clash = _check_pair_clash(sent, fact_txt)
-            if clash:
-                _add_issue(
-                    {
-                        "kind": f"DRAFT_{clash[0]}",
-                        "sentence": sent,
-                        "detail": clash[1],
-                        "active_fact_id": af["fact_id"],
-                        "entity_id": af["entity_id"],
-                        "predicate": af["predicate"],
-                        "active_value": af["value"],
-                        "active_quote": qa,
-                    }
-                )
-
-        # Check 3: Direct active tech-stack / version / port contradictions
         sent_entities = {
             ent for ent, aliases in entity_aliases.items()
             if any(re.search(rf"(?<!\w){re.escape(al)}(?!\w)", sent_low) for al in aliases)
         }
         scoped_entities = sent_entities or draft_entities or all_entities
-
         clauses = [c.strip() for c in re.split(r"(?:;|,\s+(?:and|but|while|whereas)\s+)", sent) if c.strip()]
+
+        # Check 1: Stale value resurrection (scoped to detected entities & clause context)
+        for clause in clauses:
+            clause_low = clause.lower()
+            if re.search(r"\b(previously|used to|formerly|replaced|migrated from|was)\b", clause_low):
+                continue
+            clause_env = _extract_draft_env(clause_low)
+            clause_ctx = {"env": clause_env} if clause_env else None
+            for hf in hist_list:
+                if hf.get("status") not in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}:
+                    continue
+                hf_ent = str(hf["entity_id"])
+                if hf_ent not in scoped_entities:
+                    continue
+                if clause_ctx is not None and not _contexts_overlap(clause_ctx, hf.get("context")):
+                    continue
+                hval = str(hf.get("value") or "").strip()
+                if len(hval) < 3:
+                    continue
+                act_matches = [
+                    a for a in active_by_ep.get((hf_ent, str(hf["predicate"])), [])
+                    if clause_ctx is None or _contexts_overlap(clause_ctx, a.get("context"))
+                ]
+                if not act_matches:
+                    continue
+                act_vals = {str(a.get("value") or "").strip().lower() for a in act_matches}
+                if hval.lower() in act_vals:
+                    continue
+                if re.search(rf"(?<!\w){re.escape(hval.lower())}(?!\w)", clause_low):
+                    curr = act_matches[0]
+                    _add_issue(
+                        {
+                            "kind": "STALE_VALUE_IN_DRAFT",
+                            "sentence": sent,
+                            "detail": (
+                                f"Draft mentions superseded value '{hval}' for "
+                                f"{curr['entity_id']}.{curr['predicate']}, which is now '{curr['value']}'"
+                            ),
+                            "active_fact_id": curr["fact_id"],
+                            "entity_id": curr["entity_id"],
+                            "predicate": curr["predicate"],
+                            "active_value": curr["value"],
+                            "active_quote": resolve_quote(curr) if resolve_quote else str(curr.get("quote") or ""),
+                        }
+                    )
+
+        # Check 2: Semantic negation / mutual-exclusion clash (scoped to detected entities & clause context)
+        for clause in clauses:
+            clause_low = clause.lower()
+            if _HISTORICAL_CLAUSE_RE.search(clause_low):
+                continue
+            clause_env = _extract_draft_env(clause_low)
+            clause_ctx = {"env": clause_env} if clause_env else None
+            for af in active_only:
+                if str(af["entity_id"]) not in scoped_entities:
+                    continue
+                if clause_ctx is not None and not _contexts_overlap(clause_ctx, af.get("context")):
+                    continue
+                qa = resolve_quote(af) if resolve_quote else str(af.get("quote") or "")
+                fact_txt = f"{af['predicate'].replace('_', ' ')} {af['value']} {qa}".strip()
+                clash = _check_pair_clash(clause, fact_txt)
+                if clash:
+                    _add_issue(
+                        {
+                            "kind": f"DRAFT_{clash[0]}",
+                            "sentence": sent,
+                            "detail": clash[1],
+                            "active_fact_id": af["fact_id"],
+                            "entity_id": af["entity_id"],
+                            "predicate": af["predicate"],
+                            "active_value": af["value"],
+                            "active_quote": qa,
+                        }
+                    )
+
+        # Check 3: Direct active tech-stack / version / port / numeric-unit contradictions
         for clause in clauses:
             clause_low = clause.lower()
             if _HISTORICAL_CLAUSE_RE.search(clause_low):
@@ -597,6 +703,54 @@ def verify_draft_against_memory(
                             "active_quote": qa,
                         }
                     )
+
+            # Check numeric / unit contradictions (durations, byte sizes, percentages, counts)
+            clause_quants = _extract_clause_quantities(clause)
+            if clause_quants:
+                by_ep_quant: dict[tuple[str, str], list[tuple[dict[str, Any], str, float]]] = {}
+                for af in scoped_facts:
+                    pred_clean = re.sub(r"^unmapped:", "", str(af["predicate"])).lower()
+                    if pred_clean in {"db_port", "port", "staging_port", "python_version", "requires_python"}:
+                        continue
+                    parsed_act = _parse_numeric_unit(str(af.get("value") or ""))
+                    if parsed_act is None:
+                        continue
+                    if not _predicate_mentioned_in_clause(pred_clean, clause_low):
+                        continue
+                    by_ep_quant.setdefault((str(af["entity_id"]), str(af["predicate"])), []).append(
+                        (af, parsed_act[0], parsed_act[1])
+                    )
+                for (_ent, _pred), act_entries in by_ep_quant.items():
+                    dims = {dim for _, dim, _ in act_entries}
+                    for dim in dims:
+                        act_for_dim = [(af, val) for af, d, val in act_entries if d == dim]
+                        draft_for_dim = [(val, surf) for d, val, surf in clause_quants if d == dim]
+                        if not draft_for_dim:
+                            continue
+                        if not any(
+                            math.isclose(d_val, a_val, rel_tol=1e-6, abs_tol=1e-9)
+                            for d_val, _ in draft_for_dim
+                            for _, a_val in act_for_dim
+                        ):
+                            ref_af = act_for_dim[0][0]
+                            draft_surface = draft_for_dim[0][1]
+                            qa = resolve_quote(ref_af) if resolve_quote else str(ref_af.get("quote") or "")
+                            pred_clean = re.sub(r"^unmapped:", "", str(ref_af["predicate"]))
+                            _add_issue(
+                                {
+                                    "kind": "DRAFT_VALUE_CONTRADICTION",
+                                    "sentence": sent,
+                                    "detail": (
+                                        f"Draft asserts {pred_clean} = '{draft_surface}', contradicting active "
+                                        f"{ref_af['entity_id']}.{pred_clean} = '{ref_af['value']}'"
+                                    ),
+                                    "active_fact_id": ref_af["fact_id"],
+                                    "entity_id": ref_af["entity_id"],
+                                    "predicate": ref_af["predicate"],
+                                    "active_value": ref_af["value"],
+                                    "active_quote": qa,
+                                }
+                            )
 
     return {
         "grounded": len(issues) == 0,

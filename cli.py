@@ -131,11 +131,6 @@ def cmd_demo_seed(args: argparse.Namespace) -> int:
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
-    if getattr(args, "classic", False):
-        app_path = Path(__file__).resolve().parent / "ui" / "app.py"
-        env = dict(os.environ, MEMORYMESH_DB=_db(args))
-        return subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path)], env=env)
-
     import uvicorn
 
     from memorymesh.sync.hub import create_hub_app
@@ -511,7 +506,6 @@ def build_parser() -> argparse.ArgumentParser:
     add_db(p)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
-    p.add_argument("--classic", action="store_true", help="Launch legacy Streamlit UI instead")
     p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("recall", help="Recall current/as-of beliefs")

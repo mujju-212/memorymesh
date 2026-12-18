@@ -8,14 +8,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from memorymesh.core.events import EventType, ExtractionLabel, Role, ensure_utc, iso_utc
+from memorymesh.scan.injection import is_suspicious
 
 _HYPOTHETICAL_RE = re.compile(r"\b(maybe|perhaps|might|could|what if|suppose|if we|hypothetically)\b", re.I)
-_CONDITIONAL_RE = re.compile(r"\bif\b", re.I)
+_CONDITIONAL_RE = re.compile(r"\b(?:if|assuming|unless|suppose)\b", re.I)
 _NEGATION_RE = re.compile(
     r"\b(does not|do not|don't|doesn't|did not|didn't|no longer|not supported|not use|"
     r"is not|isn't|are not|aren't|was not|wasn't|were not|weren't|"
     r"have not|haven't|has not|hasn't|will not|won't|would not|wouldn't|"
-    r"could not|couldn't|should not|shouldn't|deprecated|without|never|cannot|can't)\b",
+    r"could not|couldn't|should not|shouldn't|deprecated|without|never|cannot|can't|"
+    r"stopped|dropped|false\s+that|except)\b",
     re.I,
 )
 _FUTURE_RE = re.compile(r"\b(will|would|plan to|might|maybe|perhaps|if we)\b", re.I)
@@ -30,7 +32,7 @@ _KNOWN_SUBJECT_LOOKAHEAD = (
     r"(?:Server\s+[A-Za-z0-9_-]+|srv_[a-zA-Z0-9_-]+|db-\d+|api-gateway|[A-Za-z0-9_-]+Plugin)\b"
 )
 _CLAUSE_SPLIT_RE = re.compile(
-    rf"\s*;\s*|,\s+and\s+|\s+\band\b\s+(?={_KNOWN_SUBJECT_LOOKAHEAD})",
+    rf"\s*;\s*|,\s+(?:and|but|while)\s+|\s+\band\b\s+(?={_KNOWN_SUBJECT_LOOKAHEAD})",
     re.I,
 )
 _TRAILING_PREP_RE = re.compile(r"\s+(?:in|on|at|for|with)$", re.I)
@@ -191,7 +193,7 @@ _DEP_PYTHON_RE = re.compile(
     re.I,
 )
 _RUMOR_RE = re.compile(
-    r"\b(?:never\s+confirmed|unconfirmed|not\s+confirmed|someone\s+in\s+slack|rumor(?:ed)?)\b",
+    r"\b(?:never\s+confirmed|unconfirmed|not\s+confirmed|someone\s+in\s+slack|rumor(?:ed)?|claimed|allegedly)\b",
     re.I,
 )
 _INFRA_SUBJECT_RE = re.compile(
@@ -270,10 +272,49 @@ def _extract_context(text: str) -> dict[str, str]:
     return ctx
 
 
+_MONTH_MAP = {
+    "january": 1, "jan": 1,
+    "february": 2, "feb": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7,
+    "august": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+_MONTH_NAMES_PATTERN = "|".join(sorted(_MONTH_MAP.keys(), key=len, reverse=True))
+_ON_MONTH_DAY_YEAR_RE = re.compile(
+    rf"\bon\s+(?P<mon>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+|\s+)(?P<yr>\d{{4}})\b",
+    re.I,
+)
+_IN_MONTH_YEAR_RE = re.compile(
+    rf"\bin\s+(?P<mon>{_MONTH_NAMES_PATTERN})\.?\s+(?P<yr>\d{{4}})\b",
+    re.I,
+)
+_PAREN_ISO_DATE_RE = re.compile(r"\((\d{4}-\d{2}-\d{2})\)")
+
+
 def _resolve_time_phrase(text: str, occurred_at: datetime) -> tuple[datetime, bool, datetime | None]:
     m_date = _EXPLICIT_DATE_RE.search(text)
     if m_date:
         dt = ensure_utc(f"{m_date.group(1)}T00:00:00Z")
+        return dt, True, None
+
+    m_paren = _PAREN_ISO_DATE_RE.search(text)
+    if m_paren:
+        dt = ensure_utc(f"{m_paren.group(1)}T00:00:00Z")
+        return dt, True, None
+
+    m_mdy = _ON_MONTH_DAY_YEAR_RE.search(text)
+    if m_mdy:
+        mon = _MONTH_MAP[m_mdy.group("mon").lower()]
+        day = int(m_mdy.group("day"))
+        yr = int(m_mdy.group("yr"))
+        dt = datetime(yr, mon, day, tzinfo=timezone.utc)
         return dt, True, None
 
     m_q = _QUARTER_RE.search(text)
@@ -286,6 +327,16 @@ def _resolve_time_phrase(text: str, occurred_at: datetime) -> tuple[datetime, bo
         end_yr = yr + (1 if end_m > 12 else 0)
         end_m = ((end_m - 1) % 12) + 1
         end = ensure_utc(f"{end_yr:04d}-{end_m:02d}-01T00:00:00Z")
+        return start, True, end
+
+    m_my = _IN_MONTH_YEAR_RE.search(text)
+    if m_my:
+        mon = _MONTH_MAP[m_my.group("mon").lower()]
+        yr = int(m_my.group("yr"))
+        start = datetime(yr, mon, 1, tzinfo=timezone.utc)
+        end_yr = yr + (1 if mon == 12 else 0)
+        end_m = 1 if mon == 12 else mon + 1
+        end = datetime(end_yr, end_m, 1, tzinfo=timezone.utc)
         return start, True, end
 
     if re.search(r"\byesterday\b", text, re.I):
@@ -308,11 +359,17 @@ def _clean_entity(raw: str) -> str:
     return " ".join(raw.strip(" .,;:\"'").split())
 
 
+_STOP_SUBJECTS_LOWER = {s.lower() for s in _STOP_SUBJECTS}
+
+
 def _is_valid_subject(subj: str) -> bool:
-    if not subj or subj in _STOP_SUBJECTS:
+    if not subj:
         return False
-    first = subj.split()[0]
-    return first not in _STOP_SUBJECTS
+    low = subj.lower()
+    if low in _STOP_SUBJECTS_LOWER:
+        return False
+    first = low.split()[0]
+    return first not in _STOP_SUBJECTS_LOWER
 
 
 def extract_claims_rule_based(
@@ -386,57 +443,57 @@ def extract_claims_rule_based(
         sent_ctx = _extract_context(sent)
         seen_keys: set[tuple[str, str, str]] = set()
 
-        # 1. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
-        if not sent.endswith("?"):
-            m_prop = _PROPOSAL_RE.search(sent)
-            if m_prop and active_subject and not _HYPOTHETICAL_RE.search(sent):
-                prop_val = re.split(r"\bbecause\b", m_prop.group("prop"), maxsplit=1, flags=re.I)[0].strip(" .,;")
-                if prop_val:
-                    _emit(
-                        active_subject,
-                        "proposed_change",
-                        prop_val,
-                        sent_ctx,
-                        EventType.STATE,
-                        vf,
-                        vf_explicit,
-                        vt,
-                        ExtractionLabel.INFERRED_STRONG,
-                        sent,
-                        seen_keys,
-                    )
-                continue
-
-            # 2. Decisions (especially pending/incomplete ones like "decided to migrate..., but not complete")
-            m_dec = _DECISION_RE.search(sent)
-            if m_dec and active_subject:
-                dec_val = m_dec.group("dec").strip(" .,;")
-                if _INCOMPLETE_MARKER_RE.search(sent):
-                    dec_val = f"{dec_val} (pending)"
-                _emit(
-                    active_subject,
-                    "decision",
-                    dec_val,
-                    sent_ctx,
-                    EventType.STATE,
-                    vf,
-                    vf_explicit,
-                    vt,
-                    ExtractionLabel.EXTRACTED,
-                    sent,
-                    seen_keys,
-                )
-                continue
-
-        # 3. Drop questions, hypotheticals, conditionals, negations, unconfirmed rumors, and future statements (PRD §9.4)
+        # 1. Drop prompt injections, questions, hypotheticals, conditionals, negations, unconfirmed rumors, and future statements (PRD §9.4)
         if (
-            sent.endswith("?")
+            is_suspicious(sent)
+            or sent.endswith("?")
             or _HYPOTHETICAL_RE.search(sent)
             or _CONDITIONAL_RE.search(sent)
             or _NEGATION_RE.search(sent)
             or _RUMOR_RE.search(sent)
             or _FUTURE_RE.search(sent)
         ):
+            continue
+
+        # 2. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
+        m_prop = _PROPOSAL_RE.search(sent)
+        if m_prop and active_subject:
+            prop_val = re.split(r"\bbecause\b", m_prop.group("prop"), maxsplit=1, flags=re.I)[0].strip(" .,;")
+            if prop_val:
+                _emit(
+                    active_subject,
+                    "proposed_change",
+                    prop_val,
+                    sent_ctx,
+                    EventType.STATE,
+                    vf,
+                    vf_explicit,
+                    vt,
+                    ExtractionLabel.INFERRED_STRONG,
+                    sent,
+                    seen_keys,
+                )
+            continue
+
+        # 3. Decisions (especially pending/incomplete ones like "decided to migrate..., but not complete")
+        m_dec = _DECISION_RE.search(sent)
+        if m_dec and active_subject:
+            dec_val = m_dec.group("dec").strip(" .,;")
+            if _INCOMPLETE_MARKER_RE.search(sent):
+                dec_val = f"{dec_val} (pending)"
+            _emit(
+                active_subject,
+                "decision",
+                dec_val,
+                sent_ctx,
+                EventType.STATE,
+                vf,
+                vf_explicit,
+                vt,
+                ExtractionLabel.EXTRACTED,
+                sent,
+                seen_keys,
+            )
             continue
 
         m_infra = _INFRA_SUBJECT_RE.search(sent)
@@ -449,22 +506,63 @@ def extract_claims_rule_based(
         elif _UPDATE_RE.search(sent):
             ev_type = EventType.UPDATE
 
-        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sent) if c.strip()]
-        legacy_matched_sent = False
-        for clause in clauses:
-            clause_ctx = _extract_context(clause)
-            ctx = {**sent_ctx, **clause_ctx} if clause_ctx else sent_ctx
+        # Split sentence into clauses with character spans to avoid leaking env across clauses
+        clause_spans: list[tuple[int, int, str, dict[str, str]]] = []
+        pos = 0
+        for sm in _CLAUSE_SPLIT_RE.finditer(sent):
+            seg = sent[pos : sm.start()].strip()
+            if seg:
+                clause_spans.append((pos, sm.start(), seg, _extract_context(seg)))
+            pos = sm.end()
+        tail = sent[pos:].strip()
+        if tail:
+            clause_spans.append((pos, len(sent), tail, _extract_context(tail)))
+
+        non_env_sent_ctx = {k: v for k, v in sent_ctx.items() if k != "env"}
+        clause_envs = {cctx["env"] for _, _, _, cctx in clause_spans if "env" in cctx}
+
+        def _ctx_for_offset(offset: int) -> dict[str, str]:
+            if len(clause_spans) <= 1:
+                return sent_ctx
+            for c_start, c_end, _, c_ctx in clause_spans:
+                if c_start <= offset <= c_end:
+                    return {**non_env_sent_ctx, **c_ctx} if c_ctx else dict(non_env_sent_ctx)
+            return dict(non_env_sent_ctx) if clause_envs else sent_ctx
+
+        for _, _, clause, clause_ctx in clause_spans:
+            if len(clause_spans) <= 1:
+                ctx = sent_ctx
+            elif clause_ctx:
+                ctx = {**non_env_sent_ctx, **clause_ctx}
+            else:
+                ctx = dict(non_env_sent_ctx)
             for pat, pred, label in _PATTERNS:
                 for m in pat.finditer(clause):
-                    legacy_matched_sent = True
                     subj = " ".join(m.group("subj").split())
                     val = " ".join(m.group("val").strip(".,;").split())
                     if pred == "owner":
                         val = _TRAILING_PREP_RE.sub("", val).strip()
                     _emit(subj, pred, val, ctx, ev_type, vf, vf_explicit, vt, label, sent, seen_keys)
 
-        if legacy_matched_sent:
-            continue
+        # 3b. Natural engineering service patterns (timeout, port, framework, migration, env-scoped uses)
+        _SVC_PATTERNS = (
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+|[A-Z][A-Za-z0-9_.-]+)\s+timeout\s+(?:is|was|set\s+to)\s+(?P<val>\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|m|min|minutes))\b", re.I), "timeout", EventType.STATE),
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+|[A-Z][A-Za-z0-9_.-]+)\s+(?:runs|listens)\s+on\s+port\s+(?P<val>\d{2,5})\b", re.I), "port", EventType.STATE),
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+)\s+(?:backend\s+)?framework\s+(?:is|uses)\s+(?P<val>[A-Za-z][A-Za-z0-9_.+-]{1,30})\b", re.I), "framework", EventType.STATE),
+            (re.compile(r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]{2,30})\s+migrated\s+from\s+[A-Za-z0-9_.+-]+\s+to\s+(?P<val>[A-Za-z][A-Za-z0-9_.+-]{1,30})\b", re.I), "database", EventType.UPDATE),
+            (re.compile(r"\bin\s+(?:prod|production|staging|stage|dev|development)\s*,\s*(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]{2,30})\s+(?:now\s+)?uses\s+(?P<val>[A-Za-z][A-Za-z0-9_.+-]{1,30})\b", re.I), "database", EventType.STATE),
+        )
+        svc_matched_in_sent = False
+        for _, _, clause, clause_ctx in clause_spans:
+            ctx = sent_ctx if len(clause_spans) <= 1 else ({**non_env_sent_ctx, **clause_ctx} if clause_ctx else dict(non_env_sent_ctx))
+            for spat, spred, sev in _SVC_PATTERNS:
+                for m in spat.finditer(clause):
+                    subj = _clean_entity(m.group("subj"))
+                    val = _clean_entity(m.group("val"))
+                    if _is_valid_subject(subj) and val:
+                        svc_matched_in_sent = True
+                        active_subject = subj
+                        _emit(subj, spred, val, ctx, sev if ev_type == EventType.STATE else ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         # 4. General conversational entity-relation extraction
         # 4a. Person / Organization / Preferences / Location
@@ -475,20 +573,20 @@ def extract_claims_rule_based(
                 last_person = subj
                 verb = m.group("verb").lower()
                 et = EventType.UPDATE if verb in {"joined", "moved to"} else ev_type
-                _emit(subj, "works_at", val, sent_ctx, et, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "works_at", val, _ctx_for_offset(m.start()), et, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _PERSON_PREFERS_RE.finditer(sent):
             subj = _clean_entity(m.group("subj"))
             val = _clean_entity(m.group("val"))
             if _is_valid_subject(subj) and val:
                 last_person = subj
-                _emit(subj, "prefers", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "prefers", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         if last_person:
             for m in _PERSON_PREFERS_CONT_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 if val:
-                    _emit(last_person, "prefers", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                    _emit(last_person, "prefers", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _PERSON_BUILDS_RE.finditer(sent):
             subj = _clean_entity(m.group("subj"))
@@ -496,14 +594,14 @@ def extract_claims_rule_based(
             if _is_valid_subject(subj) and val:
                 last_person = subj
                 active_subject = val
-                _emit(subj, "owns_project", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "owns_project", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _PERSON_LOCATION_RE.finditer(sent):
             subj = _clean_entity(m.group("subj"))
             val = _clean_entity(m.group("val"))
             if _is_valid_subject(subj) and val:
                 last_person = subj
-                _emit(subj, "location", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "location", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         # Compute explicit dependency conditions in this sentence (e.g. "requires Python 3.10")
         sent_deps: list[dict[str, Any]] = []
@@ -532,21 +630,21 @@ def extract_claims_rule_based(
             if _is_valid_subject(subj) and val:
                 active_subject = subj
                 fw_matched = True
-                _emit(subj, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
+                _emit(subj, "framework", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
-        if not fw_matched and active_subject:
+        if not fw_matched and not svc_matched_in_sent and active_subject:
             for m in _IMPLICIT_BACKEND_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 if val:
                     fw_matched = True
-                    _emit(active_subject, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
+                    _emit(active_subject, "framework", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         if not fw_matched and active_subject:
             for m in _ENV_NOW_USES_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 env_raw = m.group("env").lower()
                 env_norm = "prod" if env_raw.startswith("prod") else ("dev" if env_raw.startswith("dev") else env_raw)
-                ctx = {**sent_ctx, "env": env_norm}
+                ctx = {**_ctx_for_offset(m.start()), "env": env_norm}
                 if val:
                     _emit(active_subject, "framework", val, ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
@@ -557,20 +655,20 @@ def extract_claims_rule_based(
             if _is_valid_subject(subj) and val:
                 active_subject = subj
                 db_matched = True
-                _emit(subj, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
+                _emit(subj, "database", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         if not db_matched and active_subject:
             for m in _IMPLICIT_DB_RE.finditer(sent):
                 val = _clean_entity(m.group("val"))
                 if val:
-                    _emit(active_subject, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
+                    _emit(active_subject, "database", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys, depends_on=sent_deps or None)
 
         for m in _DEADLINE_RE.finditer(sent):
             raw_subj = m.group("subj")
             subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
             val = _clean_entity(m.group("val"))
             if subj and val:
-                _emit(subj, "deadline", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "deadline", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         # 4c. "upgraded/migrated <attr> from <old> to <new>" -> chronological STATE + UPDATE pair
         for m in _TRANSITION_FROM_TO_RE.finditer(sent):
@@ -582,8 +680,8 @@ def extract_claims_rule_based(
             if subj and pred and old_v and new_v and old_v.lower() != new_v.lower():
                 active_subject = subj
                 prior_vf = vf - timedelta(milliseconds=1)
-                _emit(subj, pred, old_v, sent_ctx, EventType.STATE, prior_vf, True, None, ExtractionLabel.EXTRACTED, sent, seen_keys)
-                _emit(subj, pred, new_v, sent_ctx, EventType.UPDATE, vf, True, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, pred, old_v, _ctx_for_offset(m.start()), EventType.STATE, prior_vf, True, None, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, pred, new_v, _ctx_for_offset(m.start()), EventType.UPDATE, vf, True, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         # 4d. General Python / Node / Frontend stack
         for m in _GEN_PY_VER_RE.finditer(sent):
@@ -592,7 +690,7 @@ def extract_claims_rule_based(
             val = _clean_entity(m.group("val"))
             if subj and val and not re.match(r"^(?:Server\s+|srv_|db-\d+|api-gateway)", subj, re.I):
                 active_subject = subj
-                _emit(subj, "python_version", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "python_version", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _GEN_NODE_VER_RE.finditer(sent):
             raw_subj = m.group("subj")
@@ -600,7 +698,7 @@ def extract_claims_rule_based(
             val = _clean_entity(m.group("val"))
             if subj and val:
                 active_subject = subj
-                _emit(subj, "node_version", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "node_version", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _GEN_FRONTEND_RE.finditer(sent):
             raw_subj = m.group("subj")
@@ -629,7 +727,7 @@ def extract_claims_rule_based(
             val = _clean_entity(m.group("val"))
             if _is_valid_subject(subj) and val:
                 active_subject = subj
-                _emit(subj, "framework", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "framework", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _NODE_VER_IS_RE.finditer(sent):
             raw_subj = m.group("subj")
@@ -637,7 +735,7 @@ def extract_claims_rule_based(
             val = _clean_entity(m.group("val"))
             if subj and val:
                 active_subject = subj
-                _emit(subj, "node_version", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "node_version", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _DEPLOY_TARGET_RE.finditer(sent):
             raw_subj = m.group("subj")
@@ -645,38 +743,38 @@ def extract_claims_rule_based(
             val = _clean_entity(m.group("val"))
             if subj and val:
                 active_subject = subj
-                _emit(subj, "deploy_target", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "deploy_target", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _PAREN_DB_RE.finditer(sent):
             subj = _clean_entity(m.group("subj"))
             val = _clean_entity(m.group("val"))
             if subj and val:
                 active_subject = subj
-                _emit(subj, "database", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "database", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         for m in _ON_CALL_RE.finditer(sent):
             raw_subj = m.group("subj")
             subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
             val = _clean_entity(m.group("val"))
             if subj and val:
-                _emit(subj, "on_call", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "on_call", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
         rl_matched = False
         for m in _RATE_LIMIT_RAISED_RE.finditer(sent):
             subj = _clean_entity(m.group("subj"))
             val = _clean_entity(m.group("val"))
-            if subj and val:
+            if _is_valid_subject(subj) and val:
                 rl_matched = True
                 active_subject = subj
-                _emit(subj, "rate_limit", val, sent_ctx, EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                _emit(subj, "rate_limit", val, _ctx_for_offset(m.start()), EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
         if not rl_matched:
             for pat in (_RATE_LIMIT_FOR_RE, _RATE_LIMIT_SUBJ_RE):
                 for m in pat.finditer(sent):
                     subj = _clean_entity(m.group("subj"))
                     val = _clean_entity(m.group("val"))
-                    if subj and val:
+                    if _is_valid_subject(subj) and val:
                         rl_matched = True
                         active_subject = subj
-                        _emit(subj, "rate_limit", val, sent_ctx, ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                        _emit(subj, "rate_limit", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
 
     return results

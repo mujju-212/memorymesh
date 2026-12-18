@@ -116,6 +116,7 @@ export default function App() {
 
   useEffect(() => {
     if (surface !== "explorer") return;
+    if (modeInfo?.auth_required && !session) return;
     let alive = true;
     setLoading(true);
     api
@@ -132,7 +133,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [surface, graphKind, selectedProject, layer, includeHistorical, includeSymbols, refreshKey]);
+  }, [surface, modeInfo, session, graphKind, selectedProject, layer, includeHistorical, includeSymbols, refreshKey]);
 
   const handleQuery = async (query: string, queryKind: QueryKind) => {
     setQueryBusy(true);

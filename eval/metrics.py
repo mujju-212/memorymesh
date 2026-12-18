@@ -7,9 +7,9 @@ import time
 from typing import Any
 
 from memorymesh.eval.baselines import (
-    run_b1_append_only,
-    run_b2_last_write_wins,
-    run_b3_max_timestamp,
+    run_b1_append_only_detailed,
+    run_b2_last_write_wins_detailed,
+    run_b3_max_timestamp_detailed,
     run_memorymesh,
 )
 from memorymesh.eval.generator import EvalCase
@@ -49,12 +49,27 @@ def _score_case(case: EvalCase, vals: set[str], abstain: bool, extra: dict[str, 
     }
 
 
-def _baseline_extra(case: EvalCase, vals: set[str]) -> dict[str, Any]:
+def _baseline_extra(case: EvalCase, vals: set[str], raw_extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Evaluate baseline outputs fairly based on what the baseline actually returned."""
+    raw = raw_extra or {}
     extra: dict[str, Any] = {}
+    if "unrelated_ok" in raw:
+        extra["unrelated_ok"] = bool(raw["unrelated_ok"])
     if case.expected_polarities is not None:
-        extra["polarities_ok"] = {v: True for v in vals} == case.expected_polarities
+        expected_pairs = {(v, bool(p)) for v, p in case.expected_polarities.items()}
+        if "returned_polarities" in raw:
+            extra["polarities_ok"] = set(raw["returned_polarities"]) == expected_pairs
+        else:
+            # If no polarity metadata was supplied, evaluate on value match only rather than forcing True
+            extra["polarities_ok"] = vals == set(case.expected_polarities.keys())
     if case.expected_review_kinds or case.expected_ambiguous:
-        extra["review_ok"] = False
+        review_ok = True
+        rq_kinds = set(raw.get("review_kinds") or ())
+        if case.expected_review_kinds and not case.expected_review_kinds.issubset(rq_kinds):
+            review_ok = False
+        if case.expected_ambiguous and not bool(raw.get("has_ambiguous", False)):
+            review_ok = False
+        extra["review_ok"] = review_ok
     return extra
 
 
@@ -65,14 +80,14 @@ def evaluate_system(cases: list[EvalCase], system_name: str, ablation: str | Non
     for case in cases:
         t0 = time.perf_counter()
         if system_name == "B1_append_only":
-            vals, abst = run_b1_append_only(case)
-            extra = _baseline_extra(case, vals)
+            vals, abst, raw_extra = run_b1_append_only_detailed(case)
+            extra = _baseline_extra(case, vals, raw_extra)
         elif system_name == "B2_last_write_wins":
-            vals, abst = run_b2_last_write_wins(case)
-            extra = _baseline_extra(case, vals)
+            vals, abst, raw_extra = run_b2_last_write_wins_detailed(case)
+            extra = _baseline_extra(case, vals, raw_extra)
         elif system_name == "B3_max_timestamp":
-            vals, abst = run_b3_max_timestamp(case)
-            extra = _baseline_extra(case, vals)
+            vals, abst, raw_extra = run_b3_max_timestamp_detailed(case)
+            extra = _baseline_extra(case, vals, raw_extra)
         else:
             vals, abst, extra = run_memorymesh(case, ablation=ablation)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)

@@ -16,12 +16,14 @@ except ImportError:
     _MCP_API_VERSION = 1
 
 from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
+from memorymesh.capture.scrub import scrub_secrets
 from memorymesh.cli_cloud import read_hub_url
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
 from memorymesh.mcp_server.workspace_tools import register_workspace_tools
 from memorymesh.registry import ProjectRegistry
 from memorymesh.scan.injection import detect_injections
+from memorymesh.scan.runner import load_scrubber
 from memorymesh.scope import LEVELS, ScopeContext, normalize_scope, parse_subject, qualify_subject
 from memorymesh.workspace import Workspace, current_project, find_workspace, resolve_runtime_db_path
 
@@ -278,11 +280,14 @@ def create_mcp_server(
                 else Role.USER
             )
         )
+        scrubber = load_scrubber()
+        clean_quote = scrub_secrets(scrubber(quote))
+        clean_value = scrub_secrets(scrubber(value))
         return target_mm.remember(
             subject=qualified_subject,
             predicate=predicate,
-            value=value,
-            quote=quote,
+            value=clean_value,
+            quote=clean_quote,
             source_id=source_id,
             source_class=sc,
             agent_id=resolved_agent,

@@ -22,10 +22,9 @@ dependencies = [
 memorymesh = "memorymesh.cli:main"
 
 [project.optional-dependencies]
-ui = ["streamlit>=1.35", "plotly>=5.20"]
 mcp = ["mcp>=1.0"]
 search = ["fastembed>=0.3"]
-all = ["streamlit>=1.35", "plotly>=5.20", "mcp>=1.0"]
+all = ["fastembed>=0.3", "mcp>=1.0"]
 dev = [
     "pytest>=8.0",
     "hypothesis>=6.100",

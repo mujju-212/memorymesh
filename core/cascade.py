@@ -331,8 +331,9 @@ def evaluate_dependencies(
             f.valid_to = cascade_end
             f.status_reason = f"cascade:{cascade_cause}"
         elif has_suspect:
-            f.status = FactStatus.SUSPECT
-            f.status_reason = "premise_disputed"
+            if f.status == FactStatus.ACTIVE:
+                f.status = FactStatus.SUSPECT
+                f.status_reason = "premise_disputed"
         elif missing_premise:
             if f.status == FactStatus.ACTIVE:
                 f.status_reason = "premise_unverified"

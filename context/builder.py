@@ -344,7 +344,7 @@ def gather(
                             file_mentions = re.findall(r"[\w./-]+\.py\b", query)
                             nearby = CodeGraphStore(loc.db_path).nearby_fact_ids(pid, file_mentions) if file_mentions else []
                             vi = VectorIndex(loc.db_path)
-                            vi.sync_from_facts(mesh.store.list_facts())
+                            vi.sync_from_facts(mesh.store.list_facts(), store=mesh.store)
                             hyb = hybrid_search(
                                 mesh,
                                 vi,
@@ -494,7 +494,7 @@ def _fit(lines: list[str], allowed: int) -> tuple[list[str], int]:
 
 
 def render(inp: Inputs, budget_tokens: int = 1500) -> ContextResult:
-    budget = max(200, int(budget_tokens))
+    budget = max(1, int(budget_tokens))
     header = _header(inp)
     remaining = max(0, budget - estimate_tokens(header) - estimate_tokens(_footer(inp, {})) - 30)
     out, included, omitted, carry = [header], [], {}, 0
