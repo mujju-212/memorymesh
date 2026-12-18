@@ -103,8 +103,17 @@ def in_scope(
     scope = normalize_scope(scope)
     if scope == "all":
         return True
-    parsed = parse_subject(subject)
+    s = subject.strip()
+    parsed = parse_subject(s)
     if parsed is None:
+        s_low = s.lower()
+        for kind in LEVELS:
+            prefix = f"{kind}:"
+            if s_low.startswith(prefix):
+                owner = s[len(prefix):].split("/", 1)[0]
+                if kind == "workspace":
+                    return owner == workspace_id
+                return scope == "project" and project_id is not None and owner == project_id
         return include_unscoped
     if parsed.kind == "workspace":
         return parsed.owner_id == workspace_id

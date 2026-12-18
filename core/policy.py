@@ -248,7 +248,7 @@ def _apply_dispute_resolution_r10(
             _record_decision(
                 decisions,
                 trigger_claim_id,
-                list(group_ids),
+                sorted(group_ids),
                 "DISPUTE_RESOLVED",
                 "R10_RESOLUTION",
                 None,
@@ -301,7 +301,7 @@ def _apply_dispute_resolution_r10(
         _record_decision(
             decisions,
             trigger_claim_id,
-            list(group_ids),
+            sorted(group_ids),
             "DISPUTE_RESOLVED",
             "R10_AUTHORITY",
             None,
@@ -660,8 +660,11 @@ def apply_claim_to_partition(
         )[0]
         delta = round(trust - target.independent_support_trust(), 6)
         if delta >= 0:
-            target.status = FactStatus.HISTORICAL
-            target.valid_to = claim.valid_from
+            if target.valid_from < claim.valid_from:
+                target.status = FactStatus.HISTORICAL
+                target.valid_to = claim.valid_from
+            else:
+                target.status = FactStatus.RETRACTED
             target.expired_at = recorded_at
             target.status_reason = f"modified_by:{claim.claim_id}"
             new_fact = _make_fact(
@@ -989,8 +992,11 @@ def apply_claim_to_partition(
     ] or [c_star]
     for old_f in targets:
         if branch == "REPLACE_UPDATE":
-            old_f.status = FactStatus.HISTORICAL
-            old_f.valid_to = claim.valid_from
+            if old_f.valid_from < claim.valid_from:
+                old_f.status = FactStatus.HISTORICAL
+                old_f.valid_to = claim.valid_from
+            else:
+                old_f.status = FactStatus.RETRACTED
             old_f.expired_at = recorded_at
             old_f.status_reason = f"superseded_by:{new_fact.fact_id}"
         else:

@@ -461,6 +461,7 @@ class MemoryStore:
         known_at: datetime | str | None = None,
         since_seq: int | None = None,
         kinds: list[EventKind] | None = None,
+        redact_tombstoned: bool = False,
     ) -> list[EventEnvelope]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -481,18 +482,41 @@ class MemoryStore:
                 f"SELECT event_id, kind, payload, agent_id, recorded_at, seq, origin FROM events {where} ORDER BY seq ASC, event_id ASC",
                 params,
             ).fetchall()
-        return [
-            EventEnvelope(
-                event_id=r["event_id"],
-                kind=EventKind(r["kind"]),
-                payload=json.loads(r["payload"]),
-                agent_id=r["agent_id"],
-                recorded_at=ensure_utc(r["recorded_at"]),
-                seq=int(r["seq"]),
-                origin=r["origin"],
+        tombstoned_eps: set[str] = set()
+        if redact_tombstoned:
+            with self._write_lock:
+                t_rows = self.conn.execute(
+                    "SELECT payload FROM events WHERE kind = ?",
+                    (EventKind.TOMBSTONE.value,),
+                ).fetchall()
+            for tr in t_rows:
+                ep = json.loads(tr["payload"]).get("episode_id")
+                if ep:
+                    tombstoned_eps.add(str(ep))
+        out: list[EventEnvelope] = []
+        for r in rows:
+            kind_enum = EventKind(r["kind"])
+            payload = json.loads(r["payload"])
+            if redact_tombstoned and tombstoned_eps:
+                if kind_enum == EventKind.EPISODE and r["event_id"] in tombstoned_eps:
+                    payload["raw_text"] = "[REDACTED BY TOMBSTONE]"
+                elif kind_enum == EventKind.CLAIM and payload.get("episode_id") in tombstoned_eps:
+                    payload["quote"] = "[REDACTED BY TOMBSTONE]"
+                    payload["value"] = "[REDACTED BY TOMBSTONE]"
+                    if payload.get("context"):
+                        payload["context"] = {}
+            out.append(
+                EventEnvelope(
+                    event_id=r["event_id"],
+                    kind=kind_enum,
+                    payload=payload,
+                    agent_id=r["agent_id"],
+                    recorded_at=ensure_utc(r["recorded_at"]),
+                    seq=int(r["seq"]),
+                    origin=r["origin"],
+                )
             )
-            for r in rows
-        ]
+        return out
 
     def get_event(self, event_id: str) -> EventEnvelope | None:
         with self._write_lock:
@@ -619,8 +643,11 @@ class MemoryStore:
                     if p.get("episode_id") == episode_id:
                         claim_ids.append(r["event_id"])
                 if claim_ids:
-                    ph = ",".join("?" for _ in claim_ids)
-                    self.conn.execute(f"DELETE FROM {self._fts_table()} WHERE claim_id IN ({ph})", claim_ids)
+                    tbl = self._fts_table()
+                    for i in range(0, len(claim_ids), 500):
+                        chunk = claim_ids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        self.conn.execute(f"DELETE FROM {tbl} WHERE claim_id IN ({ph})", chunk)
                 if owns_tx:
                     self.conn.commit()
             except Exception:
@@ -713,22 +740,22 @@ class MemoryStore:
             all_claim_ids.update(extra_claim_ids)
 
         if fact_ids:
-            ph_f = ",".join("?" for _ in fact_ids)
-            ev_rows = self.conn.execute(
-                f"SELECT claim_id FROM fact_evidence WHERE fact_id IN ({ph_f})",
-                fact_ids,
-            ).fetchall()
-            for er in ev_rows:
-                all_claim_ids.add(er["claim_id"])
-            self.conn.execute(f"DELETE FROM fact_evidence WHERE fact_id IN ({ph_f})", fact_ids)
-            # Restrict edge deletion to edges touching this partition's facts so
-            # DEPENDS_ON edges between facts in *other* partitions survive; touching
-            # DEPENDS_ON edges are deleted here to clear stale links and regenerated
-            # by cascade.evaluate_dependencies across all affected partitions.
-            self.conn.execute(
-                f"DELETE FROM edges WHERE from_id IN ({ph_f}) OR to_id IN ({ph_f})",
-                fact_ids + fact_ids,
-            )
+            for i in range(0, len(fact_ids), 500):
+                chunk = fact_ids[i : i + 500]
+                ph_f = ",".join("?" for _ in chunk)
+                ev_rows = self.conn.execute(
+                    f"SELECT claim_id FROM fact_evidence WHERE fact_id IN ({ph_f})",
+                    chunk,
+                ).fetchall()
+                for er in ev_rows:
+                    all_claim_ids.add(er["claim_id"])
+                self.conn.execute(f"DELETE FROM fact_evidence WHERE fact_id IN ({ph_f})", chunk)
+                # Restrict edge deletion to edges touching this partition's facts so
+                # DEPENDS_ON edges between facts in *other* partitions survive; touching
+                # DEPENDS_ON edges are deleted here to clear stale links and regenerated
+                # by cascade.evaluate_dependencies across all affected partitions.
+                self.conn.execute(f"DELETE FROM edges WHERE from_id IN ({ph_f})", chunk)
+                self.conn.execute(f"DELETE FROM edges WHERE to_id IN ({ph_f})", chunk)
 
         if all_claim_ids:
             # Only purge rows whose claim_id actually belongs to this partition
@@ -742,13 +769,17 @@ class MemoryStore:
             else:
                 own_cids = sorted(all_claim_ids)
             if own_cids:
-                ph_c = ",".join("?" for _ in own_cids)
-                self.conn.execute(f"DELETE FROM fact_evidence WHERE claim_id IN ({ph_c})", own_cids)
-                self.conn.execute(f"DELETE FROM decisions WHERE claim_id IN ({ph_c})", own_cids)
-                if self.conn.execute("SELECT 1 FROM review_queue LIMIT 1").fetchone():
-                    self.conn.execute(f"DELETE FROM review_queue WHERE claim_id IN ({ph_c})", own_cids)
-                if clear_fts:
-                    self.conn.execute(f"DELETE FROM {self._fts_table()} WHERE claim_id IN ({ph_c})", own_cids)
+                has_rq = bool(self.conn.execute("SELECT 1 FROM review_queue LIMIT 1").fetchone())
+                tbl = self._fts_table()
+                for i in range(0, len(own_cids), 500):
+                    chunk = own_cids[i : i + 500]
+                    ph_c = ",".join("?" for _ in chunk)
+                    self.conn.execute(f"DELETE FROM fact_evidence WHERE claim_id IN ({ph_c})", chunk)
+                    self.conn.execute(f"DELETE FROM decisions WHERE claim_id IN ({ph_c})", chunk)
+                    if has_rq:
+                        self.conn.execute(f"DELETE FROM review_queue WHERE claim_id IN ({ph_c})", chunk)
+                    if clear_fts:
+                        self.conn.execute(f"DELETE FROM {tbl} WHERE claim_id IN ({ph_c})", chunk)
 
         self.conn.execute(
             "DELETE FROM facts WHERE entity_id = ? AND predicate = ?",
@@ -922,11 +953,12 @@ class MemoryStore:
 
     def count_rejected_by_agent(self, agent_id: str) -> int:
         """Count REJECTED facts authored by agent_id in a single indexed SQL query."""
-        row = self.conn.execute(
-            "SELECT COUNT(*) FROM facts f JOIN events e ON f.episode_id = e.event_id "
-            "WHERE f.status = 'REJECTED' AND e.agent_id = ?",
-            (agent_id,),
-        ).fetchone()
+        with self._write_lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) FROM facts f JOIN events e ON f.episode_id = e.event_id "
+                "WHERE f.status = 'REJECTED' AND e.agent_id = ?",
+                (agent_id,),
+            ).fetchone()
         return int(row[0]) if row else 0
 
     def save_runtime_schema(self, kind: str, name: str, spec: dict[str, Any]) -> None:

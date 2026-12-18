@@ -187,13 +187,26 @@ def build_unified_graph(
     edges_raw = store.list_edges()
     fact_by_id = {f["fact_id"]: f for f in all_facts}
 
-    # Fetch quotes from CLAIM events for inspector provenance
+    # Fetch quotes from CLAIM events (resolving blob-backed quote_sha256) for inspector provenance
     quote_by_claim: dict[str, str] = {}
+    claim_sha_map: dict[str, str] = {}
+    quote_shas: list[str] = []
     for ev in store.list_raw_events_by_kind("CLAIM"):
         p = ev["payload"]
         q = p.get("quote")
         if isinstance(q, str) and q:
             quote_by_claim[ev["event_id"]] = q
+        else:
+            q_sha = p.get("quote_sha256")
+            if isinstance(q_sha, str) and q_sha:
+                claim_sha_map[ev["event_id"]] = q_sha
+                quote_shas.append(q_sha)
+    if quote_shas:
+        blobs_map = store.get_blobs_by_hashes(quote_shas)
+        for cid, q_sha in claim_sha_map.items():
+            q_text = blobs_map.get(q_sha)
+            if isinstance(q_text, str) and q_text:
+                quote_by_claim[cid] = q_text
 
     visible_facts: list[dict[str, Any]] = []
     nodes_meta: dict[str, dict[str, Any]] = {}
@@ -421,60 +434,60 @@ def build_unified_graph(
                         "SELECT node_id, path FROM ws_code_nodes"
                     ).fetchall()
 
-            raw_to_file_ast: dict[str, str] = {}
-            path_to_file_ast: dict[str, str] = {}
-            for r in cg_nodes:
-                ast_id = f"ast:{r['node_id']}"
-                raw_to_file_ast[str(r["node_id"])] = ast_id
-                path_to_file_ast[str(r["path"])] = ast_id
-                m = _ensure_node(ast_id, default_layer="code")
-                m["kind"] = str(r["kind"])
-                if not m["summary"]:
-                    m["summary"] = f"{r['lang']} file {r['path']}"
-            for r in cg_all_nodes:
-                rnid = str(r["node_id"])
-                if rnid not in raw_to_file_ast and str(r["path"]) in path_to_file_ast:
-                    raw_to_file_ast[rnid] = path_to_file_ast[str(r["path"])]
+                raw_to_file_ast: dict[str, str] = {}
+                path_to_file_ast: dict[str, str] = {}
+                for r in cg_nodes:
+                    ast_id = f"ast:{r['node_id']}"
+                    raw_to_file_ast[str(r["node_id"])] = ast_id
+                    path_to_file_ast[str(r["path"])] = ast_id
+                    m = _ensure_node(ast_id, default_layer="code")
+                    m["kind"] = str(r["kind"])
+                    if not m["summary"]:
+                        m["summary"] = f"{r['lang']} file {r['path']}"
+                for r in cg_all_nodes:
+                    rnid = str(r["node_id"])
+                    if rnid not in raw_to_file_ast and str(r["path"]) in path_to_file_ast:
+                        raw_to_file_ast[rnid] = path_to_file_ast[str(r["path"])]
 
-            for e in cg_edges:
-                s_ast = raw_to_file_ast.get(str(e["src"]))
-                d_ast = raw_to_file_ast.get(str(e["dst"]))
-                if s_ast and d_ast and s_ast != d_ast:
-                    ek = (s_ast, d_ast, str(e["kind"]), "ACTIVE")
+                for e in cg_edges:
+                    s_ast = raw_to_file_ast.get(str(e["src"]))
+                    d_ast = raw_to_file_ast.get(str(e["dst"]))
+                    if s_ast and d_ast and s_ast != d_ast:
+                        ek = (s_ast, d_ast, str(e["kind"]), "ACTIVE")
+                        if ek not in seen_struct_edges:
+                            seen_struct_edges.add(ek)
+                            graph_edges.append(
+                                {
+                                    "source": s_ast,
+                                    "target": d_ast,
+                                    "type": str(e["kind"]),
+                                    "status": "ACTIVE",
+                                    "confidence": "EXTRACTED",
+                                    "fact_id": "",
+                                }
+                            )
+
+                for rr in cg_refs:
+                    fact = visible_fact_ids.get(str(rr["fact_id"])) or fact_by_id.get(str(rr["fact_id"]))
+                    d_ast = raw_to_file_ast.get(str(rr["node_id"]))
+                    if fact is None or d_ast is None:
+                        continue
+                    src_eid = str(fact["entity_id"])
+                    if src_eid not in nodes_meta:
+                        continue
+                    ek = (src_eid, d_ast, f"LINKED_{str(rr['reason']).upper()}", str(fact.get("status", "ACTIVE")))
                     if ek not in seen_struct_edges:
                         seen_struct_edges.add(ek)
                         graph_edges.append(
                             {
-                                "source": s_ast,
+                                "source": src_eid,
                                 "target": d_ast,
-                                "type": str(e["kind"]),
-                                "status": "ACTIVE",
+                                "type": f"LINKED_{str(rr['reason']).upper()}",
+                                "status": str(fact.get("status", "ACTIVE")),
                                 "confidence": "EXTRACTED",
-                                "fact_id": "",
+                                "fact_id": str(rr["fact_id"]),
                             }
                         )
-
-            for rr in cg_refs:
-                fact = visible_fact_ids.get(str(rr["fact_id"])) or fact_by_id.get(str(rr["fact_id"]))
-                d_ast = raw_to_file_ast.get(str(rr["node_id"]))
-                if fact is None or d_ast is None:
-                    continue
-                src_eid = str(fact["entity_id"])
-                if src_eid not in nodes_meta:
-                    continue
-                ek = (src_eid, d_ast, f"LINKED_{str(rr['reason']).upper()}", str(fact.get("status", "ACTIVE")))
-                if ek not in seen_struct_edges:
-                    seen_struct_edges.add(ek)
-                    graph_edges.append(
-                        {
-                            "source": src_eid,
-                            "target": d_ast,
-                            "type": f"LINKED_{str(rr['reason']).upper()}",
-                            "status": str(fact.get("status", "ACTIVE")),
-                            "confidence": "EXTRACTED",
-                            "fact_id": str(rr["fact_id"]),
-                        }
-                    )
     except Exception:
         pass
 

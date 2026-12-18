@@ -672,8 +672,16 @@ def replay_incremental(
         decisions.sort(key=lambda d: d["decision_id"])
 
         fts_rows = _build_fts_rows(facts_by_id, quotes_by_claim_id, tombstoned_episodes, cfg, predicate_registry)
-        # Only rewrite FTS rows for newly added claims or when tombstones/retractions exist
-        has_removals = bool(tombstoned_episodes or retracted_episodes or retracted_claims or retracted_agents)
+        fts_cids = {cid for cid, _ in fts_rows}
+        # Rewrite FTS rows whenever tombstones/retractions exist or any claim became RETRACTED/QUARANTINED
+        has_removals = bool(
+            tombstoned_episodes
+            or retracted_episodes
+            or retracted_claims
+            or retracted_agents
+            or any(cid not in fts_cids for cid in existing_partition_cids)
+            or any(f.status in {FactStatus.RETRACTED, FactStatus.QUARANTINED} for f in facts_by_id.values())
+        )
 
         owns_tx = not store.conn.in_transaction
         if owns_tx:

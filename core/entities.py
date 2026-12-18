@@ -162,10 +162,49 @@ class EntityResolver:
         canonical_entity: str,
         alias: str,
         entity_type: str = "Unknown",
+        *,
+        force: bool = False,
     ) -> None:
         """Register a canonical entity or bind a new alias to it at runtime."""
         canon = canonical_entity.strip()
         al = alias.strip()
+        # Detect collisions against other canonical entities before mutating state
+        forms_to_bind = [f for f in (canon, al) if f]
+        conflicting_norms: list[tuple[str, tuple[str, ...]]] = []
+        for form in forms_to_bind:
+            norm = _normalize_entity_token(form)
+            if not norm:
+                continue
+            if norm in self._collisions:
+                others = tuple(c for c in self._collisions[norm] if c != canon)
+                if others:
+                    conflicting_norms.append((norm, others))
+            elif norm in self._lookup and self._lookup[norm] != canon:
+                conflicting_norms.append((norm, (self._lookup[norm],)))
+
+        if conflicting_norms and not force:
+            norm, others = conflicting_norms[0]
+            raise ValueError(
+                f"Alias {al!r} (normalized {norm!r}) collides with existing entity "
+                f"{others!r}; pass force=True to reassign"
+            )
+
+        # If force=True, cleanly detach reassigned alias from previous owner(s)
+        if conflicting_norms and force:
+            for norm, others in conflicting_norms:
+                for prev_ent in others:
+                    if prev_ent in self._forms:
+                        self._forms[prev_ent] = [
+                            entry for entry in self._forms[prev_ent] if entry[0] != norm
+                        ]
+                    if prev_ent in self._raw_aliases:
+                        self._raw_aliases[prev_ent] = [
+                            raw_a for raw_a in self._raw_aliases[prev_ent]
+                            if _normalize_entity_token(raw_a) != norm
+                        ]
+                self._collisions.pop(norm, None)
+                self._lookup.pop(norm, None)
+
         if canon not in self._entities:
             self._entities[canon] = {"type": entity_type}
             self._forms[canon] = []
@@ -175,7 +214,7 @@ class EntityResolver:
         if al and al != canon and al not in self._raw_aliases.setdefault(canon, []):
             self._raw_aliases[canon].append(al)
 
-        for form in (canon, al):
+        for form in forms_to_bind:
             norm = _normalize_entity_token(form)
             if not norm:
                 continue

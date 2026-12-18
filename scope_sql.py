@@ -29,8 +29,11 @@ def glob_escape(text: str) -> str:
 
 
 def _matches_owner(subject: str, kind: str, owner_id: str) -> bool:
-    prefix = f"{kind}:{owner_id}"
-    return subject == prefix or subject.startswith(prefix + "/")
+    prefix = f"{kind}:"
+    if not subject.lower().startswith(prefix):
+        return False
+    rest = subject[len(prefix):]
+    return rest == owner_id or rest.startswith(owner_id + "/")
 
 
 def subject_visible(
@@ -40,12 +43,13 @@ def subject_visible(
     scope: str = "project",
 ) -> bool:
     _check(scope, project_id)
-    if scope == "all" or not subject.startswith(_QUALIFIED):
+    s = subject.strip()
+    if scope == "all" or not s.lower().startswith(_QUALIFIED):
         return True
-    if _matches_owner(subject, "workspace", workspace_id):
+    if _matches_owner(s, "workspace", workspace_id):
         return True
     return scope == "project" and project_id is not None and _matches_owner(
-        subject, "project", project_id
+        s, "project", project_id
     )
 
 
@@ -64,7 +68,7 @@ def scope_sql(
     ws_exact = f"workspace:{workspace_id}"
     ws_glob = f"workspace:{glob_escape(workspace_id)}/*"
     clauses = [
-        f"({column} NOT GLOB ? AND {column} NOT GLOB ?)",
+        f"(LOWER({column}) NOT GLOB ? AND LOWER({column}) NOT GLOB ?)",
         f"({column} = ? OR {column} GLOB ?)",
     ]
     params = ["project:*", "workspace:*", ws_exact, ws_glob]
