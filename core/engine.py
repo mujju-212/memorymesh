@@ -577,6 +577,10 @@ class MemoryMesh:
             if q is None and redacted.get("quote_sha256"):
                 q = self.store.get_blob(redacted["quote_sha256"])
             redacted["quote"] = q if q is not None else "[REDACTED BY TOMBSTONE]"
+            v = redacted.get("value")
+            if v is None and redacted.get("value_sha256"):
+                v = self.store.get_blob(redacted["value_sha256"])
+            redacted["value"] = v if v is not None else "[REDACTED BY TOMBSTONE]"
         return redacted
 
     def explain(self, fact_id: str) -> dict[str, Any]:

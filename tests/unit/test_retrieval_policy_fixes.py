@@ -505,7 +505,11 @@ def test_policy_r8_negated_claims_do_not_conflict_unless_same_value_opposite_pol
                 source_id="eng-bob",
                 valid_from="2026-01-01T00:00:00Z",
             )
-            assert r_pos["decision"]["outcome"] == "DISPUTE"
+            statuses2 = {
+                f["status"]
+                for f in mm2.store.list_facts(entity_id="Server A", predicate="python_version")
+            }
+            assert statuses2 == {FactStatus.DISPUTED.value}
         finally:
             mm2.close()
     finally:

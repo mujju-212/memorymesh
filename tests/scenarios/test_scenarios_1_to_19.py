@@ -456,7 +456,7 @@ def test_scenarios_11_to_19():
     random.Random(42).shuffle(shuffled)
     for ev in shuffled:
         ev_blobs = {}
-        for key in ("content_sha256", "quote_sha256"):
+        for key in ("content_sha256", "quote_sha256", "value_sha256"):
             sha = ev.payload.get(key)
             if sha:
                 blob = mm_orig.store.get_blob(sha)

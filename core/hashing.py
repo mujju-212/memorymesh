@@ -68,10 +68,15 @@ def compute_event_id(kind: EventKind | str, payload: dict[str, Any]) -> str:
         raw_text = semantic.pop("raw_text")
         if raw_text is not None and not semantic.get("content_sha256"):
             semantic["content_sha256"] = sha256_text(str(raw_text))
-    elif kind_val == "CLAIM" and "quote" in semantic:
-        quote = semantic.pop("quote")
-        if quote is not None and not semantic.get("quote_sha256"):
-            semantic["quote_sha256"] = sha256_text(str(quote))
+    elif kind_val == "CLAIM":
+        if "quote" in semantic:
+            quote = semantic.pop("quote")
+            if quote is not None and not semantic.get("quote_sha256"):
+                semantic["quote_sha256"] = sha256_text(str(quote))
+        if "value" in semantic:
+            val = semantic.pop("value")
+            if val is not None and not semantic.get("value_sha256"):
+                semantic["value_sha256"] = sha256_text(str(val))
 
     return sha256_hex({"kind": kind_val, "payload": semantic})
 

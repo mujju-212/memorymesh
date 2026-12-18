@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -44,6 +45,7 @@ _cors_origins = [
     for o in os.environ.get("MEMORYMESH_CORS_ORIGINS", "http://localhost:5173,http://localhost:8000").split(",")
     if o.strip()
 ]
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -125,7 +127,7 @@ def _sync_new_events_to_cloud(mm: MemoryMesh, user_id: str, before_seq: int) -> 
     for r in rows:
         pl = json.loads(r["payload"]) if isinstance(r["payload"], str) else dict(r["payload"])
         ev_blobs: dict[str, str] = {}
-        for sha_key in ("content_sha256", "quote_sha256"):
+        for sha_key in ("content_sha256", "quote_sha256", "value_sha256"):
             sha = pl.get(sha_key)
             if sha:
                 btxt = mm.store.get_blob(str(sha))
