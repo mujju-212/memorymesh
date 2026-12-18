@@ -49,15 +49,23 @@ def is_test_file(relpath: str) -> bool:
     return any(part.lower() in {"tests", "test"} for part in p.parts[:-1])
 
 
-def _extract_calls(node: ast.AST) -> set[str]:
+def _extract_calls(
+    node: ast.AST,
+    *,
+    module_names: set[str] | None = None,
+    include_self_cls: bool = False,
+) -> set[str]:
     called: set[str] = set()
     for child in ast.walk(node):
         if isinstance(child, ast.Call):
             fn = child.func
             if isinstance(fn, ast.Name):
                 called.add(fn.id)
-            elif isinstance(fn, ast.Attribute):
-                called.add(fn.attr)
+            elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+                if include_self_cls and fn.value.id in {"self", "cls"}:
+                    called.add(fn.attr)
+                elif module_names and fn.value.id in module_names:
+                    called.add(fn.attr)
     return called
 
 
@@ -82,35 +90,71 @@ def parse_python_file(project_id: str, relpath: str, text: str, sha: str) -> Fil
         edges.append(CodeEdge(project_id, file_nid, mod_nid, "defines"))
 
     defined_funcs: dict[str, str] = {}
+    top_level_func_stmts: list[tuple[ast.AST, str]] = []
+    seen_node_ids: set[str] = {n.node_id for n in nodes}
+    seen_edges: set[tuple[str, str, str]] = {(e.src, e.dst, e.kind) for e in edges}
 
-    for stmt in tree.body:
-        if isinstance(stmt, ast.ClassDef):
-            cls_nid = f"class:{relpath}:{stmt.name}"
-            nodes.append(CodeNode(project_id, cls_nid, "class", relpath, stmt.name, sha, "python"))
-            edges.append(CodeEdge(project_id, file_nid, cls_nid, "defines"))
-            for item in stmt.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    m_nid = f"func:{relpath}:{stmt.name}.{item.name}"
-                    nodes.append(
-                        CodeNode(project_id, m_nid, "function", relpath, f"{stmt.name}.{item.name}", sha, "python")
-                    )
-                    edges.append(CodeEdge(project_id, cls_nid, m_nid, "defines"))
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            fn_nid = f"func:{relpath}:{stmt.name}"
-            nodes.append(CodeNode(project_id, fn_nid, "function", relpath, stmt.name, sha, "python"))
-            edges.append(CodeEdge(project_id, file_nid, fn_nid, "defines"))
-            defined_funcs[stmt.name] = fn_nid
+    def _add_node(node: CodeNode) -> None:
+        if node.node_id not in seen_node_ids:
+            seen_node_ids.add(node.node_id)
+            nodes.append(node)
 
-    # Intra-file call edges between top-level functions
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            src_nid = defined_funcs.get(stmt.name)
-            if not src_nid:
-                continue
-            for callee in _extract_calls(stmt):
-                dst_nid = defined_funcs.get(callee)
-                if dst_nid and dst_nid != src_nid:
-                    edges.append(CodeEdge(project_id, src_nid, dst_nid, "calls"))
+    def _add_edge(edge: CodeEdge) -> None:
+        key = (edge.src, edge.dst, edge.kind)
+        if key not in seen_edges:
+            seen_edges.add(key)
+            edges.append(edge)
+
+    _try_types: tuple[type[ast.AST], ...] = (ast.Try,)
+    if hasattr(ast, "TryStar"):
+        _try_types = (ast.Try, ast.TryStar)
+
+    def _walk_stmts(
+        stmts: list[ast.stmt],
+        parent_nid: str,
+        qual_prefix: str,
+        *,
+        is_top_level: bool,
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                qname = f"{qual_prefix}.{stmt.name}" if qual_prefix else stmt.name
+                cls_nid = f"class:{relpath}:{qname}"
+                _add_node(CodeNode(project_id, cls_nid, "class", relpath, qname, sha, "python"))
+                _add_edge(CodeEdge(project_id, parent_nid, cls_nid, "defines"))
+                _walk_stmts(stmt.body, cls_nid, qname, is_top_level=False)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qname = f"{qual_prefix}.{stmt.name}" if qual_prefix else stmt.name
+                fn_nid = f"func:{relpath}:{qname}"
+                _add_node(CodeNode(project_id, fn_nid, "function", relpath, qname, sha, "python"))
+                _add_edge(CodeEdge(project_id, parent_nid, fn_nid, "defines"))
+                if is_top_level:
+                    defined_funcs[stmt.name] = fn_nid
+                    top_level_func_stmts.append((stmt, fn_nid))
+                _walk_stmts(stmt.body, fn_nid, qname, is_top_level=False)
+            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                _walk_stmts(stmt.body, parent_nid, qual_prefix, is_top_level=is_top_level)
+                _walk_stmts(stmt.orelse, parent_nid, qual_prefix, is_top_level=is_top_level)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                _walk_stmts(stmt.body, parent_nid, qual_prefix, is_top_level=is_top_level)
+            elif isinstance(stmt, _try_types):
+                _walk_stmts(stmt.body, parent_nid, qual_prefix, is_top_level=is_top_level)
+                for handler in stmt.handlers:
+                    _walk_stmts(handler.body, parent_nid, qual_prefix, is_top_level=is_top_level)
+                _walk_stmts(stmt.orelse, parent_nid, qual_prefix, is_top_level=is_top_level)
+                _walk_stmts(stmt.finalbody, parent_nid, qual_prefix, is_top_level=is_top_level)
+
+    _walk_stmts(tree.body, file_nid, "", is_top_level=True)
+
+    mod_short = mod_name.split(".")[-1] if mod_name else ""
+    module_names = {mod_short} if mod_short else None
+
+    # Intra-file call edges between top-level functions (excluding unrelated obj.method() calls)
+    for stmt, src_nid in top_level_func_stmts:
+        for callee in _extract_calls(stmt, module_names=module_names, include_self_cls=False):
+            dst_nid = defined_funcs.get(callee)
+            if dst_nid and dst_nid != src_nid:
+                _add_edge(CodeEdge(project_id, src_nid, dst_nid, "calls"))
 
     # Collect all imports (including inside functions/guards)
     for node in ast.walk(tree):

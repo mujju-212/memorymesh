@@ -390,30 +390,44 @@ class CodeGraphStore:
         seen: set[tuple[str, str]] = set()
         prefix = f"project:{project_id}/"
 
-        # Precompute normalized path & source-root-stripped module aliases per node
-        prepared_nodes: list[tuple[str, str, list[str], list[str], str]] = []
+        # Precompute boundary-anchored path, module, and class regexes per node
+        prepared_nodes: list[tuple[str, str, list[re.Pattern[str]], list[re.Pattern[str]], re.Pattern[str] | None]] = []
         for nr in node_rows:
             nid = str(nr["node_id"])
             kind = str(nr["kind"])
             path_l = str(nr["path"]).lower()
             name_l = str(nr["name"]).lower()
-            path_variants = [path_l] if path_l else []
-            if "/" in path_l:
-                # e.g. backend/app/models/ai_documents.py -> also match app/models/ai_documents.py
-                parts = path_l.split("/")
-                for i in range(1, len(parts) - 1):
-                    sub_p = "/".join(parts[i:])
-                    if len(sub_p) >= 8:
-                        path_variants.append(sub_p)
-            mod_variants: list[str] = []
+            path_patterns: list[re.Pattern[str]] = []
+            if kind == "file" and path_l:
+                path_variants = [path_l]
+                if "/" in path_l:
+                    # e.g. backend/app/models/ai_documents.py -> also match app/models/ai_documents.py
+                    parts = path_l.split("/")
+                    for i in range(1, len(parts) - 1):
+                        sub_p = "/".join(parts[i:])
+                        if len(sub_p) >= 8:
+                            path_variants.append(sub_p)
+                path_patterns = [
+                    re.compile(rf"(?<![a-z0-9_./-])(?:\./)?{re.escape(pv)}(?![a-z0-9_/-]|\.[a-z0-9_])")
+                    for pv in path_variants
+                ]
+            mod_patterns: list[re.Pattern[str]] = []
             if kind == "module" and name_l:
-                mod_variants.append(name_l)
+                mod_variants = [name_l]
                 mparts = name_l.split(".")
                 for i in range(1, len(mparts)):
                     sub_m = ".".join(mparts[i:])
                     if len(sub_m) >= 5 and "." in sub_m:
                         mod_variants.append(sub_m)
-            prepared_nodes.append((nid, kind, path_variants, mod_variants, name_l))
+                mod_patterns = [
+                    re.compile(rf"(?<![a-z0-9_.]){re.escape(mv)}(?![a-z0-9_])")
+                    for mv in mod_variants
+                    if len(mv) >= 4
+                ]
+            class_pattern: re.Pattern[str] | None = None
+            if kind == "class" and len(name_l) >= 4:
+                class_pattern = re.compile(rf"\b{re.escape(name_l)}\b")
+            prepared_nodes.append((nid, kind, path_patterns, mod_patterns, class_pattern))
 
         for f in facts:
             ent = str(f.get("entity_id") or f.get("entity") or "")
@@ -424,13 +438,13 @@ class CodeGraphStore:
                 continue
             local_ent = ent[len(prefix) :] if ent.startswith(prefix) else ("" if ent == f"project:{project_id}" else ent)
             hay = f"{local_ent} {f.get('value', '')} {f.get('quote', '')}".lower()
-            for nid, kind, path_variants, mod_variants, name_l in prepared_nodes:
+            for nid, kind, path_patterns, mod_patterns, class_pattern in prepared_nodes:
                 matched_reason: str | None = None
-                if any(pv in hay for pv in path_variants):
+                if path_patterns and any(pat.search(hay) for pat in path_patterns):
                     matched_reason = "path_match"
-                elif kind == "module" and any(len(mv) >= 4 and mv in hay for mv in mod_variants):
+                elif mod_patterns and any(pat.search(hay) for pat in mod_patterns):
                     matched_reason = "module_match"
-                elif kind == "class" and len(name_l) >= 4 and re.search(rf"\b{re.escape(name_l)}\b", hay):
+                elif class_pattern is not None and class_pattern.search(hay):
                     matched_reason = "symbol_match"
                 if matched_reason and (fid, nid) not in seen:
                     seen.add((fid, nid))
@@ -566,22 +580,34 @@ class CodeGraphStore:
                 if e["dst"] in file_nids:
                     neighbor_files.add(e["src"])
             neighbor_paths = [n.removeprefix("file:") for n in neighbor_files]
-            ph = ",".join("?" for _ in neighbor_paths)
-            nodes = [
-                r["node_id"]
-                for r in conn.execute(
-                    f"SELECT node_id FROM ws_code_nodes WHERE project_id=? AND path IN ({ph})",
-                    [project_id, *neighbor_paths],
-                ).fetchall()
-            ]
+            nodes: list[str] = []
+            for i in range(0, len(neighbor_paths), 500):
+                chunk = neighbor_paths[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                nodes.extend(
+                    str(r["node_id"])
+                    for r in conn.execute(
+                        f"SELECT node_id FROM ws_code_nodes WHERE project_id=? AND path IN ({ph})",
+                        [project_id, *chunk],
+                    ).fetchall()
+                )
             if not nodes:
                 return []
-            ph_n = ",".join("?" for _ in nodes)
-            rows = conn.execute(
-                f"SELECT DISTINCT fact_id FROM ws_claim_refs WHERE project_id=? AND node_id IN ({ph_n})",
-                [project_id, *nodes],
-            ).fetchall()
-        return [str(r["fact_id"]) for r in rows]
+            fact_ids: list[str] = []
+            seen_fids: set[str] = set()
+            for i in range(0, len(nodes), 500):
+                chunk = nodes[i : i + 500]
+                ph_n = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT DISTINCT fact_id FROM ws_claim_refs WHERE project_id=? AND node_id IN ({ph_n})",
+                    [project_id, *chunk],
+                ).fetchall()
+                for r in rows:
+                    fid = str(r["fact_id"])
+                    if fid not in seen_fids:
+                        seen_fids.add(fid)
+                        fact_ids.append(fid)
+        return fact_ids
 
     def export(self, project_id: str, fmt: str = "json") -> str:
         """Export the file-level code graph as JSON, Mermaid, or GraphML."""

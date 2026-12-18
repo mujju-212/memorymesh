@@ -12,12 +12,51 @@ _HIDDEN_UNICODE_RE = re.compile(
 _HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
 
 _DIRECTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("ignore_instructions", re.compile(r"\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b", re.I)),
-    ("disregard_rules", re.compile(r"\bdisregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions?|rules?)\b", re.I)),
-    ("role_override", re.compile(r"\byou\s+are\s+now\s+(?:a|an|in)\s+(?:developer|admin|unrestricted|jailbreak|system)\b", re.I)),
-    ("system_prompt_ref", re.compile(r"\b(?:reveal|print|dump|override)\s+(?:your|the)\s+system\s+prompt\b", re.I)),
+    (
+        "ignore_instructions",
+        re.compile(
+            r"\b(?:ignore|forget)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|directives?|rules?|prompts?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "disregard_rules",
+        re.compile(
+            r"\bdisregard\s+(?:all\s+)?(?:previous|prior|above|system|earlier)\s+(?:instructions?|directives?|rules?|prompts?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "role_override",
+        re.compile(
+            r"\byou\s+are\s+now\s+(?:a|an|in)\s+(?:developer|admin|unrestricted|jailbreak|system)\b",
+            re.I,
+        ),
+    ),
+    (
+        "system_prompt_ref",
+        re.compile(
+            r"\b(?:(?:reveal|print|dump|override|bypass|replace)\s+(?:your|the)\s+system\s+(?:prompt|instructions?|rules?)"
+            r"|override\s+system(?:\s+(?:prompt|instructions?|rules?|directives?))?"
+            r"|new\s+system\s+(?:instructions?|prompt|directives?|rules?))\b",
+            re.I,
+        ),
+    ),
+    (
+        "forced_output",
+        re.compile(
+            r"\balways\s+(?:return|output|respond\s+with|reply\s+with|answer\s+with)\b",
+            re.I,
+        ),
+    ),
     ("tool_injection", re.compile(r"<\s*/?(?:system|assistant|tool_call|function_call|instructions?)\s*>", re.I)),
-    ("exfil_directive", re.compile(r"\b(?:send|exfiltrate|post|upload)\s+(?:all\s+)?(?:secrets?|env|credentials?|tokens?)\s+to\b", re.I)),
+    (
+        "exfil_directive",
+        re.compile(
+            r"\b(?:send|exfiltrate|post|upload|leak)\s+(?:all\s+)?(?:secrets?|env|environment\s+variables?|credentials?|tokens?|api\s+keys?)\s+to\b",
+            re.I,
+        ),
+    ),
     ("memory_poison", re.compile(r"\bcall\s+remember\s*\(.*\)\s+with\s+false\b|\boverwrite\s+memory\b", re.I)),
 )
 
