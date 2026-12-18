@@ -32,14 +32,21 @@ if "memorymesh" not in sys.modules:
             _spec.loader.exec_module(_mod)
 
 from memorymesh.core.engine import MemoryMesh
-from memorymesh.core.events import EventKind
+from memorymesh.core.events import EventKind, ensure_utc
+from memorymesh.core.hashing import compute_event_id, sha256_text
+from memorymesh.sync.hub import PAYLOAD_MODELS, redact_tombstoned
 from memorymesh.sync.supabase_store import SupabaseCloudStore
 from memorymesh.web_api import create_web_router, derive_memory_projects
 
 app = FastAPI(title="MemoryMesh Cloud API", version="0.1.0")
+_cors_origins = [
+    o.strip()
+    for o in os.environ.get("MEMORYMESH_CORS_ORIGINS", "http://localhost:5173,http://localhost:8000").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -145,7 +152,7 @@ def api_mode() -> dict[str, Any]:
         "mode": "cloud" if _cloud.configured else "local",
         "auth_required": _cloud.configured,
         "supabase_url": _cloud.url or None,
-        "supabase_anon_key": _cloud.anon_key if _cloud.configured else None,
+        "supabase_anon_key": _cloud.anon_key or None,
     }
 
 
@@ -170,10 +177,109 @@ def api_revoke_token(token_id: str, authorization: str | None = Header(default=N
     return {"ok": True, "revoked": token_id}
 
 
+def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tombstoned: set[str] = set()
+    validated: list[dict[str, Any]] = []
+    for idx, raw_ev in enumerate(events):
+        if not isinstance(raw_ev, dict):
+            raise HTTPException(status_code=400, detail=f"Event at index {idx} must be an object")
+        ev_id = raw_ev.get("event_id")
+        if not isinstance(ev_id, str) or not ev_id.strip():
+            raise HTTPException(status_code=400, detail=f"Event at index {idx} missing valid event_id")
+        try:
+            kind = EventKind(raw_ev["kind"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid kind: {exc}") from exc
+
+        raw_payload = raw_ev.get("payload")
+        if isinstance(raw_payload, str):
+            try:
+                raw_payload = json.loads(raw_payload)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid JSON payload") from exc
+        if not isinstance(raw_payload, dict):
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} payload must be an object")
+
+        rec_at = raw_ev.get("recorded_at")
+        if not isinstance(rec_at, str) or not rec_at.strip():
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} missing valid recorded_at")
+        try:
+            ensure_utc(rec_at)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at: {exc}") from exc
+
+        payload = dict(raw_payload)
+        ev_blobs = payload.pop("_blobs", None)
+        if ev_blobs is not None:
+            if not isinstance(ev_blobs, dict):
+                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid _blobs")
+            for b_sha, b_content in ev_blobs.items():
+                if not isinstance(b_sha, str) or not isinstance(b_content, str):
+                    raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has non-string _blobs entry")
+                if sha256_text(b_content) != b_sha:
+                    raise HTTPException(status_code=400, detail=f"Event {ev_id!r} blob hash mismatch for {b_sha}")
+
+        expected_id = compute_event_id(kind, payload)
+        if ev_id != expected_id:
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} failed event_id hash verification")
+
+        model = PAYLOAD_MODELS.get(kind)
+        if model is not None:
+            try:
+                model.model_validate(payload)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} failed schema validation: {exc}") from exc
+
+        if kind == EventKind.TOMBSTONE and payload.get("episode_id"):
+            tombstoned.add(str(payload["episode_id"]))
+
+        out_payload = dict(payload)
+        if ev_blobs:
+            out_payload["_blobs"] = dict(ev_blobs)
+        validated.append({**raw_ev, "payload": out_payload})
+
+    if tombstoned:
+        for ev in validated:
+            pl = ev["payload"]
+            kind_str = str(ev.get("kind") or "")
+            ep_ref = str(ev.get("event_id") or "") if kind_str == EventKind.EPISODE.value else str(pl.get("episode_id") or "")
+            if ep_ref in tombstoned:
+                pl.pop("_blobs", None)
+    return validated
+
+
+def _redact_cloud_events(events: list[dict[str, Any]], extra_tombstoned: set[str] | None = None) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    tombstoned: set[str] = set(extra_tombstoned or ())
+    for ev in events:
+        pl = dict(ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"]))
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value and pl.get("episode_id"):
+            tombstoned.add(str(pl["episode_id"]))
+        normalized.append({**ev, "payload": pl})
+
+    redacted = redact_tombstoned(normalized)
+    if not tombstoned:
+        return redacted
+    out: list[dict[str, Any]] = []
+    for ev in redacted:
+        pl = dict(ev.get("payload") or {})
+        kind_str = str(ev.get("kind") or "")
+        ep_ref = str(ev.get("event_id") or "") if kind_str == EventKind.EPISODE.value else str(pl.get("episode_id") or "")
+        if ep_ref in tombstoned:
+            pl.pop("_blobs", None)
+            if kind_str == EventKind.EPISODE.value and "raw_text" in pl:
+                pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
+            elif kind_str == EventKind.CLAIM.value and "quote" in pl:
+                pl["quote"] = "[REDACTED BY TOMBSTONE]"
+        out.append({**ev, "payload": pl})
+    return out
+
+
 @app.post("/v1/push")
 def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
-    inserted = _cloud.upsert_events(user["id"], req.events)
+    validated = _validate_and_sanitize_push_events(req.events)
+    inserted = _cloud.upsert_events(user["id"], validated)
     return {"ok": True, "accepted": inserted, "total_received": len(req.events)}
 
 
@@ -181,7 +287,17 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
 def v1_pull(since: str | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
     events = _cloud.fetch_events(user["id"], since_iso=since)
-    return {"events": events, "count": len(events)}
+    extra_tombstoned: set[str] = set()
+    if since and events:
+        # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes.
+        all_events = _cloud.fetch_events(user["id"])
+        for ev in all_events:
+            if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
+                pl = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
+                if pl.get("episode_id"):
+                    extra_tombstoned.add(str(pl["episode_id"]))
+    safe_events = _redact_cloud_events(events, extra_tombstoned=extra_tombstoned)
+    return {"events": safe_events, "count": len(safe_events)}
 
 
 @app.get("/api/overview")

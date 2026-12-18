@@ -85,7 +85,12 @@ def write_cloud_credentials(
         payload["last_sync_at"] = last_sync_at
     elif existing.get("last_sync_at"):
         payload["last_sync_at"] = existing["last_sync_at"]
-    p.write_text(json.dumps(payload, indent=2) + "\n", "utf-8")
+    raw_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, raw_bytes)
+    finally:
+        os.close(fd)
     try:
         os.chmod(p, 0o600)
     except OSError:
@@ -196,22 +201,33 @@ def sync_via_http(
         rows = mm.store.conn.execute(
             "SELECT event_id, kind, payload, agent_id, recorded_at, origin FROM events ORDER BY seq ASC"
         ).fetchall()
-        local_events = []
+        tombstoned_episodes: set[str] = set()
+        parsed_local: list[tuple[object, dict]] = []
         for r in rows:
             pl = json.loads(r["payload"]) if isinstance(r["payload"], str) else dict(r["payload"])
+            if str(r["kind"]) == "TOMBSTONE" and pl.get("episode_id"):
+                tombstoned_episodes.add(str(pl["episode_id"]))
+            parsed_local.append((r, pl))
+
+        local_events = []
+        for r, pl in parsed_local:
+            kind_str = str(r["kind"])
+            ep_ref = str(r["event_id"]) if kind_str == "EPISODE" else str(pl.get("episode_id") or "")
+            pl.pop("_blobs", None)
             ev_blobs: dict[str, str] = {}
-            for sha_key in ("content_sha256", "quote_sha256"):
-                sha = pl.get(sha_key)
-                if sha:
-                    btxt = mm.store.get_blob(str(sha))
-                    if btxt is not None:
-                        ev_blobs[str(sha)] = btxt
+            if ep_ref not in tombstoned_episodes:
+                for sha_key in ("content_sha256", "quote_sha256"):
+                    sha = pl.get(sha_key)
+                    if sha:
+                        btxt = mm.store.get_blob(str(sha))
+                        if btxt is not None:
+                            ev_blobs[str(sha)] = btxt
             if ev_blobs:
                 pl["_blobs"] = ev_blobs
             local_events.append(
                 {
                     "event_id": str(r["event_id"]),
-                    "kind": str(r["kind"]),
+                    "kind": kind_str,
                     "payload": pl,
                     "agent_id": str(r["agent_id"] or "local"),
                     "recorded_at": str(r["recorded_at"]),
@@ -246,6 +262,15 @@ def sync_via_http(
             pull_resp = json.loads(r.read().decode("utf-8", "replace"))
         remote_events = pull_resp.get("events") or []
 
+        pulled_tombstones: set[str] = set()
+        for ev in remote_events:
+            if str(ev.get("kind") or "") == "TOMBSTONE":
+                pl_t = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
+                if pl_t.get("episode_id"):
+                    ep_t = str(pl_t["episode_id"])
+                    pulled_tombstones.add(ep_t)
+                    tombstoned_episodes.add(ep_t)
+
         existing_ids = {ev["event_id"] for ev in local_events}
         pulled = 0
         for ev in remote_events:
@@ -254,17 +279,23 @@ def sync_via_http(
                 continue
             pl = dict(ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"]))
             ev_blobs = pl.pop("_blobs", None)
+            kind_str = str(ev["kind"])
+            ep_ref = eid if kind_str == "EPISODE" else str(pl.get("episode_id") or "")
+            safe_blobs = ev_blobs if isinstance(ev_blobs, dict) and ep_ref not in tombstoned_episodes else None
             mm.store.append_event(
                 preserve_event_id=eid,
-                kind=str(ev["kind"]),
+                kind=kind_str,
                 payload=pl,
                 agent_id=str(ev.get("agent_id") or "sync"),
                 recorded_at=str(ev["recorded_at"]),
                 origin=str(ev.get("origin") or "cloud"),
-                blobs=ev_blobs if isinstance(ev_blobs, dict) else None,
+                blobs=safe_blobs,
             )
             existing_ids.add(eid)
             pulled += 1
+        for ep_id in pulled_tombstones:
+            mm.store.delete_blobs_for_episode(ep_id)
+            mm.store.delete_fts_for_episode(ep_id)
         if pulled > 0:
             mm.replay()
 

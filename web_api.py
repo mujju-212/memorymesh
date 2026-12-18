@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import dataclasses
 import html
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, FastAPI, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,7 +18,7 @@ from memorymesh.capture.scrub import scrub_secrets
 from memorymesh.codegraph.store import CodeGraphStore
 from memorymesh.context.builder import build_context
 from memorymesh.core.engine import MemoryMesh
-from memorymesh.core.events import EventKind, EventType, EvidenceBasis, Role, SourceClass
+from memorymesh.core.events import EventKind, EventType, EvidenceBasis, Role, SourceClass, ensure_utc
 from memorymesh.core.graph_analytics import analyze_graph
 from memorymesh.core.replay import replay_store
 from memorymesh.llm import chat_completion, is_llm_configured
@@ -240,12 +241,24 @@ def create_web_router(
     auth_guard: Callable[[str | None, str | None], str] | None = None,
 ) -> APIRouter:
     """Create `/api/*` endpoints over MemoryMesh core, codegraph, hybrid search, and verify."""
-    router = APIRouter(prefix="/api", tags=["web-ui"])
-
     def _guard_write(authorization: str | None, x_agent_id: str | None) -> str:
         if auth_guard is not None:
             return auth_guard(authorization, x_agent_id)
         return x_agent_id or "web-ui"
+
+    def _require_auth(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> str | None:
+        if auth_guard is None:
+            return None
+        path = request.url.path.rstrip("/")
+        if path in {"/api/mode", "/api/health", "/api/overview"}:
+            return None
+        return auth_guard(authorization, x_agent_id)
+
+    router = APIRouter(prefix="/api", tags=["web-ui"], dependencies=[Depends(_require_auth)])
 
     def _projects() -> tuple[Workspace | None, list[Any]]:
         if not _is_file_db(db_path):
@@ -315,24 +328,24 @@ def create_web_router(
         for f in facts:
             st = str(f.get("status", "UNKNOWN"))
             status_counts[st] = status_counts.get(st, 0) + 1
-        events_count = mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-
         code_nodes = 0
         code_edges = 0
         vec_count = 0
-        if _is_file_db(db_path):
-            conn = mm.store.conn
-            for tbl, target in (("ws_code_nodes", "n"), ("ws_code_edges", "e"), ("ws_claim_vec", "v")):
-                try:
-                    val = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
-                    if target == "n":
-                        code_nodes = val
-                    elif target == "e":
-                        code_edges = val
-                    else:
-                        vec_count = val
-                except Exception:
-                    pass
+        with mm.store._write_lock:
+            events_count = mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            if _is_file_db(db_path):
+                conn = mm.store.conn
+                for tbl, target in (("ws_code_nodes", "n"), ("ws_code_edges", "e"), ("ws_claim_vec", "v")):
+                    try:
+                        val = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+                        if target == "n":
+                            code_nodes = val
+                        elif target == "e":
+                            code_edges = val
+                        else:
+                            vec_count = val
+                    except Exception:
+                        pass
 
         return {
             "workspace_id": ws.workspace_id if ws else None,
@@ -368,19 +381,28 @@ def create_web_router(
         as_of: str | None = None,
         subject: str | None = None,
     ) -> dict[str, Any]:
+        if as_of and as_of.strip():
+            try:
+                ensure_utc(as_of.strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid as_of timestamp: {exc}") from exc
+
         ws, entries = _projects()
         pid = project or (entries[0].project_id if len(entries) == 1 else None)
 
         mem_bundle: dict[str, Any] = {"nodes": [], "edges": [], "communities": [], "god_nodes": [], "summary": {}}
         if kind in {"memory", "unified"}:
-            raw_bundle = analyze_graph(
-                mm.store,
-                as_of=as_of.strip() if as_of else None,
-                layer="all",
-                include_historical=include_historical,
-                subject=subject.strip() if subject else None,
-                entity_resolver=mm._entity_resolver,
-            )
+            try:
+                raw_bundle = analyze_graph(
+                    mm.store,
+                    as_of=as_of.strip() if as_of else None,
+                    layer="all",
+                    include_historical=include_historical,
+                    subject=subject.strip() if subject else None,
+                    entity_resolver=mm._entity_resolver,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid timestamp: {exc}") from exc
             raw_meta = raw_bundle.get("_nodes_meta", {})
             raw_deg = raw_bundle.get("_degrees", {})
             mem_nodes: list[dict[str, Any]] = []
@@ -687,8 +709,18 @@ def create_web_router(
         known_at: str | None = None,
         limit: int = Query(default=250, ge=1, le=2000),
     ) -> dict[str, Any]:
+        parsed_as_of = None
+        if as_of and as_of.strip():
+            try:
+                parsed_as_of = ensure_utc(as_of.strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid as_of timestamp: {exc}") from exc
         if known_at and known_at.strip():
-            rep = replay_store(mm.store, mm.cfg, known_at=known_at.strip(), persist=False)
+            try:
+                ensure_utc(known_at.strip())
+                rep = replay_store(mm.store, mm.cfg, known_at=known_at.strip(), persist=False)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid known_at timestamp: {exc}") from exc
             facts = [
                 {
                     "fact_id": f.fact_id,
@@ -728,13 +760,10 @@ def create_web_router(
                 allowed_st = {s.strip().upper() for s in status.split(",") if s.strip()}
                 if str(f.get("status", "")).upper() not in allowed_st:
                     continue
-            if as_of and as_of.strip():
-                from memorymesh.core.events import ensure_utc
-
-                as_dt = ensure_utc(as_of.strip())
+            if parsed_as_of is not None:
                 vf = ensure_utc(f["valid_from"])
                 vt = ensure_utc(f["valid_to"]) if f.get("valid_to") else None
-                if not (vf <= as_dt and (vt is None or as_dt < vt)):
+                if not (vf <= parsed_as_of and (vt is None or parsed_as_of < vt)):
                     continue
             ce = claim_events.get(str(f["fact_id"]))
             quote = ""
@@ -1077,13 +1106,14 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
         try:
             return mm.resolve_dispute(
                 winner_claim_id=req.winner_claim_id,
                 loser_claim_ids=req.loser_claim_ids,
                 reason=req.reason,
-                resolver_agent_id=req.agent_id,
+                resolver_agent_id=acting_agent,
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1094,7 +1124,8 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
         scrubber = load_scrubber()
         clean_quote = scrub_secrets(scrubber(req.quote))
         clean_value = scrub_secrets(scrubber(req.value))
@@ -1106,10 +1137,10 @@ def create_web_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        if not mm.trust_engine.is_source_class_allowed(req.agent_id, sc):
+        if not mm.trust_engine.is_source_class_allowed(acting_agent, sc):
             raise HTTPException(
                 status_code=403,
-                detail=f"Agent {req.agent_id!r} cannot assert source_class {sc.value!r}",
+                detail=f"Agent {acting_agent!r} cannot assert source_class {sc.value!r}",
             )
 
         ws, entries = _projects()
@@ -1141,7 +1172,7 @@ def create_web_router(
             quote=clean_quote,
             source_id=req.source_id,
             source_class=sc,
-            agent_id=req.agent_id,
+            agent_id=acting_agent,
             role=role,
             context=req.context,
             valid_from=req.valid_from or None,
@@ -1161,9 +1192,10 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
         try:
-            return mm.retract_episode(req.episode_id, reason=req.reason, retracted_by=req.agent_id)
+            return mm.retract_episode(req.episode_id, reason=req.reason, retracted_by=acting_agent)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1173,9 +1205,10 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
         try:
-            return mm.forget_episode(req.episode_id, reason=req.reason, redacted_by=req.agent_id)
+            return mm.forget_episode(req.episode_id, reason=req.reason, redacted_by=acting_agent)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1394,7 +1427,9 @@ def create_web_router(
         claim_quotes: dict[str, tuple[str | None, str | None, str | None]] = {}
         try:
             import json as _j
-            for row in mm.store.conn.execute("SELECT event_id, payload FROM events WHERE kind='CLAIM'").fetchall():
+            with mm.store._write_lock:
+                claim_rows = mm.store.conn.execute("SELECT event_id, payload FROM events WHERE kind='CLAIM'").fetchall()
+            for row in claim_rows:
                 pl = _j.loads(row["payload"])
                 cid = pl.get("claim_id") or row["event_id"]
                 qtxt = pl.get("quote")
@@ -1655,14 +1690,15 @@ def create_web_router(
 
                 for proj_entry in target_projects:
                     pid_code = proj_entry.project_id
-                    c_nodes = conn.execute(
-                        "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=?",
-                        (pid_code,),
-                    ).fetchall()
-                    c_edges = conn.execute(
-                        "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=?",
-                        (pid_code,),
-                    ).fetchall()
+                    with mm.store._write_lock:
+                        c_nodes = conn.execute(
+                            "SELECT node_id, kind, path, name, lang FROM ws_code_nodes WHERE project_id=?",
+                            (pid_code,),
+                        ).fetchall()
+                        c_edges = conn.execute(
+                            "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=?",
+                            (pid_code,),
+                        ).fetchall()
                     if not c_nodes:
                         continue
 
@@ -2223,7 +2259,8 @@ def create_web_router(
         from memorymesh.core.events import iso_utc
         from datetime import datetime, timezone
 
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
         raw = req.text.strip()
         if not raw:
             raise HTTPException(status_code=400, detail="Input text cannot be empty")
@@ -2258,7 +2295,7 @@ def create_web_router(
             tmp.write("\n".join(jsonl_lines) + "\n")
             tmp_path = Path(tmp.name)
         try:
-            res = ingest_transcript(mm, tmp_path, agent_id=req.agent_id, llm_fn=llm_fn, occurred_at=occ)
+            res = ingest_transcript(mm, tmp_path, agent_id=acting_agent, llm_fn=llm_fn, occurred_at=occ)
         finally:
             tmp_path.unlink(missing_ok=True)
         return res
@@ -2275,7 +2312,8 @@ def create_web_router(
         from memorymesh.scan.runner import scan_project
         from memorymesh.workspace import _write_project
 
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        _ = authed_agent
         repo_ref = (req.repo_url or "").strip() or req.path.strip()
         if req.repo_url or (not _is_file_db(db_path) and looks_like_github_repo(repo_ref)):
             try:
@@ -2308,6 +2346,23 @@ def create_web_router(
                 inside_ws = True
             except ValueError:
                 inside_ws = False
+
+        allowed_base: Path | None = None
+        if os.environ.get("MEMORYMESH_ALLOWED_ROOT"):
+            allowed_base = Path(os.environ["MEMORYMESH_ALLOWED_ROOT"]).expanduser().resolve()
+        elif ws is not None and (auth_guard is not None or not _is_global_home_ws(ws)):
+            allowed_base = ws.root.resolve()
+        elif auth_guard is not None and effective_db is not None:
+            allowed_base = Path(effective_db).resolve().parent
+
+        if allowed_base is not None:
+            try:
+                repo_path.relative_to(allowed_base)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Project path must be inside the configured workspace root",
+                ) from exc
 
         try:
             display_name = (req.name or "").strip() or repo_path.name
@@ -2421,7 +2476,8 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        _ = authed_agent
         try:
             res = mm.register_alias(req.canonical.strip(), req.alias.strip())
             mm.replay()
@@ -2435,7 +2491,8 @@ def create_web_router(
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _guard_write(authorization, x_agent_id)
+        authed_agent = _guard_write(authorization, x_agent_id)
+        _ = authed_agent
         try:
             res = mm.promote_predicate(req.name.strip(), cardinality=req.cardinality, value_type=req.value_type)
             mm.replay()
@@ -2519,10 +2576,12 @@ def create_web_router(
     ) -> dict[str, Any]:
         import json as _j
 
+        scan_limit = min(max(limit * 20, 2000), 10000)
         with mm.store._write_lock:
             if project:
                 rows = mm.store.conn.execute(
-                    "SELECT event_id, kind, payload, agent_id, recorded_at FROM events ORDER BY seq DESC"
+                    "SELECT event_id, kind, payload, agent_id, recorded_at FROM events ORDER BY seq DESC LIMIT ?",
+                    (scan_limit,),
                 ).fetchall()
             else:
                 rows = mm.store.conn.execute(
@@ -2616,19 +2675,20 @@ def create_web_router(
 
 
     def _ensure_local_tokens_table() -> None:
-        mm.store.conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS mm_local_tokens (
-                id TEXT PRIMARY KEY,
-                label TEXT NOT NULL,
-                token_hash TEXT NOT NULL,
-                token_prefix TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                last_used_at TEXT
+        with mm.store._write_lock:
+            mm.store.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mm_local_tokens (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    token_hash TEXT NOT NULL,
+                    token_prefix TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT
+                )
+                """
             )
-            """
-        )
-        mm.store.conn.commit()
+            mm.store.conn.commit()
 
     @router.get("/mode")
     def api_mode() -> dict[str, Any]:
@@ -2643,9 +2703,10 @@ def create_web_router(
     @router.get("/tokens")
     def api_list_tokens() -> dict[str, Any]:
         _ensure_local_tokens_table()
-        rows = mm.store.conn.execute(
-            "SELECT id, label, token_prefix, created_at, last_used_at FROM mm_local_tokens ORDER BY created_at DESC"
-        ).fetchall()
+        with mm.store._write_lock:
+            rows = mm.store.conn.execute(
+                "SELECT id, label, token_prefix, created_at, last_used_at FROM mm_local_tokens ORDER BY created_at DESC"
+            ).fetchall()
         return {
             "tokens": [
                 {
@@ -2669,11 +2730,12 @@ def create_web_router(
         raw_token, prefix, tok_hash = generate_sync_token()
         tid = str(_uuid.uuid4())
         now = _dt.now(_tz.utc).isoformat()
-        mm.store.conn.execute(
-            "INSERT INTO mm_local_tokens (id, label, token_hash, token_prefix, created_at) VALUES (?, ?, ?, ?, ?)",
-            (tid, body.label.strip() or "My Laptop", tok_hash, prefix, now),
-        )
-        mm.store.conn.commit()
+        with mm.store._write_lock:
+            mm.store.conn.execute(
+                "INSERT INTO mm_local_tokens (id, label, token_hash, token_prefix, created_at) VALUES (?, ?, ?, ?, ?)",
+                (tid, body.label.strip() or "My Laptop", tok_hash, prefix, now),
+            )
+            mm.store.conn.commit()
         return {
             "id": tid,
             "label": body.label.strip() or "My Laptop",
@@ -2685,9 +2747,11 @@ def create_web_router(
     @router.delete("/tokens/{token_id}")
     def api_revoke_token(token_id: str) -> dict[str, Any]:
         _ensure_local_tokens_table()
-        cur = mm.store.conn.execute("DELETE FROM mm_local_tokens WHERE id = ?", (token_id,))
-        mm.store.conn.commit()
-        if cur.rowcount == 0:
+        with mm.store._write_lock:
+            cur = mm.store.conn.execute("DELETE FROM mm_local_tokens WHERE id = ?", (token_id,))
+            mm.store.conn.commit()
+            rc = cur.rowcount
+        if rc == 0:
             raise HTTPException(status_code=404, detail="Token not found")
         return {"ok": True, "revoked": token_id}
 
@@ -2709,13 +2773,21 @@ def create_web_router(
         max_hops: int = Query(default=3, ge=1, le=5),
         as_of: str | None = None,
     ) -> dict[str, Any]:
-        paths = mm.traverse(
-            start,
-            target_predicate=predicate,
-            direction=direction,
-            max_hops=max_hops,
-            as_of=as_of,
-        )
+        if as_of and as_of.strip():
+            try:
+                ensure_utc(as_of.strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid as_of timestamp: {exc}") from exc
+        try:
+            paths = mm.traverse(
+                start,
+                target_predicate=predicate,
+                direction=direction,
+                max_hops=max_hops,
+                as_of=as_of,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"start": start, "direction": direction, "total": len(paths), "paths": paths}
 
     return router

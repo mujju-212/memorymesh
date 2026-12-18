@@ -8,7 +8,8 @@ import httpx
 
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventKind, iso_utc
-from memorymesh.sync.hub import redact_tombstoned
+from memorymesh.core.hashing import compute_event_id, sha256_text
+from memorymesh.sync.hub import REDACTED, redact_tombstoned
 
 
 class SyncClient:
@@ -214,51 +215,92 @@ class SyncClient:
             if isinstance(pulled_blobs, dict)
             else {}
         )
-        if safe_blobs:
-            self.mm.store.put_blobs(safe_blobs)
+        # Verify all pulled blob digests and event_id hashes before mutating local state.
+        for b_sha, b_content in safe_blobs.items():
+            if not isinstance(b_sha, str) or not isinstance(b_content, str) or sha256_text(b_content) != b_sha:
+                raise ValueError(f"Pulled blob hash mismatch for {b_sha!r}")
 
-        new_count = 0
+        validated_events: list[tuple[EventKind, dict[str, Any], dict[str, Any]]] = []
         for raw_ev in pulled_events:
             kind_enum = EventKind(raw_ev["kind"])
             payload = raw_ev["payload"]
-            ev_blobs: dict[str, str] = {}
-            if kind_enum == EventKind.EPISODE and raw_ev["event_id"] not in tombstoned_episodes:
-                c_sha = payload.get("content_sha256")
-                if c_sha and c_sha in safe_blobs:
-                    ev_blobs[c_sha] = safe_blobs[c_sha]
-            elif kind_enum == EventKind.CLAIM and str(payload.get("episode_id", "")) not in tombstoned_episodes:
-                q_sha = payload.get("quote_sha256")
-                if q_sha and q_sha in safe_blobs:
-                    ev_blobs[q_sha] = safe_blobs[q_sha]
-
-            _, is_dup = self.mm.store.append_event(
-                kind=kind_enum,
-                payload=payload,
-                agent_id=raw_ev["agent_id"],
-                recorded_at=raw_ev["recorded_at"],
-                origin=f"hub:{self.hub_url}",
-                blobs=ev_blobs or None,
-                preserve_event_id=raw_ev["event_id"],
+            if not isinstance(payload, dict):
+                raise ValueError(f"Pulled event {raw_ev.get('event_id')!r} has non-dict payload")
+            is_redacted_tombstone = (
+                (
+                    kind_enum == EventKind.EPISODE
+                    and raw_ev.get("event_id") in tombstoned_episodes
+                    and payload.get("raw_text") == REDACTED
+                )
+                or (
+                    kind_enum == EventKind.CLAIM
+                    and str(payload.get("episode_id", "")) in tombstoned_episodes
+                    and payload.get("quote") == REDACTED
+                )
             )
-            self.mm.store.conn.execute(
-                "INSERT OR IGNORE INTO pushed_events(hub_url, event_id) VALUES (?, ?)",
-                (self.hub_url, raw_ev["event_id"]),
-            )
-            if not is_dup:
-                new_count += 1
+            if not is_redacted_tombstone:
+                expected_id = compute_event_id(kind_enum, payload)
+                if raw_ev["event_id"] != expected_id:
+                    raise ValueError(
+                        f"Pulled event hash mismatch: expected {expected_id}, got {raw_ev['event_id']}"
+                    )
+            validated_events.append((kind_enum, payload, raw_ev))
 
-        self.mm.store.conn.commit()
+        latest = int(data.get("latest_seq", since))
+        new_count = 0
+        with self.mm.store._write_lock:
+            self.mm.store.conn.execute("BEGIN IMMEDIATE")
+            try:
+                if safe_blobs:
+                    self.mm.store._put_blobs_locked(safe_blobs)
 
-        for ep_id in pulled_tombstones:
-            self.mm.store.delete_blobs_for_episode(ep_id)
-            self.mm.store.delete_fts_for_episode(ep_id)
+                for kind_enum, payload, raw_ev in validated_events:
+                    ev_blobs: dict[str, str] = {}
+                    if kind_enum == EventKind.EPISODE and raw_ev["event_id"] not in tombstoned_episodes:
+                        c_sha = payload.get("content_sha256")
+                        if c_sha and c_sha in safe_blobs:
+                            ev_blobs[c_sha] = safe_blobs[c_sha]
+                    elif kind_enum == EventKind.CLAIM and str(payload.get("episode_id", "")) not in tombstoned_episodes:
+                        q_sha = payload.get("quote_sha256")
+                        if q_sha and q_sha in safe_blobs:
+                            ev_blobs[q_sha] = safe_blobs[q_sha]
+
+                    _, is_dup = self.mm.store.append_event(
+                        kind=kind_enum,
+                        payload=payload,
+                        agent_id=raw_ev["agent_id"],
+                        recorded_at=raw_ev["recorded_at"],
+                        origin=f"hub:{self.hub_url}",
+                        blobs=ev_blobs or None,
+                        preserve_event_id=raw_ev["event_id"],
+                    )
+                    self.mm.store.conn.execute(
+                        "INSERT OR IGNORE INTO pushed_events(hub_url, event_id) VALUES (?, ?)",
+                        (self.hub_url, raw_ev["event_id"]),
+                    )
+                    if not is_dup:
+                        new_count += 1
+
+                for ep_id in pulled_tombstones:
+                    self.mm.store.delete_blobs_for_episode(ep_id)
+                    self.mm.store.delete_fts_for_episode(ep_id)
+
+                if latest > since:
+                    self.mm.store.conn.execute(
+                        """
+                        INSERT INTO sync_state(hub_url, last_pulled_seq) VALUES (?, ?)
+                        ON CONFLICT(hub_url) DO UPDATE SET last_pulled_seq = excluded.last_pulled_seq
+                        """,
+                        (self.hub_url, latest),
+                    )
+                self.mm.store.conn.commit()
+            except Exception:
+                if self.mm.store.conn.in_transaction:
+                    self.mm.store.conn.rollback()
+                raise
 
         if new_count > 0:
             self.mm.replay()
-
-        latest = int(data.get("latest_seq", since))
-        if latest > since:
-            self._set_last_pulled_seq(latest)
 
         return {
             "pulled_total": len(pulled_events),

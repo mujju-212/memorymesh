@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 
 
 def hash_token(raw_token: str) -> str:
@@ -32,7 +33,7 @@ class SupabaseCloudStore:
     ) -> None:
         self.url = (url or os.environ.get("SUPABASE_URL") or "").rstrip("/")
         self.service_role_key = service_role_key or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
-        self.anon_key = anon_key or os.environ.get("SUPABASE_ANON_KEY") or self.service_role_key
+        self.anon_key = anon_key or os.environ.get("SUPABASE_ANON_KEY") or ""
         self.timeout = timeout
 
     @property
@@ -51,11 +52,14 @@ class SupabaseCloudStore:
         """Verify a Supabase user access JWT and return {'id', 'email'} or None."""
         if not self.configured or not jwt_token:
             return None
-        r = httpx.get(
-            f"{self.url}/auth/v1/user",
-            headers={"apikey": self.anon_key, "Authorization": f"Bearer {jwt_token}"},
-            timeout=self.timeout,
-        )
+        try:
+            r = httpx.get(
+                f"{self.url}/auth/v1/user",
+                headers={"apikey": self.anon_key or self.service_role_key, "Authorization": f"Bearer {jwt_token}"},
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=503, detail=f"Auth backend unavailable: {exc}") from exc
         if r.status_code != 200:
             return None
         data = r.json()
@@ -66,12 +70,15 @@ class SupabaseCloudStore:
         if not self.configured or not raw_token.startswith("mm_tok_"):
             return None
         th = hash_token(raw_token)
-        r = httpx.get(
-            f"{self.url}/rest/v1/mm_tokens",
-            headers=self._admin_headers(),
-            params={"token_hash": f"eq.{th}", "revoked_at": "is.null", "select": "id,user_id,label"},
-            timeout=self.timeout,
-        )
+        try:
+            r = httpx.get(
+                f"{self.url}/rest/v1/mm_tokens",
+                headers=self._admin_headers(),
+                params={"token_hash": f"eq.{th}", "revoked_at": "is.null", "select": "id,user_id,label"},
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=503, detail=f"Auth backend unavailable: {exc}") from exc
         if r.status_code != 200:
             return None
         rows = r.json()
@@ -132,7 +139,12 @@ class SupabaseCloudStore:
             json={"revoked_at": datetime.now(timezone.utc).isoformat()},
             timeout=self.timeout,
         )
-        return r.status_code in (200, 204)
+        if r.status_code == 200:
+            try:
+                return bool(r.json())
+            except ValueError:
+                return False
+        return r.status_code == 204
 
     def fetch_events(self, user_id: str, since_iso: str | None = None, page_size: int = 1000) -> list[dict[str, Any]]:
         """Fetch all user events from Supabase PostgREST with offset pagination."""

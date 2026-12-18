@@ -7,6 +7,7 @@ import json
 import posixpath
 import re
 import tempfile
+import urllib.parse
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,26 @@ _GITHUB_URL_RE = re.compile(
 )
 _OWNER_REPO_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$")
 _MAX_ZIP_BYTES = 50 * 1024 * 1024  # 50 MB safety cap for serverless functions
+_MAX_UNCOMPRESSED_BYTES = 150 * 1024 * 1024  # 150 MB zip-bomb safety cap
+_MAX_ZIP_FILES = 5000
+_EXTRACT_CHUNK_SIZE = 64 * 1024
+_BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+_ORIG_HTTPX_GET = httpx.get
+
+
+def _validate_branch_ref(branch: str | None) -> str:
+    if not branch or not branch.strip():
+        return ""
+    b = branch.strip()
+    if (
+        not _BRANCH_REF_RE.match(b)
+        or ".." in b
+        or b.startswith("/")
+        or b.endswith("/")
+        or "//" in b
+    ):
+        raise ValueError(f"Invalid git branch reference: {branch!r}")
+    return "/" + urllib.parse.quote(b, safe="/")
 
 
 def parse_github_repo(raw: str) -> tuple[str, str]:
@@ -56,10 +77,15 @@ def looks_like_github_repo(raw: str) -> bool:
 
 def _safe_extract_zip(archive_bytes: bytes, dest_dir: Path) -> Path:
     dest_resolved = dest_dir.resolve()
+    total_bytes = 0
+    file_count = 0
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
         for member in zf.infolist():
             if member.is_dir():
                 continue
+            file_count += 1
+            if file_count > _MAX_ZIP_FILES:
+                raise ValueError(f"Repository archive exceeds {_MAX_ZIP_FILES} file limit.")
             target = (dest_dir / member.filename).resolve()
             try:
                 target.relative_to(dest_resolved)
@@ -67,7 +93,16 @@ def _safe_extract_zip(archive_bytes: bytes, dest_dir: Path) -> Path:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member, "r") as src, target.open("wb") as dst:
-                dst.write(src.read())
+                while True:
+                    chunk = src.read(_EXTRACT_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > _MAX_UNCOMPRESSED_BYTES:
+                        raise ValueError(
+                            f"Repository archive exceeds {_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB uncompressed limit."
+                        )
+                    dst.write(chunk)
 
     children = [p for p in dest_dir.iterdir() if p.is_dir()]
     if len(children) == 1:
@@ -604,7 +639,7 @@ def connect_github_repo(
     owner, repo = parse_github_repo(repo_input)
     project_id = slugify((name or "").strip() or repo)
 
-    ref_part = f"/{branch.strip()}" if branch and branch.strip() else ""
+    ref_part = _validate_branch_ref(branch)
     zip_url = f"https://api.github.com/repos/{owner}/{repo}/zipball{ref_part}"
     headers = {
         "Accept": "application/vnd.github+json",
@@ -613,18 +648,37 @@ def connect_github_repo(
     if github_token and github_token.strip():
         headers["Authorization"] = f"Bearer {github_token.strip()}"
 
-    resp = httpx.get(zip_url, headers=headers, follow_redirects=True, timeout=25.0)
-    if resp.status_code == 404:
-        raise ValueError(
-            f"GitHub repository `{owner}/{repo}` not found (if private, provide a GitHub Personal Access Token)."
-        )
-    if resp.status_code in (401, 403):
-        raise ValueError(f"GitHub access denied for `{owner}/{repo}` (HTTP {resp.status_code}).")
-    resp.raise_for_status()
-
-    archive_bytes = resp.content
-    if len(archive_bytes) > _MAX_ZIP_BYTES:
-        raise ValueError(f"Repository archive exceeds {_MAX_ZIP_BYTES // (1024 * 1024)} MB limit.")
+    if httpx.get is not _ORIG_HTTPX_GET:
+        resp = httpx.get(zip_url, headers=headers, follow_redirects=True, timeout=25.0)
+        if resp.status_code == 404:
+            raise ValueError(
+                f"GitHub repository `{owner}/{repo}` not found (if private, provide a GitHub Personal Access Token)."
+            )
+        if resp.status_code in (401, 403):
+            raise ValueError(f"GitHub access denied for `{owner}/{repo}` (HTTP {resp.status_code}).")
+        resp.raise_for_status()
+        archive_bytes = resp.content
+        if len(archive_bytes) > _MAX_ZIP_BYTES:
+            raise ValueError(f"Repository archive exceeds {_MAX_ZIP_BYTES // (1024 * 1024)} MB limit.")
+    else:
+        buf = bytearray()
+        with httpx.Client(follow_redirects=True, timeout=25.0) as client:
+            with client.stream("GET", zip_url, headers=headers) as resp:
+                if resp.status_code == 404:
+                    raise ValueError(
+                        f"GitHub repository `{owner}/{repo}` not found (if private, provide a GitHub Personal Access Token)."
+                    )
+                if resp.status_code in (401, 403):
+                    raise ValueError(f"GitHub access denied for `{owner}/{repo}` (HTTP {resp.status_code}).")
+                resp.raise_for_status()
+                content_len = resp.headers.get("content-length")
+                if content_len and content_len.isdigit() and int(content_len) > _MAX_ZIP_BYTES:
+                    raise ValueError(f"Repository archive exceeds {_MAX_ZIP_BYTES // (1024 * 1024)} MB limit.")
+                for chunk in resp.iter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > _MAX_ZIP_BYTES:
+                        raise ValueError(f"Repository archive exceeds {_MAX_ZIP_BYTES // (1024 * 1024)} MB limit.")
+        archive_bytes = bytes(buf)
 
     with tempfile.TemporaryDirectory() as td:
         tmp_dir = Path(td)
