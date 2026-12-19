@@ -130,6 +130,7 @@ export const api = {
     includeHistorical?: boolean;
     includeSymbols?: boolean;
     asOf?: string;
+    maxNodes?: number;
   }) =>
     req<GraphResponse>(
       `/api/graph${qs({
@@ -139,6 +140,7 @@ export const api = {
         include_historical: opts.includeHistorical,
         include_symbols: opts.includeSymbols,
         as_of: opts.asOf,
+        max_nodes: opts.maxNodes,
       })}`
     ),
 

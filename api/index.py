@@ -342,6 +342,8 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
     user = _require_user(authorization)
     validated = _validate_and_sanitize_push_events(req.events)
     inserted = _cloud.upsert_events(user["id"], validated)
+    if inserted:
+        _invalidate_user_mesh_cache(user["id"])
     return {"ok": True, "accepted": inserted, "total_received": len(req.events)}
 
 
@@ -365,8 +367,8 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
 @app.get("/api/overview")
 def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
-    mm = _build_user_mesh(user["id"])
-    try:
+    mm = _build_user_mesh(user["id"], use_cache=True)
+    if True:
         facts = mm.store.list_facts()
         by_status: dict[str, int] = {}
         for f in facts:
@@ -387,15 +389,14 @@ def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str
                 "disputes": len(mm.list_disputes().get("disputes", [])),
             },
         }
-    finally:
-        mm.close()
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def cloud_explorer_proxy(path: str, request: Request) -> Response:
     """Serve all Explorer API routes against the authenticated user's replayed Supabase event log."""
     user = _require_user(request.headers.get("authorization"))
-    mm = _build_user_mesh(user["id"])
+    is_read = request.method.upper() == "GET"
+    mm = _build_user_mesh(user["id"], use_cache=is_read)
     try:
         row = mm.store.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()
         before_seq = int(row[0]) if row else 0
@@ -429,6 +430,7 @@ async def cloud_explorer_proxy(path: str, request: Request) -> Response:
 
         if status_code < 400 and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
             _sync_new_events_to_cloud(mm, user["id"], before_seq)
+            _invalidate_user_mesh_cache(user["id"])
 
         resp_headers = {
             k.decode("latin-1"): v.decode("latin-1")
@@ -437,7 +439,8 @@ async def cloud_explorer_proxy(path: str, request: Request) -> Response:
         }
         return Response(content=b"".join(chunks), status_code=status_code, headers=resp_headers)
     finally:
-        mm.close()
+        if not is_read:
+            mm.close()
 
 
 _WEB_STATIC = _REPO_ROOT / "web_static"

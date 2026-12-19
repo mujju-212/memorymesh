@@ -77,6 +77,10 @@ export interface GraphResponse {
   summary: {
     total_nodes: number;
     total_edges: number;
+    returned_nodes?: number;
+    returned_edges?: number;
+    truncated?: boolean;
+    max_nodes?: number;
     memory_nodes: number;
     code_nodes: number;
     disputed_nodes: number;
