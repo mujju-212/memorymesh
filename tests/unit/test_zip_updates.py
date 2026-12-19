@@ -433,12 +433,13 @@ def test_new_cli_and_mcp_tools(tmp_path, capsys):
     diff_out = json.loads(capsys.readouterr().out)
     assert len(diff_out["added"]) == 1
 
-    # Verify MCP server exposes all 24 tools (17 core + 7 workspace) and enforces admin RBAC on admin tools
+    # Verify MCP server exposes all 25 tools (18 core + 7 workspace) and enforces admin RBAC on admin tools
     server, mm = create_mcp_server(db_path=db, agent_id="claude-code@laptop")
     try:
         tools = asyncio.run(server.list_tools())
         names = {t.name for t in tools}
-        assert len(names) == 24
+        assert len(names) == 25
+        assert "verify_draft" in names
         assert {"diff_beliefs", "export_graph", "ask", "promote_predicate", "register_alias", "index_codebase", "graph_insights", "get_context", "project_status", "init_project", "update_project", "project_pending", "impact", "verify_project"}.issubset(names)
 
         exp = _tool_payload(asyncio.run(server.call_tool("export_graph", {"fmt": "mermaid", "subject": "Server A"})))

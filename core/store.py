@@ -326,6 +326,20 @@ class MemoryStore:
                     self.conn.rollback()
                 raise
 
+    def scrub_wal_and_vacuum(self) -> None:
+        """Physically scrub deleted PII bytes from SQLite WAL & freelist pages on file DBs."""
+        if str(self.db_path) == ":memory:":
+            return
+        with self._write_lock:
+            if self.conn.in_transaction:
+                self.conn.commit()
+            try:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.conn.execute("VACUUM")
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
+
     def append_event(
         self,
         kind: EventKind | str,

@@ -59,6 +59,8 @@ import threading
 import time
 from collections import deque
 
+import httpx
+
 _RATE_LIMIT_RPM = max(10, int(os.environ.get("MEMORYMESH_RATE_LIMIT_RPM", "120")))
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[str, deque[float]] = {}
@@ -69,7 +71,45 @@ _MESH_CACHE_TTL_SEC = max(5.0, float(os.environ.get("MEMORYMESH_CLOUD_CACHE_TTL"
 _USER_MESH_CACHE: dict[str, tuple[float, int, int, MemoryMesh]] = {}
 
 
+def _check_distributed_rate_limit(key: str) -> bool | None:
+    """Optional Upstash Redis REST sliding-minute counter for multi-worker serverless deployments.
+
+    Returns True if allowed, False if exceeded, or None when unconfigured/unreachable (fallback to local).
+    """
+    redis_url = (os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
+    redis_tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
+    if not redis_url or not redis_tok:
+        return None
+    bucket_min = int(time.time() // 60)
+    rkey = f"mm:rl:{key}:{bucket_min}"
+    try:
+        resp = httpx.post(
+            f"{redis_url}/pipeline",
+            headers={"Authorization": f"Bearer {redis_tok}", "Content-Type": "application/json"},
+            json=[["INCR", rkey], ["EXPIRE", rkey, 65]],
+            timeout=1.5,
+        )
+        if resp.status_code != 200:
+            return None
+        results = resp.json()
+        if isinstance(results, list) and results and isinstance(results[0], dict):
+            count = int(results[0].get("result") or 0)
+            return count <= _RATE_LIMIT_RPM
+    except Exception:
+        return None
+    return None
+
+
 def _check_rate_limit(key: str) -> None:
+    dist_ok = _check_distributed_rate_limit(key)
+    if dist_ok is False:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded; retry shortly",
+            headers={"Retry-After": "10"},
+        )
+    if dist_ok is True:
+        return
     now = time.monotonic()
     cutoff = now - 60.0
     with _RATE_LOCK:
@@ -205,7 +245,15 @@ def _sync_new_events_to_cloud(mm: MemoryMesh, user_id: str, before_seq: int) -> 
                 "origin": str(r["origin"] or "cloud"),
             }
         )
-    return _cloud.upsert_events(user_id, new_events)
+    tombstoned_eps = {
+        str(ev["payload"]["episode_id"])
+        for ev in new_events
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value and ev["payload"].get("episode_id")
+    }
+    inserted = _cloud.upsert_events(user_id, new_events)
+    if tombstoned_eps:
+        _scrub_cloud_tombstoned_blobs(user_id, tombstoned_eps)
+    return inserted
 
 
 @app.get("/api/mode")
@@ -337,12 +385,53 @@ def _redact_cloud_events(events: list[dict[str, Any]], extra_tombstoned: set[str
     return out
 
 
+def _existing_cloud_tombstones(user_id: str) -> set[str]:
+    fn = getattr(_cloud, "fetch_tombstoned_episodes", None)
+    if callable(fn):
+        return set(fn(user_id))
+    out: set[str] = set()
+    for ev in _cloud.fetch_events(user_id):
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
+            pl = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
+            if pl.get("episode_id"):
+                out.add(str(pl["episode_id"]))
+    return out
+
+
+def _scrub_cloud_tombstoned_blobs(user_id: str, episode_ids: set[str]) -> int:
+    if not episode_ids:
+        return 0
+    fn = getattr(_cloud, "scrub_tombstoned_blobs", None)
+    if callable(fn):
+        return int(fn(user_id, episode_ids))
+    return 0
+
+
 @app.post("/v1/push")
 def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
     validated = _validate_and_sanitize_push_events(req.events)
+    batch_tombstoned = {
+        str(ev["payload"]["episode_id"])
+        for ev in validated
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value and ev["payload"].get("episode_id")
+    }
+    has_content_events = any(
+        str(ev.get("kind") or "") in {EventKind.EPISODE.value, EventKind.CLAIM.value}
+        for ev in validated
+    )
+    if has_content_events:
+        prior_tombstoned = _existing_cloud_tombstones(user["id"])
+        if prior_tombstoned:
+            for ev in validated:
+                pl = ev["payload"]
+                kind_str = str(ev.get("kind") or "")
+                ep_ref = str(ev.get("event_id") or "") if kind_str == EventKind.EPISODE.value else str(pl.get("episode_id") or "")
+                if ep_ref in prior_tombstoned:
+                    pl.pop("_blobs", None)
     inserted = _cloud.upsert_events(user["id"], validated)
-    if inserted:
+    scrubbed = _scrub_cloud_tombstoned_blobs(user["id"], batch_tombstoned) if batch_tombstoned else 0
+    if inserted or scrubbed or batch_tombstoned:
         _invalidate_user_mesh_cache(user["id"])
     return {"ok": True, "accepted": inserted, "total_received": len(req.events)}
 
@@ -353,13 +442,9 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
     events = _cloud.fetch_events(user["id"], since_iso=since)
     extra_tombstoned: set[str] = set()
     if since and events:
-        # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes.
-        all_events = _cloud.fetch_events(user["id"])
-        for ev in all_events:
-            if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
-                pl = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
-                if pl.get("episode_id"):
-                    extra_tombstoned.add(str(pl["episode_id"]))
+        # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes
+        # via the lightweight TOMBSTONE-only query instead of an O(N) full event scan.
+        extra_tombstoned = _existing_cloud_tombstones(user["id"])
     safe_events = _redact_cloud_events(events, extra_tombstoned=extra_tombstoned)
     return {"events": safe_events, "count": len(safe_events)}
 

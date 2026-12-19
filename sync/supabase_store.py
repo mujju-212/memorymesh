@@ -202,3 +202,67 @@ class SupabaseCloudStore:
             r.raise_for_status()
             total_inserted += len(r.json())
         return total_inserted
+
+    def fetch_tombstoned_episodes(self, user_id: str) -> set[str]:
+        """Return all tombstoned episode_ids currently stored for a user."""
+        if not self.configured:
+            return set()
+        r = httpx.get(
+            f"{self.url}/rest/v1/mm_events",
+            headers=self._admin_headers(),
+            params={
+                "user_id": f"eq.{user_id}",
+                "kind": "eq.TOMBSTONE",
+                "select": "payload",
+            },
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        out: set[str] = set()
+        for row in r.json():
+            pl = row.get("payload")
+            if isinstance(pl, dict) and pl.get("episode_id"):
+                out.add(str(pl["episode_id"]))
+        return out
+
+    def scrub_tombstoned_blobs(self, user_id: str, episode_ids: set[str]) -> int:
+        """Physically strip _blobs and inline PII from persisted mm_events rows for tombstoned episodes."""
+        if not self.configured or not episode_ids:
+            return 0
+        rows = self.fetch_events(user_id)
+        scrubbed = 0
+        for ev in rows:
+            kind_str = str(ev.get("kind") or "")
+            pl = dict(ev["payload"] if isinstance(ev["payload"], dict) else {})
+            ep_ref = str(ev.get("event_id") or "") if kind_str == "EPISODE" else str(pl.get("episode_id") or "")
+            if ep_ref not in episode_ids:
+                continue
+            dirty = False
+            if "_blobs" in pl:
+                pl.pop("_blobs", None)
+                dirty = True
+            if kind_str == "EPISODE" and "raw_text" in pl and pl["raw_text"] != "[REDACTED BY TOMBSTONE]":
+                pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
+                dirty = True
+            elif kind_str == "CLAIM":
+                if "quote" in pl and pl["quote"] != "[REDACTED BY TOMBSTONE]":
+                    pl["quote"] = "[REDACTED BY TOMBSTONE]"
+                    dirty = True
+                if "value" in pl and pl["value"] != "[REDACTED BY TOMBSTONE]":
+                    pl["value"] = "[REDACTED BY TOMBSTONE]"
+                    dirty = True
+                if "context" in pl and pl["context"]:
+                    pl.pop("context", None)
+                    dirty = True
+            if not dirty:
+                continue
+            r = httpx.patch(
+                f"{self.url}/rest/v1/mm_events",
+                headers=self._admin_headers(),
+                params={"user_id": f"eq.{user_id}", "event_id": f"eq.{ev['event_id']}"},
+                json={"payload": pl},
+                timeout=self.timeout,
+            )
+            r.raise_for_status()
+            scrubbed += 1
+        return scrubbed

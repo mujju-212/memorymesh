@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,8 @@ def _structured_errors(fn: Any) -> Any:
             return {"error": "io_error", "detail": str(exc)}
         except httpx.HTTPError as exc:
             return {"error": "sync_error", "detail": str(exc)}
+        except (RuntimeError, KeyError, sqlite3.Error) as exc:
+            return {"error": "internal_error", "detail": str(exc)}
 
     return wrapper
 
@@ -221,6 +224,12 @@ def create_mcp_server(
             instructions="Shared event-sourced, conflict-aware memory for AI agents.",
         )
 
+    _UNREGISTERED_ALLOWED_CLASSES = {
+        SourceClass.UNVERIFIED_CHAT,
+        SourceClass.AGENT_INFERRED,
+        SourceClass.EXTERNAL_UNTRUSTED,
+    }
+
     @server.tool(description="Commit a structured factual claim and get the deterministic merge decision.")
     @_structured_errors
     def remember(
@@ -237,16 +246,31 @@ def create_mcp_server(
         event_type: str = "STATE",
         confidence_label: str = "EXTRACTED",
         depends_on: list[dict[str, Any]] | None = None,
+        polarity: bool = True,
         path: str | None = None,
         project: str | None = None,
         level: str | None = None,
     ) -> dict[str, Any]:
+        if level is not None and level not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}, got {level!r}")
+        sc = SourceClass(source_class)
+        ev_type = EventType(event_type)
+        ext_label = ExtractionLabel(confidence_label)
+        ev_basis = EvidenceBasis(evidence_basis)
+
         require_ws = bool(project is not None or level is not None)
         target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
-        sc = SourceClass(source_class)
         suspicious_hits = detect_injections(f"{quote}\n{value}\n{subject}")
         if suspicious_hits:
             sc = SourceClass.EXTERNAL_UNTRUSTED
+        is_registered = resolved_agent in target_mm.trust_engine._agents_cfg
+        if not is_registered and sc not in _UNREGISTERED_ALLOWED_CLASSES:
+            return {
+                "error": "source_class_not_allowed",
+                "agent_id": resolved_agent,
+                "source_class": sc.value,
+                "detail": "Unregistered agent_id cannot write authoritative or verified source classes",
+            }
         if not target_mm.trust_engine.is_source_class_allowed(resolved_agent, sc):
             return {
                 "error": "source_class_not_allowed",
@@ -295,10 +319,11 @@ def create_mcp_server(
             context=context,
             valid_from=valid_from,
             valid_to=valid_to,
-            event_type=EventType(event_type),
-            extraction_label=ExtractionLabel(confidence_label),
-            evidence_basis=EvidenceBasis(evidence_basis),
+            event_type=ev_type,
+            extraction_label=ext_label,
+            evidence_basis=ev_basis,
             depends_on=depends_on,
+            polarity=bool(polarity),
         )
 
     @server.tool(description="Query memory with intent routing (current, as_of, history, disputes, impact).")
@@ -479,8 +504,19 @@ def create_mcp_server(
             ws_arg = path
         target_mm, _, _ = _resolve_target(ws_arg)
         if update_only and target_mm.store.list_code_manifest(include_deleted=False):
-            return target_mm.update_codebase(path, include_docs=include_docs, exclude=exclude)
-        return target_mm.init_codebase(path, include_docs=include_docs, exclude=exclude, git_history=git_history)
+            return target_mm.update_codebase(
+                path,
+                include_docs=include_docs,
+                exclude=exclude,
+                agent_id=resolved_agent,
+            )
+        return target_mm.init_codebase(
+            path,
+            include_docs=include_docs,
+            exclude=exclude,
+            git_history=git_history,
+            agent_id=resolved_agent,
+        )
 
     @server.tool(description="Analyze graph communities, god nodes, code-chat bridges, and k-hop neighborhood.")
     @_structured_errors
@@ -525,6 +561,17 @@ def create_mcp_server(
             else None
         )
         return target_mm.ask(question=question, agent_id=resolved_agent, scope_ctx=scope_ctx)
+
+    @server.tool(description="Verify an LLM draft against ACTIVE, negated, and historical memory beliefs.")
+    @_structured_errors
+    def verify_draft(
+        draft_text: str,
+        subject: str | None = None,
+        project: str | None = None,
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        return target_mm.verify_draft(draft_text=draft_text, subject=subject, project=project)
 
     @server.tool(description="Admin-only: promote an unmapped predicate into the active schema.")
     @_structured_errors

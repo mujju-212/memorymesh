@@ -405,6 +405,7 @@ class MemoryMesh:
         use_graphify_polyglot: bool = True,
         subpaths: list[str] | None = None,
         force_rehash: bool = False,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Initialize or backfill whole-codebase structural knowledge into bi-temporal memory."""
         from memorymesh.codebase.indexer import CodebaseIndexer
@@ -416,6 +417,7 @@ class MemoryMesh:
             exclude=exclude,
             use_default_excludes=use_default_excludes,
             use_graphify_polyglot=use_graphify_polyglot,
+            agent_id=agent_id or "codebase-indexer@local",
         )
         return indexer.init_or_update(
             root_path,
@@ -435,6 +437,7 @@ class MemoryMesh:
         use_default_excludes: bool = True,
         use_graphify_polyglot: bool = True,
         subpaths: list[str] | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Incrementally index changed/deleted codebase files, preserving bi-temporal history."""
         from memorymesh.codebase.indexer import CodebaseIndexer
@@ -446,6 +449,7 @@ class MemoryMesh:
             exclude=exclude,
             use_default_excludes=use_default_excludes,
             use_graphify_polyglot=use_graphify_polyglot,
+            agent_id=agent_id or "codebase-indexer@local",
         )
         return indexer.init_or_update(root_path, update_only=True, subpaths=subpaths).to_dict()
 
@@ -772,14 +776,7 @@ class MemoryMesh:
             self.store.delete_fts_for_episode(episode_id)
             touched = self._partitions_for_episode(episode_id)
             replay_incremental(self.store, self.cfg, touched)
-            # Physically scrub deleted PII bytes from SQLite WAL & freelist pages on file DBs
-            if str(self.store.db_path) != ":memory:":
-                try:
-                    self.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                    self.store.conn.execute("VACUUM")
-                    self.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                except Exception:
-                    pass
+            self.store.scrub_wal_and_vacuum()
         return {"tombstone_id": env.event_id, "episode_id": episode_id}
 
     def brief(

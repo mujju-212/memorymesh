@@ -140,6 +140,23 @@ class SyncClient:
                 [(self.hub_url, eid) for eid in mark_ids],
             )
             self.mm.store.conn.commit()
+        sent_kinds = {item["event_id"]: item["kind"] for item in to_send}
+        admin_kinds = {
+            EventKind.TOMBSTONE.value,
+            EventKind.RESOLUTION.value,
+            EventKind.RETRACTION.value,
+            EventKind.VERDICT.value,
+        }
+        blocked_admin = [
+            r for r in data.get("rejected", [])
+            if sent_kinds.get(r.get("event_id")) in admin_kinds
+            and r.get("reason") in {"agent_spoof", "admin_required"}
+        ]
+        if blocked_admin:
+            data["admin_sync_hint"] = (
+                f"{len(blocked_admin)} local admin event(s) require an authorized admin token "
+                "(e.g. admin@local) or solo bearer token to push to this Hub."
+            )
         return data
 
     def pull(self) -> dict[str, Any]:
@@ -305,6 +322,8 @@ class SyncClient:
 
         if new_count > 0:
             self.mm.replay()
+        if pulled_tombstones:
+            self.mm.store.scrub_wal_and_vacuum()
 
         return {
             "pulled_total": len(pulled_events),

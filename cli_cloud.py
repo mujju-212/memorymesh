@@ -298,6 +298,8 @@ def sync_via_http(
             mm.store.delete_fts_for_episode(ep_id)
         if pulled > 0:
             mm.replay()
+        if pulled_tombstones:
+            mm.store.scrub_wal_and_vacuum()
 
         facts = mm.store.list_facts()
         active_facts = sum(1 for f in facts if f.get("status") == "ACTIVE")
