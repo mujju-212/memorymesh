@@ -328,14 +328,29 @@ def execute_recall(
             else None
         )
         fts_limit = 250
+        active_statuses = (FactStatus.ACTIVE.value, FactStatus.DISPUTED.value) if intent == "current" else None
         try:
-            raw_fts = (
-                store.search_fts(query or "", limit=fts_limit, scope_where=sw)
-                if sw is not None
-                else store.search_fts(query or "", limit=fts_limit)
-            )
+            if active_statuses is not None:
+                raw_fts = (
+                    store.search_fts(query or "", limit=fts_limit, scope_where=sw, statuses=active_statuses)
+                    if sw is not None
+                    else store.search_fts(query or "", limit=fts_limit, statuses=active_statuses)
+                )
+            else:
+                raw_fts = (
+                    store.search_fts(query or "", limit=fts_limit, scope_where=sw)
+                    if sw is not None
+                    else store.search_fts(query or "", limit=fts_limit)
+                )
         except TypeError:
-            raw_fts = store.search_fts(query or "", limit=fts_limit)
+            try:
+                raw_fts = (
+                    store.search_fts(query or "", limit=fts_limit, scope_where=sw)
+                    if sw is not None
+                    else store.search_fts(query or "", limit=fts_limit)
+                )
+            except TypeError:
+                raw_fts = store.search_fts(query or "", limit=fts_limit)
         if raw_fts:
             fts_ids = set(raw_fts)
 
@@ -458,6 +473,7 @@ def execute_recall(
             f
             for f in matched
             if f["status"] == FactStatus.DISPUTED.value
+            and not is_fact_expired(f, now_dt)
             and (not query_ctx or ctx_match(f["context"], query_ctx))
         ]
     else:

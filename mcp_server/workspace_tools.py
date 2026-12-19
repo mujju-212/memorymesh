@@ -5,7 +5,7 @@ from typing import Optional
 
 from memorymesh.context import build_context
 from memorymesh.harness import ops
-from memorymesh.locate import LocateError, NoWorkspace, locate
+from memorymesh.locate import LocateError, NoProject, NoWorkspace, locate
 from memorymesh.scope_sql import SCOPES
 
 _PKG_ROOT = Path(__file__).resolve().parent.parent
@@ -116,6 +116,65 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
             return build_context(
                 loc, query=query, budget_tokens=budget_tokens, scope=scope
             ).text
+        except NoProject as e:
+            from memorymesh.workspace import find_workspace, resolve_runtime_db_path
+
+            ws = find_workspace(path or os.environ.get("MEMORYMESH_ROOT") or os.getcwd())
+            hint = (
+                "This directory is not initialized as a project yet. "
+                "Call init_project(path=<project dir>, create_workspace=true) "
+                "to scan its stack and enable project-scoped memory."
+            )
+            if ws is not None:
+                try:
+                    from memorymesh.context.summary import SCANNER_PREDICATES, _CODEBASE_PREDICATES
+                    from memorymesh.core.engine import MemoryMesh
+                    from memorymesh.core.retrieval import is_fact_expired
+                    from memorymesh.scope import parse_subject
+
+                    excluded = SCANNER_PREDICATES | _CODEBASE_PREDICATES
+                    ws_prefix = f"workspace:{ws.workspace_id}"
+                    db_path = resolve_runtime_db_path(None, ws, os.environ)
+                    mm = MemoryMesh(db_path=str(db_path))
+                    try:
+                        all_facts = mm.store.list_facts(statuses=["ACTIVE"])
+                    finally:
+                        mm.close()
+                    selected = []
+                    for f in all_facts:
+                        if not isinstance(f, dict) or is_fact_expired(f):
+                            continue
+                        pred = str(f.get("predicate") or "")
+                        if pred in excluded:
+                            continue
+                        subj = str(f.get("entity_id") or "")
+                        parsed = parse_subject(subj)
+                        if parsed is not None:
+                            if parsed.kind == "project":
+                                continue
+                            if parsed.kind == "workspace" and parsed.owner_id != ws.workspace_id:
+                                continue
+                        elif subj.lower().startswith("project:"):
+                            continue
+                        elif subj.lower().startswith("workspace:") and not subj.lower().startswith(ws_prefix.lower()):
+                            continue
+                        selected.append(f)
+                        if len(selected) >= 15:
+                            break
+                    lines = [f"# MemoryMesh — workspace `{ws.workspace_id}`"]
+                    if selected:
+                        lines.append("## Active notes")
+                        for f in selected:
+                            val = " ".join(str(f.get("value") if f.get("value") is not None else "").split())
+                            lines.append(f"- **{f.get('entity_id')}.{f.get('predicate')}** = {val}")
+                    else:
+                        lines.append("No active global/workspace notes yet.")
+                    lines.append("")
+                    lines.append(hint)
+                    return "\n".join(lines)
+                except Exception:
+                    return f"MemoryMesh: {e}. {hint}"
+            return f"MemoryMesh: {e}. {hint}"
         except NoWorkspace as e:
             return (
                 f"MemoryMesh: {e}. Call init_project(path=<project dir>, create_workspace=true) "

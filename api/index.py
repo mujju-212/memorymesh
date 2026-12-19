@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 import os
 from pathlib import Path
@@ -68,8 +69,8 @@ _RATE_BUCKETS: dict[str, deque[float]] = {}
 
 _MESH_CACHE_LOCK = threading.Lock()
 _MESH_CACHE_TTL_SEC = max(5.0, float(os.environ.get("MEMORYMESH_CLOUD_CACHE_TTL", "30")))
-# user_id -> (expires_at, event_count, max_seq, MemoryMesh)
-_USER_MESH_CACHE: dict[str, tuple[float, int, int, MemoryMesh]] = {}
+# user_id -> (expires_at, event_count, watermark_key, MemoryMesh)
+_USER_MESH_CACHE: dict[str, tuple[float, int, tuple[str | None, str | None] | int, MemoryMesh]] = {}
 
 
 def _check_distributed_rate_limit(key: str) -> bool | None:
@@ -167,14 +168,28 @@ def _require_user(authorization: str | None) -> dict[str, Any]:
 
 def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
     """Replay the user's Supabase event log into an in-memory MemoryMesh (with optional TTL cache)."""
-    events = _cloud.fetch_events(user_id)
-    ev_count = len(events)
-    max_seq = max((int(ev.get("seq") or 0) for ev in events), default=0)
     now = time.monotonic()
-    if use_cache:
+    wm_count: int | None = None
+    wm_key: tuple[str | None, str | None] | None = None
+    if use_cache and hasattr(_cloud, "fetch_watermark"):
+        wm_total, wm_rec, wm_eid = _cloud.fetch_watermark(user_id)
+        wm_count = wm_total
+        wm_key = (wm_rec, wm_eid)
         with _MESH_CACHE_LOCK:
             cached = _USER_MESH_CACHE.get(user_id)
-            if cached and cached[0] > now and cached[1] == ev_count and cached[2] == max_seq:
+            if cached and cached[0] > now and cached[1] == wm_count and cached[2] == wm_key:
+                return cached[3]
+
+    events = _cloud.fetch_events(user_id)
+    ev_count = wm_count if wm_count is not None else len(events)
+    if wm_key is not None:
+        cache_key: tuple[str | None, str | None] | int = wm_key
+    else:
+        cache_key = max((int(ev.get("seq") or 0) for ev in events), default=0)
+    if use_cache and wm_key is None:
+        with _MESH_CACHE_LOCK:
+            cached = _USER_MESH_CACHE.get(user_id)
+            if cached and cached[0] > now and cached[1] == ev_count and cached[2] == cache_key:
                 return cached[3]
 
     mm = MemoryMesh(db_path=":memory:")
@@ -218,7 +233,7 @@ def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
                         old[3].close()
                     except Exception:
                         pass
-            _USER_MESH_CACHE[user_id] = (now + _MESH_CACHE_TTL_SEC, ev_count, max_seq, mm)
+            _USER_MESH_CACHE[user_id] = (now + _MESH_CACHE_TTL_SEC, ev_count, cache_key, mm)
     return mm
 
 
@@ -388,8 +403,13 @@ def _redact_cloud_events(events: list[dict[str, Any]], extra_tombstoned: set[str
             pl.pop("_blobs", None)
             if kind_str == EventKind.EPISODE.value and "raw_text" in pl:
                 pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
-            elif kind_str == EventKind.CLAIM.value and "quote" in pl:
-                pl["quote"] = "[REDACTED BY TOMBSTONE]"
+            elif kind_str == EventKind.CLAIM.value:
+                if "quote" in pl:
+                    pl["quote"] = "[REDACTED BY TOMBSTONE]"
+                if "value" in pl:
+                    pl["value"] = "[REDACTED BY TOMBSTONE]"
+                if "context" in pl:
+                    pl["context"] = {}
         out.append({**ev, "payload": pl})
     return out
 
@@ -446,7 +466,11 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
                         if "value" in pl:
                             pl["value"] = "[REDACTED BY TOMBSTONE]"
                         pl.pop("context", None)
-    existing_ids = {str(ev.get("event_id") or "") for ev in _cloud.fetch_events(user["id"])}
+    ev_ids = [str(ev["event_id"]) for ev in validated]
+    if hasattr(_cloud, "fetch_existing_event_ids"):
+        existing_ids = set(_cloud.fetch_existing_event_ids(user["id"], ev_ids))
+    else:
+        existing_ids = {str(ev.get("event_id") or "") for ev in _cloud.fetch_events(user["id"])}
     inserted = _cloud.upsert_events(user["id"], validated)
     accepted_ids: list[str] = []
     duplicate_ids: list[str] = []
@@ -473,12 +497,40 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
 @app.get("/v1/pull")
 def v1_pull(since: str | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
-    since_iso = since
-    if since_iso is not None:
-        since_stripped = since_iso.strip()
-        if not since_stripped or since_stripped.isdigit():
-            since_iso = None
-    events = _cloud.fetch_events(user["id"], since_iso=since_iso)
+    since_stripped = since.strip() if isinstance(since, str) else ""
+    since_iso: str | None = None
+    since_event_id: str | None = None
+    if since_stripped and not since_stripped.isdigit():
+        if "|" in since_stripped:
+            raw_iso, raw_eid = since_stripped.split("|", 1)
+            since_iso = raw_iso.strip() or None
+            since_event_id = raw_eid.strip() or None
+        else:
+            since_iso = since_stripped
+    if since_iso and since_event_id:
+        fetch_fn = _cloud.fetch_events
+        try:
+            sig = inspect.signature(fetch_fn)
+            accepts_event_id = "since_event_id" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_event_id = False
+        if accepts_event_id:
+            events = fetch_fn(user["id"], since_iso=since_iso, since_event_id=since_event_id)
+        else:
+            events = fetch_fn(user["id"], since_iso=since_iso)
+    else:
+        events = _cloud.fetch_events(user["id"], since_iso=since_iso)
+    if since_iso and since_event_id and events:
+        # In-memory keyset guard guarantees 0 boundary re-fetches and avoids
+        # unnecessary tombstone queries even on minimal test doubles.
+        events = [
+            ev
+            for ev in events
+            if (str(ev.get("recorded_at") or ""), str(ev.get("event_id") or ""))
+            > (since_iso, since_event_id)
+        ]
     extra_tombstoned: set[str] = set()
     if since_iso and events:
         # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes
@@ -507,6 +559,14 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
             for k, v in ev_blobs.items():
                 if isinstance(k, str) and isinstance(v, str):
                     blobs[k] = v
+    if safe_events:
+        max_rec, max_eid = max(
+            (str(ev.get("recorded_at") or ""), str(ev.get("event_id") or ""))
+            for ev in safe_events
+        )
+        next_cursor = f"{max_rec}|{max_eid}" if (max_rec and max_eid) else (max_rec or None)
+    else:
+        next_cursor = since_stripped if (since_iso is not None) else None
     latest_seq = max((int(ev.get("seq") or 0) for ev in safe_events), default=len(safe_events))
     return {
         "events": safe_events,
@@ -514,6 +574,7 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
         "policy_version": load_policy_config().policy_version,
         "blobs": blobs,
         "latest_seq": latest_seq,
+        "next_cursor": next_cursor,
     }
 
 

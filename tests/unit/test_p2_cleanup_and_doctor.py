@@ -60,8 +60,8 @@ class TestP2UnifiedPipeline:
             assert "index_codebase" not in full_names
             assert "init_project" in core_names
             assert "update_project" in core_names
-            assert len(core_names) == 12
-            assert len(full_names) == 25
+            assert len(core_names) == 13
+            assert len(full_names) == 26
         finally:
             core_mm.close()
             full_mm.close()

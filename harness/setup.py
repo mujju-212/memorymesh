@@ -1,4 +1,4 @@
-"""`memorymesh setup claude-code|cursor|codex|antigravity`: configure harness, hooks & MCP."""
+"""`memorymesh setup claude-code|cursor|codex|gemini-cli|windsurf|antigravity`: configure harness, hooks & MCP."""
 from __future__ import annotations
 
 import copy
@@ -13,6 +13,7 @@ from pathlib import Path
 from memorymesh.harness.ops import ensure_ready, project_env, run_cli
 from memorymesh.locate import LocateError, NoProject, NoWorkspace, locate
 
+HARNESSES = ("claude-code", "cursor", "codex", "gemini-cli", "windsurf", "antigravity")
 HOOK_MARK = "memorymesh.harness.claude_hook"
 PRE_COMPACT_MARK = "memorymesh.capture.hooks.pre_compact"
 STOP_MARK = "memorymesh.capture.hooks.stop"
@@ -141,6 +142,31 @@ def merge_claude_lifecycle_hooks(
     return data, statuses
 
 
+def merge_gemini_lifecycle_hooks(
+    existing: dict | None,
+    *,
+    session_start_cmd: str,
+    pre_compress_cmd: str,
+    session_end_cmd: str,
+    timeout: int = 90,
+    overwrite: bool = False,
+) -> tuple[dict, dict[str, str]]:
+    """Idempotently merge SessionStart, PreCompress, and SessionEnd hooks into Gemini settings."""
+    data = copy.deepcopy(existing) if existing else {}
+    statuses = {
+        "SessionStart": _merge_named_claude_hook(
+            data, "SessionStart", HOOK_MARK, session_start_cmd, timeout=timeout, overwrite=overwrite
+        ),
+        "PreCompress": _merge_named_claude_hook(
+            data, "PreCompress", PRE_COMPACT_MARK, pre_compress_cmd, timeout=timeout, overwrite=overwrite
+        ),
+        "SessionEnd": _merge_named_claude_hook(
+            data, "SessionEnd", STOP_MARK, session_end_cmd, timeout=timeout, overwrite=overwrite
+        ),
+    }
+    return data, statuses
+
+
 def render_rules(root, project_id: str | None = None) -> str:
     where = (
         f"Project root: `{root}`"
@@ -176,9 +202,26 @@ def _render_cursor_mdc(root, project_id: str | None = None) -> str:
     return frontmatter + render_rules(root, project_id)
 
 
+def _strip_yaml_frontmatter(text: str) -> str:
+    """Strip a leading YAML frontmatter block (`--- ... ---`) if present."""
+    if text.startswith("---\n") or text.startswith("---\r\n"):
+        m = re.match(r"^---\r?\n[\s\S]*?\r?\n---\r?\n*", text)
+        if m:
+            return text[m.end():].lstrip()
+    return text
+
+
 def antigravity_mcp_snippet(
     python: str,
     agent_id: str = "antigravity@laptop",
+    profile: str | None = "core",
+) -> dict:
+    return {"mcpServers": {MCP_NAME: mcp_entry(python, agent_id=agent_id, profile=profile)}}
+
+
+def windsurf_mcp_snippet(
+    python: str,
+    agent_id: str = "windsurf@local",
     profile: str | None = "core",
 ) -> dict:
     return {"mcpServers": {MCP_NAME: mcp_entry(python, agent_id=agent_id, profile=profile)}}
@@ -239,14 +282,27 @@ def _upsert_marked_block(
     return status
 
 
-def _upsert_claude_md(claude_md_path: Path, dry_run: bool = False) -> str:
-    """Add or update MemoryMesh discovery note in ~/.claude/CLAUDE.md without touching other rules."""
+def _upsert_memorymesh_note(
+    target_path: Path,
+    skill_ref: str = "~/.claude/skills/memorymesh/SKILL.md",
+    dry_run: bool = False,
+) -> str:
+    """Add or update MemoryMesh discovery note in a global rules file without touching other rules."""
     block = (
         "# memorymesh\n"
-        "- **memorymesh** (`~/.claude/skills/memorymesh/SKILL.md`) - Conflict-aware, bi-temporal project memory & code graph (`mcp__memorymesh__*`).\n"
+        f"- **memorymesh** (`{skill_ref}`) - Conflict-aware, bi-temporal project memory & code graph (`mcp__memorymesh__*`).\n"
         "Skip for trivial single-line edits. Otherwise call `get_context` before assuming architecture, `impact(file_path=...)` before risky refactors, and `remember_note` for durable decisions or gotchas (no mandatory exact quote)."
     )
-    return _upsert_marked_block(claude_md_path, block, dry_run=dry_run)
+    return _upsert_marked_block(target_path, block, dry_run=dry_run)
+
+
+def _upsert_claude_md(claude_md_path: Path, dry_run: bool = False) -> str:
+    """Add or update MemoryMesh discovery note in ~/.claude/CLAUDE.md without touching other rules."""
+    return _upsert_memorymesh_note(
+        claude_md_path,
+        skill_ref="~/.claude/skills/memorymesh/SKILL.md",
+        dry_run=dry_run,
+    )
 
 
 def _upsert_agents_md(agents_md_path: Path, root, project_id: str | None, dry_run: bool = False) -> str:
@@ -425,6 +481,14 @@ def setup_harness(
         gemini_md = Path(rules_path) if rules_path else pdir / "GEMINI.md"
         gstatus = _upsert_agents_md(gemini_md, pdir, pid, dry_run=dry_run)
         out.append(f"{gemini_md.name}: {gstatus}")
+    elif harness == "windsurf":
+        rp = Path(rules_path) if rules_path else pdir / ".windsurf" / "rules" / "memorymesh.md"
+        _write(rp, render_rules(pdir, pid), dry_run, out)
+        out.append(
+            "Windsurf MCP config is global (~/.codeium/windsurf/mcp_config.json). "
+            "Run `memorymesh setup windsurf --global` or add this entry:"
+        )
+        out.append(json.dumps(windsurf_mcp_snippet(python, profile=profile), indent=2))
     elif harness == "antigravity":
         rp = Path(rules_path) if rules_path else pdir / ".agent" / "rules" / "memorymesh.md"
         _write(rp, render_rules(pdir, pid), dry_run, out)
@@ -460,6 +524,10 @@ def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, 
         "gemini-cli": (
             h / ".gemini" / "skills" / "memorymesh" / "SKILL.md",
             h / ".gemini" / "settings.json",
+        ),
+        "windsurf": (
+            h / ".codeium" / "windsurf" / "memories" / "global_rules.md",
+            h / ".codeium" / "windsurf" / "mcp_config.json",
         ),
     }
     if harness not in mapping:
@@ -626,13 +694,29 @@ def install_global_skill(
     ensure_global_workspace()
     lines.append(f"central workspace ready: {central_db}")
 
-    # 2. Write Global Skill
-    if skill_dest.exists() and not overwrite and skill_dest.read_text(encoding="utf-8") != content:
-        lines.append(f"skill conflict: {skill_dest} exists (re-run with --force-config to overwrite)")
+    # 2. Write Global Skill / Rules
+    if harness == "windsurf":
+        ws_status = _upsert_marked_block(
+            skill_dest, _strip_yaml_frontmatter(content), dry_run=dry_run
+        )
+        lines.append(f"global Windsurf rules ({ws_status}) -> {skill_dest}")
     else:
-        skill_dest.parent.mkdir(parents=True, exist_ok=True)
-        skill_dest.write_text(content, encoding="utf-8")
-        lines.append(f"installed global skill -> {skill_dest}")
+        skill_content = content
+        if skill_dest.suffix == ".mdc":
+            body = _strip_yaml_frontmatter(content)
+            skill_content = (
+                "---\n"
+                "description: MemoryMesh conflict-aware project memory\n"
+                "alwaysApply: true\n"
+                "---\n\n"
+                + body
+            )
+        if skill_dest.exists() and not overwrite and skill_dest.read_text(encoding="utf-8") != skill_content:
+            lines.append(f"skill conflict: {skill_dest} exists (re-run with --force-config to overwrite)")
+        else:
+            skill_dest.parent.mkdir(parents=True, exist_ok=True)
+            skill_dest.write_text(skill_content, encoding="utf-8")
+            lines.append(f"installed global skill -> {skill_dest}")
 
     # 3. Merge Global MCP server entry without clobbering other MCP servers
     if mcp_dest.suffix == ".toml":
@@ -659,9 +743,10 @@ def install_global_skill(
             mcp_dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     lines.append(f"global MCP config ({status}, profile={profile}) -> {mcp_dest}")
 
-    # 4. For Claude Code global setup, register ~/.claude/CLAUDE.md note + global lifecycle hooks
+    h_root = (home_override or Path.home()).resolve()
+
+    # 4. Harness-specific global rules notes & lifecycle hooks
     if harness == "claude-code":
-        h_root = (home_override or Path.home()).resolve()
         cmd_status = _upsert_claude_md(h_root / ".claude" / "CLAUDE.md", dry_run=dry_run)
         lines.append(f"global CLAUDE.md note ({cmd_status}) -> {h_root / '.claude' / 'CLAUDE.md'}")
 
@@ -690,5 +775,43 @@ def install_global_skill(
         if changed:
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             settings_path.write_text(json.dumps(sdata, indent=2) + "\n", encoding="utf-8")
+    elif harness == "gemini-cli":
+        gemini_md = h_root / ".gemini" / "GEMINI.md"
+        gm_status = _upsert_memorymesh_note(
+            gemini_md,
+            skill_ref="~/.gemini/skills/memorymesh/SKILL.md",
+            dry_run=dry_run,
+        )
+        lines.append(f"global GEMINI.md note ({gm_status}) -> {gemini_md}")
+
+        if capture_hooks:
+            settings_path = h_root / ".gemini" / "settings.json"
+            existing_settings = _read_json(settings_path)
+            ss_cmd = command_line([sys.executable, "-m", HOOK_MARK, "session-start", "--bootstrap"])
+            pre_cmd = command_line([sys.executable, "-m", PRE_COMPACT_MARK])
+            stop_cmd = command_line([sys.executable, "-m", STOP_MARK])
+            gdata, gstatuses = merge_gemini_lifecycle_hooks(
+                existing_settings,
+                session_start_cmd=ss_cmd,
+                pre_compress_cmd=pre_cmd,
+                session_end_cmd=stop_cmd,
+                overwrite=overwrite,
+            )
+            changed = False
+            for ev_name, ev_status in gstatuses.items():
+                lines.append(f"global {ev_name} hook ({ev_status}) -> {settings_path}")
+                if ev_status in {"added", "updated"}:
+                    changed = True
+            if changed:
+                settings_path.parent.mkdir(parents=True, exist_ok=True)
+                settings_path.write_text(json.dumps(gdata, indent=2) + "\n", encoding="utf-8")
+    elif harness == "codex":
+        agents_md = h_root / ".codex" / "AGENTS.md"
+        ag_status = _upsert_memorymesh_note(
+            agents_md,
+            skill_ref="~/.codex/skills/memorymesh/SKILL.md",
+            dry_run=dry_run,
+        )
+        lines.append(f"global AGENTS.md note ({ag_status}) -> {agents_md}")
 
     return 0, lines

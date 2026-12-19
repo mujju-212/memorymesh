@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import httpx
 
-from memorymesh.cli_cloud import read_hub_url
+from memorymesh.cli_cloud import read_hub_token, read_hub_url
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.sync.client import SyncClient
 
@@ -37,6 +37,12 @@ def resolve_hub_config(ws_mm_dir: Path | None = None) -> tuple[str | None, str |
         return None, None
 
     token = os.environ.get("MEMORYMESH_HUB_TOKEN", "").strip() or None
+    if not token:
+        try:
+            cand_tok = read_hub_token()
+            token = cand_tok.strip() if isinstance(cand_tok, str) and cand_tok.strip() else None
+        except Exception:
+            token = None
     return hub_url, token
 
 

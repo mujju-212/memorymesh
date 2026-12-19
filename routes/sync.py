@@ -413,4 +413,69 @@ def build_sync_router(ctx: WebContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Token not found")
         return {"ok": True, "revoked": token_id}
 
+    @router.get("/doctor")
+    def api_doctor() -> dict[str, Any]:
+        from memorymesh.cli_doctor import run_doctor
+
+        effective_db_path = getattr(mm, "_db_path_str", None)
+        if not _is_file_db(effective_db_path):
+            return {
+                "ok": True,
+                "status": "skipped",
+                "summary": "Unavailable in Cloud :memory: mode",
+                "checks": [],
+                "counts": {"ok": 0, "warn": 0, "fail": 0},
+            }
+
+        ws, _ = _projects()
+        ws_root = ws.root if ws is not None else None
+        report = run_doctor(ws_root or Path("."), db_path=effective_db_path)
+        counts = report.get("counts") or {}
+        report.setdefault(
+            "summary",
+            f"{counts.get('ok', 0)} ok, {counts.get('warn', 0)} warn, {counts.get('fail', 0)} fail",
+        )
+        return report
+
+    @router.post("/prune")
+    def api_prune(
+        req: PruneRequest,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        from memorymesh.cli_prune import run_prune
+
+        authed_agent = _guard_write(authorization, x_agent_id)
+        effective_db_path = getattr(mm, "_db_path_str", None)
+        if not _is_file_db(effective_db_path):
+            return {
+                "status": "skipped",
+                "dry_run": req.dry_run,
+                "expired_count": 0,
+                "retracted_count": 0,
+                "detail": "Unavailable in Cloud :memory: mode",
+            }
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
+        ws, _ = _projects()
+        ws_root = ws.root if ws is not None else None
+        try:
+            return run_prune(
+                ws_root or Path("."),
+                db_path=effective_db_path,
+                dry_run=req.dry_run,
+                reason=req.reason,
+                retracted_by=acting_agent,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=_safe_error_detail(exc, "Forbidden")) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
+
+    @router.get("/summary")
+    def api_summary(project: str | None = None) -> dict[str, Any]:
+        from memorymesh.context.summary import render_summary_markdown
+
+        md = render_summary_markdown(mm, project_id=project)
+        return {"project": project, "markdown": md}
+
     return router

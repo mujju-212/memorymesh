@@ -364,16 +364,17 @@ def gather(
                                         )
                                 except Exception:
                                     has_vec = False
-                            if not has_vec:
-                                vi.sync_from_facts(mesh.store.list_facts(), store=mesh.store)
-                            hyb = hybrid_search(
-                                mesh,
-                                vi,
-                                query,
-                                limit=fact_limit * 2,
-                                scope_filter=sf,
-                                extra_fact_ids=nearby,
-                            )
+                            if has_vec:
+                                hyb = hybrid_search(
+                                    mesh,
+                                    vi,
+                                    query,
+                                    limit=fact_limit * 2,
+                                    scope_filter=sf,
+                                    extra_fact_ids=nearby,
+                                )
+                            else:
+                                hyb = []
                             hyb_facts = [
                                 Fact(
                                     subject=str(f["entity_id"]),
@@ -407,21 +408,6 @@ def gather(
                         diag.append("brief text skipped (multi-project workspace)")
             except Exception as e:
                 diag.append(f"facts: {e}")
-            from memorymesh.context.summary import _is_expired as _is_fact_dict_expired
-
-            _now_utc = datetime.now(timezone.utc)
-            _store = getattr(mesh, "store", None)
-
-            def _not_expired(fact_obj: Fact) -> bool:
-                if _store is not None and fact_obj.claim_id and hasattr(_store, "get_fact"):
-                    try:
-                        raw_fact = _store.get_fact(fact_obj.claim_id)
-                        if isinstance(raw_fact, dict) and _is_fact_dict_expired(raw_fact, now=_now_utc):
-                            return False
-                    except Exception:
-                        pass
-                return True
-
             facts = [
                 f
                 for f in facts
@@ -431,7 +417,6 @@ def gather(
                 and not is_suspicious(f.value)
                 and not is_suspicious(f.subject)
                 and not is_suspicious(f.predicate)
-                and _not_expired(f)
             ]
             inp.facts = (facts if query else rank_facts(facts))[:fact_limit]
     finally:

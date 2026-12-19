@@ -74,7 +74,7 @@ class TestLowFrictionRemember:
         srv, mm = create_mcp_server(db_path=str(tmp_path / "m.db"), profile="core")
         try:
             names = set(_list_tools_sync(srv).keys())
-            assert len(names) == 12
+            assert len(names) == 13
             assert names == CORE_MCP_TOOLS
             assert "remember_note" in names
         finally:
@@ -232,7 +232,7 @@ class TestGeminiCliParityAndSkill:
         srv, mm = create_mcp_server(db_path=str(tmp_path / "s.db"), profile="core")
         try:
             tools = _list_tools_sync(srv)
-            assert len(tools) == 12
+            assert len(tools) == 13
             sigs = {n: set(inspect.signature(t.fn).parameters.keys()) for n, t in tools.items()}
             for m in re.finditer(r"\b([a-z][a-z0-9_]*)\s*\(([^)]*)\)", text):
                 tname, args_blob = m.group(1), m.group(2)

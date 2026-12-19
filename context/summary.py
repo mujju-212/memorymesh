@@ -35,29 +35,10 @@ _EXTRA_STACK_PREDICATES = frozenset(
 _STACK_PREDICATES = SCANNER_PREDICATES | _EXTRA_STACK_PREDICATES
 
 
-def _is_expired(fact: dict[str, Any], now: datetime | None = None) -> bool:
-    """Return True if a fact's context.expires_at (UTC ISO-8601) has passed."""
-    ctx = fact.get("context")
-    if not isinstance(ctx, dict):
-        return False
-    raw = ctx.get("expires_at")
-    if not raw or not isinstance(raw, str):
-        return False
-    text = raw.strip()
-    if not text:
-        return False
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return False
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        dt = dt.astimezone(timezone.utc)
-    cutoff = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
-    return dt <= cutoff
+from memorymesh.core.retrieval import is_fact_expired
+
+# Backwards-compatible alias for existing callers/tests.
+_is_expired = is_fact_expired
 
 
 def _in_project_scope(entity_id: str, project_id: str | None) -> bool:
@@ -125,6 +106,8 @@ def render_summary_markdown(
     for f in scoped_facts:
         status = str(f.get("status") or "").upper()
         pred = str(f.get("predicate") or "")
+        if is_fact_expired(f, now=now):
+            continue
         if status == "DISPUTED":
             key = (str(f.get("entity_id") or ""), pred)
             val = " ".join(str(f.get("value") if f.get("value") is not None else "").split())
@@ -132,8 +115,6 @@ def render_summary_markdown(
                 disputes[key].append(val)
             continue
         if status != "ACTIVE":
-            continue
-        if _is_expired(f, now=now):
             continue
         if pred in _CODEBASE_PREDICATES:
             continue

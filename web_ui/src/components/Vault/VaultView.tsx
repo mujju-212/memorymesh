@@ -89,13 +89,13 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
           <table className="data-table" style={{ tableLayout: "fixed", width: "100%", minWidth: 0 }}>
             <thead>
               <tr>
-                <th style={{ width: "19%" }}>Entity / Subject</th>
+                <th style={{ width: "18%" }}>Entity / Subject</th>
                 <th style={{ width: "13%" }}>Predicate</th>
-                <th style={{ width: "16%" }}>Value</th>
-                <th style={{ width: "15%" }}>Status &amp; Trust</th>
-                <th style={{ width: "11%" }}>Valid From</th>
+                <th style={{ width: "15%" }}>Value</th>
+                <th style={{ width: "14%" }}>Status &amp; Trust</th>
+                <th style={{ width: "10%" }}>Valid From</th>
                 <th style={{ width: "16%" }}>Quote Evidence</th>
-                <th style={{ width: "10%" }}></th>
+                <th style={{ width: "14%" }}></th>
               </tr>
             </thead>
             <tbody>
@@ -125,13 +125,34 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
                       <button type="button" className="btn" onClick={() => onExplainFact(f.fact_id)}>
                         Explain
                       </button>
+                      {editMode && f.status !== "RETRACTED" && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyId === f.fact_id}
+                          title="Retract only this single claim (preserves sibling claims in the same episode)"
+                          onClick={async () => {
+                            setBusyId(f.fact_id);
+                            try {
+                              await api.retractClaim(f.fact_id, "Retracted by user in Memory Vault");
+                              onMutated?.();
+                            } catch (e) {
+                              setErr(String(e));
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                        >
+                          {busyId === f.fact_id ? "…" : "Retract"}
+                        </button>
+                      )}
                       {editMode && f.episode_id && f.status !== "RETRACTED" && (
                         <button
                           type="button"
                           className="btn"
                           disabled={busyId === f.fact_id}
                           style={{ color: "#991b1b", borderColor: "rgba(185,28,28,0.3)" }}
-                          title="Permanently forget (tombstone & redact) this memory episode"
+                          title="Permanently forget (tombstone & redact) this entire memory episode"
                           onClick={async () => {
                             if (!f.episode_id) return;
                             setBusyId(f.fact_id);

@@ -319,6 +319,17 @@ def build_facts_router(ctx: WebContext) -> APIRouter:
                     canonicalize=lambda s: mm._entity_resolver.resolve(s).entity_id,
                 )
 
+        req_ctx: dict[str, str] = dict(req.context) if req.context else {}
+        if req.ttl_days is not None:
+            if isinstance(req.ttl_days, bool) or req.ttl_days <= 0:
+                raise HTTPException(status_code=400, detail="ttl_days must be a positive integer")
+            from datetime import datetime, timedelta, timezone
+
+            expires_at = (datetime.now(timezone.utc) + timedelta(days=int(req.ttl_days))).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            req_ctx["expires_at"] = expires_at
+
         role = (
             Role.WEB
             if sc == SourceClass.EXTERNAL_UNTRUSTED
@@ -337,7 +348,7 @@ def build_facts_router(ctx: WebContext) -> APIRouter:
             source_class=sc,
             agent_id=acting_agent,
             role=role,
-            context=req.context,
+            context=req_ctx or None,
             valid_from=req.valid_from or None,
             valid_to=req.valid_to or None,
             event_type=ev_type,
@@ -359,6 +370,21 @@ def build_facts_router(ctx: WebContext) -> APIRouter:
         acting_agent = authed_agent if auth_guard is not None else req.agent_id
         try:
             return mm.retract_episode(req.episode_id, reason=req.reason, retracted_by=acting_agent)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=_safe_error_detail(exc, "Forbidden")) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
+
+    @router.post("/retract-claim")
+    def api_retract_claim(
+        req: ClaimRetractRequest,
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authed_agent = _guard_write(authorization, x_agent_id)
+        acting_agent = authed_agent if auth_guard is not None else req.agent_id
+        try:
+            return mm.retract_claim(req.claim_id, reason=req.reason, retracted_by=acting_agent)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=_safe_error_detail(exc, "Forbidden")) from exc
         except Exception as exc:

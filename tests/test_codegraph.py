@@ -82,7 +82,13 @@ def test_src_layout_and_cli_graph_commands(tmp_path: Path, monkeypatch, capsys):
     assert cli_main(["init"]) == 0
     capsys.readouterr()
 
+    # Incremental build right after init skips unchanged files
     assert cli_main(["graph", "build"]) == 0
+    inc_stats = json.loads(capsys.readouterr().out)
+    assert inc_stats["files_parsed"] == 0
+
+    # Explicit --rebuild re-parses all 3 files
+    assert cli_main(["graph", "build", "--rebuild"]) == 0
     build_stats = json.loads(capsys.readouterr().out)
     assert build_stats["files_parsed"] == 3
 

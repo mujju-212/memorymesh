@@ -134,7 +134,7 @@ class TestMCPToolProfiles:
         server, mm = create_mcp_server(db_path=str(tmp_path / "core.db"), profile="core")
         try:
             names = set(_list_tools_sync(server).keys())
-            assert len(names) == 12
+            assert len(names) == 13
             assert names == CORE_MCP_TOOLS
             assert names.isdisjoint(EXCLUDED_ADMIN_TOOLS)
         finally:
@@ -149,7 +149,7 @@ class TestMCPToolProfiles:
         try:
             full_names = set(_list_tools_sync(full_srv).keys())
             def_names = set(_list_tools_sync(def_srv).keys())
-            assert len(full_names) == 25
+            assert len(full_names) == 26
             assert def_names == full_names
             assert CORE_MCP_TOOLS.issubset(full_names)
             assert EXCLUDED_ADMIN_TOOLS.issubset(full_names)

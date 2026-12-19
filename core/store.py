@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from memorymesh.core.events import EventEnvelope, EventKind, ensure_utc, iso_utc
 from memorymesh.core.hashing import canonical_json, compute_event_id, sha256_hex, sha256_text
@@ -330,10 +333,10 @@ class MemoryStore:
                     self.conn.rollback()
                 raise
 
-    def scrub_wal_and_vacuum(self) -> None:
+    def scrub_wal_and_vacuum(self) -> bool:
         """Physically scrub deleted PII bytes from SQLite WAL & freelist pages on file DBs."""
         if str(self.db_path) == ":memory:":
-            return
+            return True
         with self._write_lock:
             if self.conn.in_transaction:
                 self.conn.commit()
@@ -341,8 +344,10 @@ class MemoryStore:
                 self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 self.conn.execute("VACUUM")
                 self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except Exception:
-                pass
+                return True
+            except Exception as exc:
+                logger.warning("scrub_wal_and_vacuum failed for %s: %s", self.db_path, exc)
+                return False
 
     def append_event(
         self,
@@ -711,6 +716,7 @@ class MemoryStore:
         query: str,
         limit: int = 50,
         scope_where: tuple[str, Any] | None = None,
+        statuses: tuple[str, ...] | list[str] | None = None,
     ) -> list[str]:
         if not query or not query.strip():
             return []
@@ -718,17 +724,29 @@ class MemoryStore:
         if not words:
             return []
         has_scope = bool(scope_where and scope_where[0] and scope_where[0] != "1=1")
+        has_statuses = bool(statuses)
+        status_vals = tuple(str(s) for s in statuses) if statuses else ()
         with self._write_lock:
             if self._has_fts5:
                 fts_query = " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
-                if has_scope:
-                    assert scope_where is not None
-                    frag, s_params = scope_where
+                if has_scope or has_statuses:
+                    clauses = ["claim_fts MATCH ?"]
+                    q_params: list[Any] = [fts_query]
+                    if has_scope:
+                        assert scope_where is not None
+                        frag, s_params = scope_where
+                        clauses.append(f"({frag})")
+                        q_params.extend(s_params)
+                    if has_statuses:
+                        ph = ",".join("?" for _ in status_vals)
+                        clauses.append(f"f.status IN ({ph})")
+                        q_params.extend(status_vals)
+                    q_params.append(int(limit))
                     rows = self.conn.execute(
                         f"SELECT claim_fts.claim_id FROM claim_fts "
                         f"JOIN facts AS f ON f.fact_id = claim_fts.claim_id "
-                        f"WHERE claim_fts MATCH ? AND {frag} ORDER BY claim_fts.rank LIMIT ?",
-                        (fts_query, *s_params, int(limit)),
+                        f"WHERE {' AND '.join(clauses)} ORDER BY claim_fts.rank LIMIT ?",
+                        q_params,
                     ).fetchall()
                 else:
                     rows = self.conn.execute(
@@ -736,15 +754,24 @@ class MemoryStore:
                         (fts_query, int(limit)),
                     ).fetchall()
                 return [str(r["claim_id"]) for r in rows]
-            if has_scope:
-                assert scope_where is not None
-                frag, s_params = scope_where
+            if has_scope or has_statuses:
                 where = " OR ".join("LOWER(fts.text) LIKE ?" for _ in words)
-                params: list[Any] = [f"%{t}%" for t in words] + list(s_params) + [int(limit)]
+                clauses = [f"({where})"]
+                params: list[Any] = [f"%{t}%" for t in words]
+                if has_scope:
+                    assert scope_where is not None
+                    frag, s_params = scope_where
+                    clauses.append(f"({frag})")
+                    params.extend(s_params)
+                if has_statuses:
+                    ph = ",".join("?" for _ in status_vals)
+                    clauses.append(f"f.status IN ({ph})")
+                    params.extend(status_vals)
+                params.append(int(limit))
                 rows = self.conn.execute(
                     f"SELECT fts.claim_id FROM claim_fts_fallback AS fts "
                     f"JOIN facts AS f ON f.fact_id = fts.claim_id "
-                    f"WHERE ({where}) AND {frag} LIMIT ?",
+                    f"WHERE {' AND '.join(clauses)} LIMIT ?",
                     params,
                 ).fetchall()
             else:

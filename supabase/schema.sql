@@ -32,6 +32,7 @@ create table if not exists public.mm_events (
 );
 
 create index if not exists idx_mm_events_user_recorded on public.mm_events(user_id, recorded_at desc);
+CREATE INDEX IF NOT EXISTS idx_mm_events_user_rec_eid_asc ON mm_events (user_id, recorded_at ASC, event_id ASC);
 
 -- 3. Row-Level Security (RLS) so each user can only access their own rows
 alter table public.mm_tokens enable row level security;

@@ -14,7 +14,7 @@ from typing import Any
 
 from memorymesh.core.config_loader import load_policy_config
 from memorymesh.sync.auto import resolve_hub_config
-from memorymesh.workspace import find_workspace, resolve_runtime_db_path
+from memorymesh.workspace import find_workspace, global_home_dir, resolve_runtime_db_path
 
 LOCAL_HARNESS_AGENTS = (
     "claude-code@local",
@@ -23,6 +23,7 @@ LOCAL_HARNESS_AGENTS = (
     "cursor@local",
     "antigravity@local",
     "gemini-cli@local",
+    "windsurf@local",
 )
 
 
@@ -44,7 +45,7 @@ def _resolve_db_candidate(target: Path, db_override: str | None) -> tuple[Path |
     ws = find_workspace(target)
     if ws is not None:
         return Path(resolve_runtime_db_path(None, ws)).expanduser().resolve(), "workspace"
-    global_db = Path.home() / ".memorymesh" / "memory.db"
+    global_db = global_home_dir() / "memory.db"
     if global_db.is_file():
         return global_db, "global"
     return None, "none"
@@ -240,6 +241,7 @@ def _check_mcp_wiring(target: Path, home: Path) -> CheckResult:
         ("gemini-cli", "local", _inspect_json_mcp(target / ".gemini" / "settings.json")),
         ("gemini-cli", "global", _inspect_json_mcp(home / ".gemini" / "settings.json")),
         ("antigravity", "global", _inspect_json_mcp(home / ".gemini" / "config" / "mcp_config.json")),
+        ("windsurf", "global", _inspect_json_mcp(home / ".codeium" / "windsurf" / "mcp_config.json")),
     ]
     wired: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
@@ -267,7 +269,7 @@ def _check_mcp_wiring(target: Path, home: Path) -> CheckResult:
             status="warn",
             summary="No local or global MCP harness configuration found for memorymesh",
             details={"wired": [], "errors": []},
-            hint="Run `memorymesh setup claude-code` (or cursor, codex, gemini-cli, antigravity) to wire MCP.",
+            hint="Run `memorymesh setup claude-code` (or cursor, codex, gemini-cli, windsurf, antigravity) to wire MCP.",
         )
 
     labels = [f"{w['harness']}({w['scope']}:{w['profile']})" for w in wired]

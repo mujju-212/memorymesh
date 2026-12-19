@@ -69,6 +69,10 @@ def redact_tombstoned(serialized: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif kind == EventKind.CLAIM.value and ep_id is not None and str(ep_id) in tombed:
             if "quote" in payload:
                 payload["quote"] = REDACTED
+            if "value" in payload:
+                payload["value"] = REDACTED
+            if "context" in payload:
+                payload["context"] = {}
         out.append({**ev, "payload": payload})
     return out
 

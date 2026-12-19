@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -30,9 +31,11 @@ from memorymesh.core.nl_query import parse_nl_query
 from memorymesh.core.semantic_contradiction import detect_semantic_contradictions, verify_draft_against_memory
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_incremental, replay_store
-from memorymesh.core.retrieval import execute_recall
+from memorymesh.core.retrieval import execute_recall, is_fact_expired
 from memorymesh.core.store import MemoryStore
 from memorymesh.core.trust import TrustEngine
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryMesh:
@@ -524,7 +527,13 @@ class MemoryMesh:
         with self.store._write_lock:
             self._sync_runtime_schema_if_needed()
             self.store.clear_derived_tables()
-            return replay_store(self.store, self.cfg, persist=True)
+            res = replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                self.sync_vectors()
+            except Exception:
+                pass
+        return res
 
     def recall(
         self,
@@ -750,9 +759,25 @@ class MemoryMesh:
             )
             touched = self._partitions_for_claim_ids([winner_claim_id, *loser_claim_ids])
             if touched:
-                replay_incremental(self.store, self.cfg, touched)
+                try:
+                    replay_incremental(self.store, self.cfg, touched)
+                except Exception as exc:
+                    logger.warning(
+                        "replay_incremental failed during resolve_dispute (%s); falling back to full replay_store",
+                        exc,
+                    )
+                    replay_store(self.store, self.cfg, persist=True)
             else:
-                self.replay()
+                replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                if touched and len(touched) <= 10:
+                    for e, p in touched:
+                        self.sync_vectors(entity_id=e, predicate=p)
+                else:
+                    self.sync_vectors()
+            except Exception:
+                pass
         return {"resolution_id": env.event_id, "winner_claim_id": winner_claim_id, "loser_claim_ids": loser_claim_ids}
 
     def retract_episode(
@@ -780,7 +805,23 @@ class MemoryMesh:
                 recorded_at=ts,
             )
             touched = self._partitions_for_episode(episode_id)
-            replay_incremental(self.store, self.cfg, touched)
+            try:
+                replay_incremental(self.store, self.cfg, touched)
+            except Exception as exc:
+                logger.warning(
+                    "replay_incremental failed during retract_episode (%s); falling back to full replay_store",
+                    exc,
+                )
+                replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                if touched and len(touched) <= 10:
+                    for e, p in touched:
+                        self.sync_vectors(entity_id=e, predicate=p)
+                else:
+                    self.sync_vectors()
+            except Exception:
+                pass
         return {"retraction_id": env.event_id, "episode_id": episode_id}
 
     def retract_claim(
@@ -808,7 +849,14 @@ class MemoryMesh:
                 recorded_at=ts,
             )
             touched = self._partitions_for_claim_ids([claim_id])
-            replay_incremental(self.store, self.cfg, touched)
+            try:
+                replay_incremental(self.store, self.cfg, touched)
+            except Exception as exc:
+                logger.warning(
+                    "replay_incremental failed during retract_claim (%s); falling back to full replay_store",
+                    exc,
+                )
+                replay_store(self.store, self.cfg, persist=True)
         if self._db_path_str != ":memory:" and touched:
             try:
                 for e, p in touched:
@@ -844,8 +892,20 @@ class MemoryMesh:
             self.store.delete_blobs_for_episode(episode_id)
             self.store.delete_fts_for_episode(episode_id)
             touched = self._partitions_for_episode(episode_id)
-            replay_incremental(self.store, self.cfg, touched)
+            try:
+                replay_incremental(self.store, self.cfg, touched)
+            except Exception as exc:
+                logger.warning(
+                    "replay_incremental failed during forget_episode (%s); falling back to full replay_store",
+                    exc,
+                )
+                replay_store(self.store, self.cfg, persist=True)
             self.store.scrub_wal_and_vacuum()
+        if self._db_path_str != ":memory:":
+            try:
+                self.sync_vectors()
+            except Exception:
+                pass
         return {"tombstone_id": env.event_id, "episode_id": episode_id}
 
     def brief(
@@ -1197,7 +1257,8 @@ class MemoryMesh:
             if not entity_ids:
                 return []
             facts = [f for f in facts if f["entity_id"] in entity_ids]
-        active_facts = [f for f in facts if f.get("status") == "ACTIVE"]
+        now_dt = datetime.now(timezone.utc)
+        active_facts = [f for f in facts if f.get("status") == "ACTIVE" and not is_fact_expired(f, now_dt)]
         return detect_semantic_contradictions(
             active_facts,
             resolve_quote=self._batch_quote_resolver(active_facts),
@@ -1224,7 +1285,8 @@ class MemoryMesh:
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]
-        active = [f for f in facts if f["status"] == "ACTIVE"]
+        now_dt = datetime.now(timezone.utc)
+        active = [f for f in facts if f["status"] == "ACTIVE" and not is_fact_expired(f, now_dt)]
         hist = [f for f in facts if f["status"] in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}]
         return verify_draft_against_memory(
             draft_text,

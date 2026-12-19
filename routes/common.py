@@ -65,6 +65,7 @@ class RememberRequest(BaseModel):
     event_type: str = "STATE"
     project: str | None = None
     level: str = "project"
+    ttl_days: int | None = None
 
 
 class ResolveDisputeRequest(BaseModel):
@@ -77,6 +78,18 @@ class ResolveDisputeRequest(BaseModel):
 class EpisodeActionRequest(BaseModel):
     episode_id: str
     reason: str
+    agent_id: str = "admin@local"
+
+
+class ClaimRetractRequest(BaseModel):
+    claim_id: str
+    reason: str
+    agent_id: str = "admin@local"
+
+
+class PruneRequest(BaseModel):
+    dry_run: bool = False
+    reason: str = "Expired TTL fact pruned via Web UI"
     agent_id: str = "admin@local"
 
 

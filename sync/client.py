@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from typing import Any
 
 import httpx
@@ -40,10 +42,17 @@ class SyncClient:
             """
             CREATE TABLE IF NOT EXISTS sync_state (
               hub_url TEXT PRIMARY KEY,
-              last_pulled_seq INTEGER NOT NULL DEFAULT 0
+              last_pulled_seq INTEGER NOT NULL DEFAULT 0,
+              last_pulled_cursor TEXT
             )
             """
         )
+        try:
+            self.mm.store.conn.execute(
+                "ALTER TABLE sync_state ADD COLUMN last_pulled_cursor TEXT"
+            )
+        except sqlite3.OperationalError:
+            pass
         self.mm.store.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS pushed_events (
@@ -75,6 +84,24 @@ class SyncClient:
             ON CONFLICT(hub_url) DO UPDATE SET last_pulled_seq = excluded.last_pulled_seq
             """,
             (self.hub_url, seq),
+        )
+        self.mm.store.conn.commit()
+
+    def _last_pulled_cursor(self) -> str | None:
+        row = self.mm.store.conn.execute(
+            "SELECT last_pulled_cursor FROM sync_state WHERE hub_url = ?",
+            (self.hub_url,),
+        ).fetchone()
+        val = row["last_pulled_cursor"] if row else None
+        return str(val).strip() if isinstance(val, str) and val.strip() else None
+
+    def _set_last_pulled_cursor(self, cursor: str) -> None:
+        self.mm.store.conn.execute(
+            """
+            INSERT INTO sync_state(hub_url, last_pulled_seq, last_pulled_cursor) VALUES (?, 0, ?)
+            ON CONFLICT(hub_url) DO UPDATE SET last_pulled_cursor = excluded.last_pulled_cursor
+            """,
+            (self.hub_url, cursor),
         )
         self.mm.store.conn.commit()
 
@@ -123,23 +150,65 @@ class SyncClient:
             to_send.append(item)
 
         if not to_send:
-            return {"accepted_ids": [], "duplicate_ids": [], "rejected": []}
+            return {"accepted_ids": [], "duplicate_ids": [], "rejected": [], "chunks_sent": 0}
 
-        resp = self.client.post(
-            f"{self.hub_url}/v1/push",
-            json={"agent_id": self.agent_id, "events": to_send},
-            headers=self._headers(),
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        max_events = 100
+        max_bytes = 1_500_000
+        chunks: list[list[dict[str, Any]]] = []
+        current_chunk: list[dict[str, Any]] = []
+        current_bytes = 0
+        for item in to_send:
+            item_bytes = len(json.dumps(item).encode("utf-8"))
+            if current_chunk and (len(current_chunk) >= max_events or current_bytes + item_bytes > max_bytes):
+                chunks.append(current_chunk)
+                current_chunk = []
+                current_bytes = 0
+            current_chunk.append(item)
+            current_bytes += item_bytes
+            if item_bytes > max_bytes and len(current_chunk) == 1:
+                chunks.append(current_chunk)
+                current_chunk = []
+                current_bytes = 0
+        if current_chunk:
+            chunks.append(current_chunk)
 
-        mark_ids = set(data.get("accepted_ids", [])) | set(data.get("duplicate_ids", []))
-        if mark_ids:
-            self.mm.store.conn.executemany(
-                "INSERT OR IGNORE INTO pushed_events(hub_url, event_id) VALUES (?, ?)",
-                [(self.hub_url, eid) for eid in mark_ids],
+        accepted_ids: list[str] = []
+        duplicate_ids: list[str] = []
+        rejected: list[dict[str, Any]] = []
+        chunks_sent = 0
+
+        for chunk in chunks:
+            resp = self.client.post(
+                f"{self.hub_url}/v1/push",
+                json={"agent_id": self.agent_id, "events": chunk},
+                headers=self._headers(),
             )
-            self.mm.store.conn.commit()
+            resp.raise_for_status()
+            data = resp.json()
+            chunks_sent += 1
+
+            chunk_accepted = list(data.get("accepted_ids", []))
+            chunk_duplicate = list(data.get("duplicate_ids", []))
+            chunk_rejected = list(data.get("rejected", []))
+            accepted_ids.extend(chunk_accepted)
+            duplicate_ids.extend(chunk_duplicate)
+            rejected.extend(chunk_rejected)
+
+            mark_ids = set(chunk_accepted) | set(chunk_duplicate)
+            if mark_ids:
+                with self.mm.store._write_lock:
+                    self.mm.store.conn.executemany(
+                        "INSERT OR IGNORE INTO pushed_events(hub_url, event_id) VALUES (?, ?)",
+                        [(self.hub_url, eid) for eid in mark_ids],
+                    )
+                    self.mm.store.conn.commit()
+
+        result: dict[str, Any] = {
+            "accepted_ids": accepted_ids,
+            "duplicate_ids": duplicate_ids,
+            "rejected": rejected,
+            "chunks_sent": chunks_sent,
+        }
         sent_kinds = {item["event_id"]: item["kind"] for item in to_send}
         admin_kinds = {
             EventKind.TOMBSTONE.value,
@@ -148,22 +217,24 @@ class SyncClient:
             EventKind.VERDICT.value,
         }
         blocked_admin = [
-            r for r in data.get("rejected", [])
+            r for r in rejected
             if sent_kinds.get(r.get("event_id")) in admin_kinds
             and r.get("reason") in {"agent_spoof", "admin_required"}
         ]
         if blocked_admin:
-            data["admin_sync_hint"] = (
+            result["admin_sync_hint"] = (
                 f"{len(blocked_admin)} local admin event(s) require an authorized admin token "
                 "(e.g. admin@local) or solo bearer token to push to this Hub."
             )
-        return data
+        return result
 
     def pull(self) -> dict[str, Any]:
         since = self._last_pulled_seq()
+        cursor = self._last_pulled_cursor()
+        params: dict[str, Any] = {"since": cursor} if cursor else {"since": since}
         resp = self.client.get(
             f"{self.hub_url}/v1/pull",
-            params={"since": since},
+            params=params,
             headers=self._headers(),
         )
         resp.raise_for_status()
@@ -334,6 +405,10 @@ class SyncClient:
                 if self.mm.store.conn.in_transaction:
                     self.mm.store.conn.rollback()
                 raise
+
+        next_cursor = data.get("next_cursor")
+        if isinstance(next_cursor, str) and next_cursor.strip():
+            self._set_last_pulled_cursor(next_cursor.strip())
 
         if new_count > 0:
             self.mm.replay()

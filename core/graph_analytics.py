@@ -12,6 +12,7 @@ import networkx as nx
 
 from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import ensure_utc, iso_utc
+from memorymesh.core.retrieval import is_fact_expired
 from memorymesh.core.store import MemoryStore
 
 MAX_NODES_FOR_VIZ = 5_000
@@ -117,6 +118,8 @@ def _fact_visible_at(
         return False, status
 
     if status == "HISTORICAL" and not include_historical:
+        return False, status
+    if is_fact_expired(fact):
         return False, status
     return True, status
 

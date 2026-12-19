@@ -74,6 +74,7 @@ CORE_MCP_TOOLS: frozenset[str] = frozenset({
     "update_project",
     "impact",
     "verify_project",
+    "retract_claim",
 })
 
 
@@ -415,11 +416,11 @@ def create_mcp_server(
 
         # Resolve a sensible default subject if omitted
         target_mm = None
+        proj_id: str | None = None
         eff_subject = (subject or "").strip()
         if not eff_subject:
             require_ws = bool(project is not None or level is not None)
             target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
-            proj_id = None
             if ws is not None:
                 try:
                     proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
@@ -434,13 +435,13 @@ def create_mcp_server(
 
         def _refresh_summary() -> None:
             try:
-                from memorymesh.context.summary import write_summary_for_db
+                from memorymesh.context.summary import write_summary_file
                 smm = target_mm
                 if smm is None:
                     smm, _, _ = _resolve_target(path, require_ws_if_missing=False)
                 db_p = getattr(smm, "_db_path_str", None)
-                if db_p and db_p != ":memory:":
-                    write_summary_for_db(db_p)
+                if db_p and db_p != ":memory:" and Path(db_p).parent.name == ".memorymesh":
+                    write_summary_file(smm, Path(db_p).parent.parent, project_id=proj_id, create_dir=False)
             except Exception:
                 pass
 
@@ -476,10 +477,15 @@ def create_mcp_server(
                         level=level,
                     )
                     results.append(r)
-                _refresh_summary()
+                saved = sum(1 for r in results if not (isinstance(r, dict) and "error" in r))
+                errors = [r for r in results if isinstance(r, dict) and "error" in r]
+                if saved > 0:
+                    _refresh_summary()
                 return {
                     "mode": "extracted",
-                    "saved": len(results),
+                    "saved": saved,
+                    "failed": len(errors),
+                    "errors": errors,
                     "scrubbed_note": clean_note,
                     "results": results,
                 }
@@ -596,6 +602,21 @@ def create_mcp_server(
     def retract_episode(episode_id: str, reason: str, path: str | None = None) -> dict[str, Any]:
         target_mm, _, _ = _resolve_target(path)
         return target_mm.retract_episode(episode_id=episode_id, reason=reason, retracted_by=resolved_agent)
+
+    @server.tool(description="Retract a single claim by claim_id without affecting other claims in the same episode.")
+    @_structured_errors
+    def retract_claim(claim_id: str, reason: str, path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        res = target_mm.retract_claim(claim_id=claim_id, reason=reason, retracted_by=resolved_agent)
+        try:
+            from memorymesh.context.summary import write_summary_file
+
+            db_p = getattr(target_mm, "_db_path_str", None)
+            if db_p and db_p != ":memory:" and Path(db_p).parent.name == ".memorymesh":
+                write_summary_file(target_mm, Path(db_p).parent.parent, create_dir=False)
+        except Exception:
+            pass
+        return res
 
     @server.tool(description="Admin-only: tombstone an episode (redact raw text while preserving audit hash).")
     @_structured_errors
