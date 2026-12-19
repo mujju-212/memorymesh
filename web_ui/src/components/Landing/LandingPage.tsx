@@ -6,16 +6,16 @@ import {
   Cloud,
   Copy,
   FolderGit2,
-  MessageSquarePlus,
   Network,
-  Search,
+  Terminal,
   X,
 } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { OverviewResponse, ViewMode } from "../../types/memory";
 import { useBlurRevealContainer, useTypewriter } from "../../hooks/useScrollEffects";
 import { FeatureBentoGrid } from "./FeatureBentoGrid";
 import { FooterWordmark } from "./FooterWordmark";
+import { HeroGraphDebugger } from "./HeroGraphDebugger";
 import { MorphingWireframe3D } from "./MorphingWireframe3D";
 import { TrustSection } from "./TrustSection";
 
@@ -65,7 +65,7 @@ const HOW_IT_WORKS = [
     id: "query",
     num: "03",
     title: "Query with proof across agents",
-    body: "Ask what is true today, what was true last month (as_of), or what conflicts right now. Every answer includes exact evidence quotes, auto-generated Wiki pages, and token-budgeted context over 24 MCP tools.",
+    body: "Ask what is true today, what was true last month (as_of), or what conflicts right now. Every answer includes exact evidence quotes, auto-generated Wiki pages, and token-budgeted context over 25 MCP tools.",
   },
 ];
 
@@ -132,7 +132,7 @@ const FAQS = [
   },
   {
     q: "Can multiple AI agents share the same memory?",
-    a: "Yes. MemoryMesh exposes a 24-tool MCP server and tracks per-agent identity and authority tiers. What Claude Code learns in one session is immediately queryable with full provenance by Cursor, Antigravity, Codex, or any other MCP client.",
+    a: "Yes. MemoryMesh exposes a 25-tool MCP server and tracks per-agent identity and authority tiers. What Claude Code learns in one session is immediately queryable with full provenance by Cursor, Antigravity, Codex, or any other MCP client.",
   },
   {
     q: "What happens when two reliable sources disagree?",
@@ -151,119 +151,19 @@ const SAMPLE_PROMPTS = [
   "Ask about any file, symbol, or verified belief in your workspace…",
 ];
 
-/** Subtle interactive pointer-reactive constellation lattice behind the Hero */
-function HeroBackdropCanvas() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const pts = Array.from({ length: 38 }, (_, i) => ({
-      x: ((i * 97) % 100) / 100,
-      y: ((i * 53 + 17) % 100) / 100,
-      vx: (((i % 5) - 2) * 0.00004) || 0.00003,
-      vy: (((i % 3) - 1) * 0.00003) || -0.00002,
-    }));
-
-    let w = 960;
-    let h = 520;
-    let mx = -999;
-    let my = -999;
-    let visible = true;
-    let rafId = 0;
-
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      const r = parent.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      w = Math.max(300, r.width);
-      h = Math.max(300, r.height);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    const onMove = (e: PointerEvent) => {
-      const r = canvas.getBoundingClientRect();
-      mx = e.clientX - r.left;
-      my = e.clientY - r.top;
-    };
-
-    const onLeave = () => {
-      mx = -999;
-      my = -999;
-    };
-
-    window.addEventListener("resize", resize);
-    canvas.parentElement?.addEventListener("pointermove", onMove);
-    canvas.parentElement?.addEventListener("pointerleave", onLeave);
-    resize();
-
-    const io = new IntersectionObserver(
-      (entries) => { visible = entries[0]?.isIntersecting ?? true; },
-      { threshold: 0.05 }
-    );
-    io.observe(canvas);
-
-    const draw = () => {
-      rafId = requestAnimationFrame(draw);
-      if (!visible) return;
-      ctx.clearRect(0, 0, w, h);
-
-      for (const p of pts) {
-        p.x += p.vx;
-        p.y += p.vy;
-        if (p.x < 0 || p.x > 1) p.vx *= -1;
-        if (p.y < 0 || p.y > 1) p.vy *= -1;
-      }
-
-      ctx.setLineDash([3, 3]);
-      for (let i = 0; i < pts.length; i++) {
-        const ax = pts[i].x * w;
-        const ay = pts[i].y * h;
-        for (let j = i + 1; j < pts.length; j++) {
-          const bx = pts[j].x * w;
-          const by = pts[j].y * h;
-          const d = Math.hypot(ax - bx, ay - by);
-          if (d < 165) {
-            const nearMouse = Math.hypot((ax + bx) * 0.5 - mx, (ay + by) * 0.5 - my) < 170;
-            const alpha = (1 - d / 165) * (nearMouse ? 0.36 : 0.14);
-            ctx.strokeStyle = `rgba(0, 168, 232, ${alpha.toFixed(3)})`;
-            ctx.lineWidth = nearMouse ? 1.15 : 0.8;
-            ctx.beginPath();
-            ctx.moveTo(ax, ay);
-            ctx.lineTo(bx, by);
-            ctx.stroke();
-          }
-        }
-      }
-      ctx.setLineDash([]);
-      for (const p of pts) {
-        const px = p.x * w;
-        const py = p.y * h;
-        const near = Math.hypot(px - mx, py - my) < 150;
-        ctx.fillStyle = near ? "rgba(125, 211, 252, 0.72)" : "rgba(0, 168, 232, 0.30)";
-        ctx.beginPath();
-        ctx.arc(px, py, near ? 2.6 : 1.7, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    };
-
-    rafId = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(rafId);
-      io.disconnect();
-      window.removeEventListener("resize", resize);
-      canvas.parentElement?.removeEventListener("pointermove", onMove);
-      canvas.parentElement?.removeEventListener("pointerleave", onLeave);
-    };
-  }, []);
-
-  return <canvas ref={canvasRef} className="mm-hero-canvas" aria-hidden="true" />;
+function Crosshair({ pos }: { pos: "tl" | "tr" | "bl" | "br" }) {
+  return (
+    <svg
+      className={`mm-crosshair ${pos}`}
+      width="9"
+      height="9"
+      viewBox="0 0 9 9"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path d="M4.5 0V9M0 4.5H9" stroke="currentColor" strokeWidth="1" />
+    </svg>
+  );
 }
 
 export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }: LandingPageProps) {
@@ -272,8 +172,9 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
   const ctaTitle = useTypewriter("Try MemoryMesh now.");
 
   const [bannerOpen, setBannerOpen] = useState(true);
-  const [setupIdx, setSetupIdx] = useState(0);
+  const [setupIdx, setSetupIdx] = useState(1);
   const [copied, setCopied] = useState(false);
+  const [heroCliCopied, setHeroCliCopied] = useState(false);
   const [installCopied, setInstallCopied] = useState(false);
   const [activeStep, setActiveStep] = useState(0);
   const [openFaq, setOpenFaq] = useState<number>(0);
@@ -297,7 +198,11 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
       ta.style.opacity = "0";
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand("copy"); } catch { /* noop */ }
+      try {
+        document.execCommand("copy");
+      } catch {
+        /* noop */
+      }
       document.body.removeChild(ta);
       onDone();
     }
@@ -314,26 +219,31 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
   return (
     <div ref={rootRef} className="mm-landing-root">
-      {/* Top Announcement Strip */}
+      {/* Slim Light Announcement Strip */}
       {bannerOpen && (
         <div className="mm-announcement">
           <span className="mono mm-announcement-badge">v0.1.0</span>
-          <span>Conflict-aware, bi-temporal memory for AI agents & local repositories</span>
+          <span>Bi-temporal, conflict-aware memory for AI coding agents &amp; local repositories</span>
           <button type="button" className="mm-announcement-link" onClick={() => onEnterExplorer(undefined, "wiki")}>
             Explore Knowledge Wiki <ArrowRight size={12} />
           </button>
-          <button type="button" className="mm-announcement-close" onClick={() => setBannerOpen(false)} aria-label="Dismiss announcement">
-            <X size={14} />
+          <button
+            type="button"
+            className="mm-announcement-close"
+            onClick={() => setBannerOpen(false)}
+            aria-label="Dismiss announcement"
+          >
+            <X size={13} />
           </button>
         </div>
       )}
 
-      {/* Sticky Navigation */}
+      {/* Sticky Frosted Light Header */}
       <header className="mm-landing-header">
         <div className="mm-landing-header-inner">
           <div className="mm-brand-lockup">
             <span className="mm-brand-icon">
-              <Network size={16} color="#fff" />
+              <Network size={15} color="#ffffff" />
             </span>
             <span className="mono">MemoryMesh</span>
           </div>
@@ -343,12 +253,11 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             <a href="#features" className="mm-landing-anchor">Features</a>
             <a href="#compare" className="mm-landing-anchor">Compare</a>
             <a href="#trust" className="mm-landing-anchor">Trust</a>
-            <a href="#faq" className="mm-landing-anchor">FAQ</a>
             <button type="button" className="mm-nav-docs-btn" onClick={onOpenDocs}>
               <BookOpen size={13} /> Docs
             </button>
             <button type="button" className="mm-landing-sync-btn" onClick={() => onEnterExplorer(undefined, "sync")}>
-              <Cloud size={13} /> Connect & Sync
+              <Cloud size={13} /> Cloud Sync
             </button>
           </nav>
 
@@ -356,7 +265,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             {apiOnline && (
               <span className="mono mm-landing-stats">
                 <span className="mm-live-dot" />
-                {factCount} facts · {disputeCount} disputes
+                {factCount.toLocaleString()} facts · {disputeCount} disputes
               </span>
             )}
             <button type="button" className="mm-header-cta" onClick={() => onEnterExplorer(undefined, "graph")}>
@@ -366,88 +275,116 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         </div>
       </header>
 
-      {/* 1. Deep-Space Blue Hero Section */}
+      {/* 1. Light Architectural Hero — Swiss Drafting Table × Live Belief Debugger */}
       <section className="mm-hero">
         <div className="mm-hero-grid" aria-hidden="true" />
-        <HeroBackdropCanvas />
+        <div className="mm-hero-wash" aria-hidden="true" />
 
-        <div className="mm-hero-inner">
-          <div className="mono mm-hero-pill">
-            BI-TEMPORAL · CENTRAL ~/.memorymesh · OPTIONAL CLOUD SYNC
-          </div>
+        <div className="mm-rail-column">
+          <Crosshair pos="tl" />
+          <Crosshair pos="tr" />
 
-          <h1 className="mono mm-hero-title">
-            Shared, conflict-aware memory for AI agents.
-          </h1>
-
-          <p className="mm-hero-sub">
-            Stop leaking outdated facts into agent prompts. MemoryMesh turns conversations, decisions, and local
-            repositories into a verified knowledge graph with time travel, dispute resolution, and an auto-generated Wiki.
-          </p>
-
-          <div className="mm-hero-ctas">
-            <button type="button" className="mm-btn-hero-primary" onClick={() => onEnterExplorer(undefined, "graph")}>
-              Open Local Workspace <ArrowRight size={15} />
-            </button>
-            <button type="button" className="mm-btn-hero-sky" onClick={() => onEnterExplorer(undefined, "graph", "connect")}>
-              <FolderGit2 size={15} /> Connect Local Repo
-            </button>
-            <button type="button" className="mm-btn-hero-glass" onClick={() => onEnterExplorer(undefined, "graph", "ingest")}>
-              <MessageSquarePlus size={15} /> Ingest Conversation
-            </button>
-            <button type="button" className="mm-btn-hero-docs" onClick={onOpenDocs}>
-              <BookOpen size={15} /> Read Docs
-            </button>
-          </div>
-
-          <div className="mm-setup-box">
-            <div className="mm-setup-tabs">
-              {SETUP_TABS.map((t, i) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSetupIdx(i)}
-                  className={`mono mm-setup-tab${setupIdx === i ? " active" : ""}`}
-                >
-                  {t.label}
-                </button>
-              ))}
+          {/* Centered Authoritative Copy Stack */}
+          <div className="mm-hero-header">
+            <div className="mono mm-hero-eyebrow">
+              <span className="mm-eyebrow-dot" />
+              Event-sourced belief graph · Local SQLite · 25 MCP tools
             </div>
-            <div className="mm-setup-cmd-row">
-              <code className="mono mm-setup-cmd">$ {currentSetup.cmd}</code>
+
+            <h1 className="mm-hero-title">
+              Shared, conflict-aware memory for AI agents.
+            </h1>
+
+            <p className="mm-hero-sub">
+              Turn conversations, decisions, and local codebases into a bi-temporal belief graph with time travel, dispute detection, and verbatim proof.
+            </p>
+
+            <div className="mm-hero-actions">
+              <button type="button" className="mm-btn-hero-primary" onClick={() => onEnterExplorer(undefined, "graph")}>
+                Open Workspace <ArrowRight size={14} />
+              </button>
+
+              <button type="button" className="mm-btn-hero-secondary" onClick={() => onEnterExplorer(undefined, "graph", "connect")}>
+                <FolderGit2 size={14} /> Connect Repo
+              </button>
+
               <button
                 type="button"
-                className="mm-copy-btn"
+                className="mono mm-hero-cli-pill"
                 onClick={() =>
-                  copyText(currentSetup.cmd, () => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1600);
+                  copyText("pip install -e . && memorymesh", () => {
+                    setHeroCliCopied(true);
+                    window.setTimeout(() => setHeroCliCopied(false), 1800);
                   })
                 }
+                title="Copy quickstart command"
               >
-                {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? "Copied" : "Copy"}
+                <Terminal size={13} className="mm-cli-icon" />
+                <span>pip install -e . &amp;&amp; memorymesh</span>
+                <span className="mm-cli-copy">
+                  {heroCliCopied ? <Check size={12} /> : <Copy size={12} />}
+                </span>
               </button>
             </div>
           </div>
 
-          <div className="mm-works-with">
-            <span className="mono mm-works-label">WORKS WITH</span>
-            {WORKS_WITH.map((w) => (
-              <span key={w} className="mono mm-works-chip">{w}</span>
-            ))}
+          {/* Interactive Light-Mode Graph & Provenance Debugger Centerpiece */}
+          <div className="mm-hero-stage-wrap">
+            <Crosshair pos="tl" />
+            <Crosshair pos="tr" />
+            <Crosshair pos="bl" />
+            <Crosshair pos="br" />
+
+            <HeroGraphDebugger
+              factCount={factCount}
+              disputeCount={disputeCount}
+              apiOnline={apiOnline}
+              promptPlaceholder={SAMPLE_PROMPTS[promptIdx]}
+              promptInput={promptInput}
+              onPromptChange={setPromptInput}
+              onPromptSubmit={handlePromptSubmit}
+              onOpenWorkspace={() => onEnterExplorer(undefined, "graph")}
+            />
           </div>
 
-          <div className="mm-metrics-strip">
-            {[
-              { val: "Event-Sourced", label: "Append-only SQLite WAL ledger with hash-verified deterministic replay" },
-              { val: "Zero-Residue", label: "Content-addressed blob offloading with WAL checkpoint & VACUUM on forget" },
-              { val: "< 500 ms", label: "Offline local codebase Q&A across 6,500+ indexed facts, zero telemetry" },
-            ].map((m) => (
-              <div key={m.val} className="mm-metric-item">
-                <div className="mono mm-metric-val">{m.val}</div>
-                <div className="mm-metric-label">{m.label}</div>
+          {/* Integrated Compatibility & Setup Command Strip */}
+          <div className="mm-hero-strip">
+            <div className="mm-works-with">
+              <span className="mono mm-works-label">Works with</span>
+              {WORKS_WITH.map((w) => (
+                <span key={w} className="mono mm-works-chip">{w}</span>
+              ))}
+            </div>
+
+            <div className="mm-setup-box">
+              <div className="mm-setup-tabs">
+                {SETUP_TABS.map((t, i) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSetupIdx(i)}
+                    className={`mono mm-setup-tab${setupIdx === i ? " active" : ""}`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
-            ))}
+              <div className="mm-setup-cmd-row">
+                <code className="mono mm-setup-cmd">$ {currentSetup.cmd}</code>
+                <button
+                  type="button"
+                  className="mm-copy-btn mono"
+                  onClick={() =>
+                    copyText(currentSetup.cmd, () => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1600);
+                    })
+                  }
+                >
+                  {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -522,7 +459,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               </p>
             </div>
             <button type="button" className="mm-btn-ghost" onClick={onOpenDocs}>
-              Full benchmark report →
+              Architecture &amp; eval docs →
             </button>
           </div>
 
@@ -572,7 +509,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                   })
                 }
               >
-                <span>$ pip install -e . && memorymesh</span>
+                <span>$ pip install -e . &amp;&amp; memorymesh</span>
                 <span className="mm-cmd-copy-tag">{installCopied ? "Copied!" : "Copy"}</span>
               </button>
             </div>
@@ -634,12 +571,12 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         <div className="mm-ft-top">
           <div className="mm-ft-brand">
             <div className="mm-ft-brand-title">
-              <Network size={18} color="#00a8e8" />
+              <Network size={18} color="#818cf8" />
               <span className="mono">MemoryMesh</span>
             </div>
             <p className="mm-ft-brand-sub">
               Conflict-aware, bi-temporal, event-sourced memory infrastructure for AI agents. Runs 100% locally in
-              SQLite with 24 MCP tools and optional Vercel + Supabase cloud sync.
+              SQLite with 25 MCP tools and optional Vercel + Supabase cloud sync.
             </p>
           </div>
           <div className="mm-ft-actions">
@@ -654,19 +591,6 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
         <FooterWordmark />
       </footer>
-
-      {/* Pinned Floating Bottom Prompt Bar */}
-      <form onSubmit={handlePromptSubmit} className="mm-floating-prompt">
-        <Search size={16} color="#007ea7" style={{ flexShrink: 0 }} />
-        <input
-          value={promptInput}
-          onChange={(e) => setPromptInput(e.target.value)}
-          placeholder={SAMPLE_PROMPTS[promptIdx]}
-        />
-        <button type="submit">
-          Ask <ArrowRight size={13} />
-        </button>
-      </form>
     </div>
   );
 }

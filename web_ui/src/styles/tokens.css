@@ -3,16 +3,16 @@
   --white: #ffffff;
   --ink-black: #0f172a;
   --deep-space-blue: #0f172a;
-  --cerulean: #0284c7;
-  --fresh-sky: #0ea5e9;
+  --cerulean: #4338ca;
+  --fresh-sky: #4f46e5;
 
   /* Quiet layered surfaces */
   --bg-canvas: #f8fafc;
   --bg-elevated: #ffffff;
   --bg-subtle: #f1f5f9;
-  --bg-tint-sky: rgba(2, 132, 199, 0.08);
-  --bg-tint-sky-strong: rgba(2, 132, 199, 0.14);
-  --bg-tint-cerulean: rgba(2, 132, 199, 0.08);
+  --bg-tint-sky: rgba(67, 56, 202, 0.08);
+  --bg-tint-sky-strong: rgba(67, 56, 202, 0.14);
+  --bg-tint-cerulean: rgba(67, 56, 202, 0.08);
   --bg-tint-blue: rgba(15, 23, 42, 0.04);
   --bg-frost: rgba(255, 255, 255, 0.88);
   --bg-frost-heavy: rgba(255, 255, 255, 0.96);
@@ -28,15 +28,15 @@
   --border-dotted: rgba(15, 23, 42, 0.09);
   --border-solid: rgba(15, 23, 42, 0.09);
   --border-hover: rgba(15, 23, 42, 0.18);
-  --border-sky: rgba(2, 132, 199, 0.36);
-  --border-cerulean: rgba(2, 132, 199, 0.3);
+  --border-sky: rgba(67, 56, 202, 0.34);
+  --border-cerulean: rgba(67, 56, 202, 0.28);
   --border-strong: rgba(15, 23, 42, 0.16);
 
   /* Subtle tactile elevation */
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-soft: 0 4px 16px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-float: 0 16px 40px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
-  --shadow-sky-glow: 0 0 0 3px rgba(2, 132, 199, 0.14);
+  --shadow-sky-glow: 0 0 0 3px rgba(67, 56, 202, 0.14);
 
   /* Semantic status indicators */
   --st-active-bg: #ecfdf5;

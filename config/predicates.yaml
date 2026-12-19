@@ -287,6 +287,29 @@ predicates:
     aliases:
       - design_note
       - code_note
+  config_constant:
+    cardinality: multi
+    type: string
+    aliases:
+      - constant
+      - config_value
+  config_setting:
+    cardinality: multi
+    type: string
+    aliases:
+      - setting
+      - compiler_version
+  service_image:
+    cardinality: multi
+    type: string
+    aliases:
+      - docker_service_image
+      - container_image
+  base_image:
+    cardinality: multi
+    type: string
+    aliases:
+      - docker_base_image
 
   # Phase 2 deterministic project scanner predicates
   project_name:

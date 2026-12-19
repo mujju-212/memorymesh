@@ -319,7 +319,7 @@ export const PROOF_CARDS: ProofCardItem[] = [
     id: "proof-eval",
     chip: "[Deterministic · 413 tests]",
     quote: [
-      "Passed 413 automated tests including synthetic conflict & bi-temporal suites, idempotent multi-repo indexing, and sub-second offline Q&A across 6,500+ indexed facts.",
+      "Verified by 420+ automated unit, property, and integration tests covering deterministic replay, GDPR at-rest erasure, and multi-agent MCP sync.",
     ],
     meta: "Phase 5 Real Eval & 5,000-File Scale Budget",
   },

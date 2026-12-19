@@ -129,6 +129,7 @@ class CodebaseIndexer:
     ) -> IndexReport:
         """Initialize full codebase memory or incrementally index modified/deleted files."""
         root = Path(root_path).resolve()
+        self._last_history_totals = None
         if not update_only and git_history > 0:
             hist_commits = self.backfill_git_history(root, max_commits=git_history, subpaths=subpaths)
         else:
@@ -151,6 +152,17 @@ class CodebaseIndexer:
             commit_sha=None,
         )
         report.commits_replayed = hist_commits
+        hist_totals = getattr(self, "_last_history_totals", None)
+        if hist_totals is not None:
+            report.files_added += hist_totals.files_added
+            report.files_modified += hist_totals.files_modified
+            report.files_deleted += hist_totals.files_deleted
+            report.entities_registered += hist_totals.entities_registered
+            report.claims_emitted += hist_totals.claims_emitted
+            report.retractions_emitted += hist_totals.retractions_emitted
+            report.touched_partitions += hist_totals.touched_partitions
+            if hist_totals.parse_errors:
+                report.parse_errors.extend(hist_totals.parse_errors)
         return report
 
     def backfill_git_history(
@@ -192,6 +204,7 @@ class CodebaseIndexer:
                 continue
 
         replayed = 0
+        hist_agg = IndexReport(root_path=str(root), mode="git_history")
         for sha, commit_dt in commits:
             ls_proc = subprocess.run(
                 ["git", "-C", str(root), "ls-tree", "-r", "-z", "--name-only", sha],
@@ -270,15 +283,25 @@ class CodebaseIndexer:
                         scan_res.deleted.append(prev_path)
 
             if scan_res.changed or scan_res.deleted:
-                self._apply_scan_result(
+                step_rep = self._apply_scan_result(
                     root=root,
                     scan_res=scan_res,
                     mode="git_history",
                     explicit_valid_from=commit_dt,
                     commit_sha=sha,
                 )
+                hist_agg.files_added += step_rep.files_added
+                hist_agg.files_modified += step_rep.files_modified
+                hist_agg.files_deleted += step_rep.files_deleted
+                hist_agg.entities_registered += step_rep.entities_registered
+                hist_agg.claims_emitted += step_rep.claims_emitted
+                hist_agg.retractions_emitted += step_rep.retractions_emitted
+                hist_agg.touched_partitions += step_rep.touched_partitions
+                if step_rep.parse_errors:
+                    hist_agg.parse_errors.extend(step_rep.parse_errors)
                 replayed += 1
 
+        self._last_history_totals = hist_agg
         return replayed
 
     def watch(

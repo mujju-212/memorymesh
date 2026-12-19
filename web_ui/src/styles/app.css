@@ -130,7 +130,7 @@
 
 .btn-sky {
   background: var(--bg-tint-sky);
-  color: #0369a1;
+  color: #3730a3;
   border-color: var(--border-sky);
   box-shadow: none;
 }
@@ -265,7 +265,7 @@
 .cluster-btn[data-selected="true"] {
   border-color: var(--border-sky);
   background: var(--bg-tint-sky);
-  color: #0369a1;
+  color: #3730a3;
   font-weight: 600;
 }
 

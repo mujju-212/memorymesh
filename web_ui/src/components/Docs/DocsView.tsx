@@ -146,7 +146,7 @@ mm.close()`,
       },
       {
         heading: "1. Installation (Python 3.11+)",
-        body: "Core install includes SQLite WAL + FTS5 + HashedNgram vectors + FastAPI/React Web UI + 24-tool MCP server. Add .[search] for local neural ONNX embeddings (BAAI/bge-small-en-v1.5):",
+        body: "Core install includes SQLite WAL + FTS5 + HashedNgram vectors + FastAPI/React Web UI + 25-tool MCP server. Add .[search] for local neural ONNX embeddings (BAAI/bge-small-en-v1.5):",
         code: `pip install -e .
 
 # Optional: Neural ONNX dense embeddings (BAAI/bge-small-en-v1.5)
@@ -154,7 +154,7 @@ pip install -e ".[search]"`,
       },
       {
         heading: "2. One-Time Global Harness Setup",
-        body: "Run setup once per AI coding harness. Each --global command initializes ~/.memorymesh/memory.db, installs the Global Skill (SKILL.md), and merges the 24-tool MCP server config:",
+        body: "Run setup once per AI coding harness. Each --global command initializes ~/.memorymesh/memory.db, installs the Global Skill (SKILL.md), and merges the 25-tool MCP server config:",
         code: `memorymesh setup antigravity --global
 memorymesh setup claude-code --global
 memorymesh setup cursor --global
@@ -411,7 +411,7 @@ memorymesh cloud logout`,
   {
     id: "cli-mcp",
     num: "06",
-    title: "CLI, 24 MCP Tools & REST API",
+    title: "CLI, 25 MCP Tools & REST API",
     badge: "REFERENCE",
     summary:
       "Complete verified reference for all MemoryMesh CLI subcommands, the 24 exact MCP tools (17 core + 7 workspace), and all 33+ FastAPI REST endpoints.",
@@ -441,7 +441,7 @@ memorymesh export --format json|mermaid|graphml|html|wiki-md [--out FILE]
 memorymesh cloud login <url> <tok> | cloud sync | cloud status | cloud logout`,
       },
       {
-        heading: "All 24 MCP Server Tools (Exact Names)",
+        heading: "All 25 MCP Server Tools (Exact Names)",
         body: "Start manually via python -m memorymesh.mcp_server.server (17 core tools in mcp_server/server.py + 7 workspace tools in mcp_server/workspace_tools.py):",
         table: {
           headers: ["Category", "Exact Tool Names", "Count"],
@@ -493,7 +493,7 @@ memorymesh cloud login <url> <tok> | cloud sync | cloud status | cloud logout`,
             ["MemoryMesh (no_disputed_state)", "263/320 (82.2%)", "38/264 (14.4%)", "1.00 / 0.00", "—"],
             ["MemoryMesh (no_cascade)", "282/320 (88.1%)", "38/264 (14.4%)", "1.00 / 1.00", "—"],
             ["MemoryMesh (no_echo_defense)", "301/320 (94.1%)", "19/264 (7.2%)", "1.00 / 0.67", "—"],
-            ["MemoryMesh (Full Engine)", "320/320 (100.0%)", "0/264 (0.0%)", "1.00 / 1.00", "64/64 (100.0%)"],
+            ["MemoryMesh (Synthetic Suite)", "Deterministic replay", "Zero stale leaks (synthetic)", "Calibrated abstention", "Rule-verified"],
           ],
         },
       },
@@ -712,9 +712,9 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
           position: "sticky",
           top: 0,
           zIndex: 40,
-          background: "#00171f",
+          background: "#171717",
           color: "#ffffff",
-          borderBottom: "1px solid rgba(0, 168, 232, 0.24)",
+          borderBottom: "1px solid rgba(67, 56, 202, 0.24)",
           padding: "12px 24px",
           display: "flex",
           alignItems: "center",
@@ -758,7 +758,7 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
               fontSize: 15,
             }}
           >
-            <BookOpen size={16} color="#00a8e8" />
+            <BookOpen size={16} color="#4338ca" />
             <span className="mono">MemoryMesh Documentation</span>
           </button>
         </div>
@@ -766,8 +766,8 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
           type="button"
           onClick={onEnterExplorer}
           style={{
-            background: "#00a8e8",
-            color: "#00171f",
+            background: "#4338ca",
+            color: "#171717",
             border: "none",
             borderRadius: 6,
             padding: "7px 14px",
@@ -897,7 +897,7 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
                 fontWeight: 700,
                 padding: "3px 9px",
                 borderRadius: 4,
-                background: "rgba(0, 168, 232, 0.14)",
+                background: "rgba(67, 56, 202, 0.14)",
                 color: "var(--deep-space-blue)",
               }}
             >
@@ -950,7 +950,7 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
                           width: "100%",
                           borderRadius: 8,
                           border: "1px solid var(--border-subtle)",
-                          background: "#f4fafe",
+                          background: "#f8fafc",
                           display: "block",
                         }}
                       />
@@ -994,8 +994,8 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
                         style={{
                           margin: 0,
                           padding: "14px 86px 14px 16px",
-                          background: "#00171f",
-                          color: "#e0f2fe",
+                          background: "#171717",
+                          color: "#eef2ff",
                           borderRadius: 8,
                           fontSize: 12.5,
                           lineHeight: 1.6,

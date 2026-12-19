@@ -70,7 +70,7 @@ export function AuthGate({
         display: "flex",
         flexDirection: "column",
         background:
-          "radial-gradient(ellipse 80% 55% at 50% 0%, rgba(0, 168, 232, 0.24), transparent 65%), linear-gradient(180deg, #00171f 0%, #002b47 62%, #003459 100%)",
+          "radial-gradient(ellipse 80% 55% at 50% 0%, rgba(67, 56, 202, 0.24), transparent 65%), linear-gradient(180deg, #171717 0%, #002b47 62%, #312e81 100%)",
         color: "#ffffff",
       }}
     >
@@ -78,7 +78,7 @@ export function AuthGate({
       <header
         style={{
           padding: "14px 24px",
-          borderBottom: "1px solid rgba(0, 168, 232, 0.22)",
+          borderBottom: "1px solid rgba(67, 56, 202, 0.22)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
@@ -125,7 +125,7 @@ export function AuthGate({
                 width: 28,
                 height: 28,
                 borderRadius: 6,
-                background: "linear-gradient(135deg, #007ea7, #00a8e8)",
+                background: "linear-gradient(135deg, #4f46e5, #4338ca)",
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -144,8 +144,8 @@ export function AuthGate({
           onClick={onOpenDocs}
           style={{
             background: "transparent",
-            color: "#7dd3fc",
-            border: "1px solid rgba(0,168,232,0.35)",
+            color: "#a5b4fc",
+            border: "1px solid rgba(67,56,202,0.35)",
             borderRadius: 6,
             padding: "6px 12px",
             fontSize: 12.5,
@@ -167,16 +167,16 @@ export function AuthGate({
             width: "100%",
             maxWidth: 440,
             background: "#ffffff",
-            color: "#00171f",
+            color: "#171717",
             borderRadius: 12,
-            border: "1px solid rgba(0, 168, 232, 0.35)",
+            border: "1px solid rgba(67, 56, 202, 0.35)",
             boxShadow: "0 24px 60px rgba(0, 0, 0, 0.42)",
             padding: 28,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Cloud size={20} style={{ color: "#007ea7" }} />
+              <Cloud size={20} style={{ color: "#4f46e5" }} />
               <h1 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.02em" }}>
                 {authMode === "signin" ? "Sign in to MemoryMesh" : "Create your MemoryMesh account"}
               </h1>
@@ -187,9 +187,9 @@ export function AuthGate({
                 fontSize: 10.5,
                 padding: "3px 8px",
                 borderRadius: 999,
-                background: "#f4fafe",
-                color: "#003459",
-                border: "1px solid rgba(0, 126, 167, 0.25)",
+                background: "#f8fafc",
+                color: "#312e81",
+                border: "1px solid rgba(79, 70, 229, 0.25)",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 4,
@@ -225,9 +225,9 @@ export function AuthGate({
               style={{
                 padding: "10px 12px",
                 borderRadius: 7,
-                background: "#f0f9ff",
-                border: "1px solid #bae6fd",
-                color: "#003459",
+                background: "#eef2ff",
+                border: "1px solid #c7d2fe",
+                color: "#312e81",
                 fontSize: 12.5,
                 marginBottom: 14,
               }}
@@ -350,7 +350,7 @@ export function AuthGate({
                     setErr(null);
                     setInfo(null);
                   }}
-                  style={{ background: "none", border: "none", color: "#007ea7", fontWeight: 700, cursor: "pointer", padding: 0 }}
+                  style={{ background: "none", border: "none", color: "#4f46e5", fontWeight: 700, cursor: "pointer", padding: 0 }}
                 >
                   Create an account
                 </button>
@@ -365,7 +365,7 @@ export function AuthGate({
                     setErr(null);
                     setInfo(null);
                   }}
-                  style={{ background: "none", border: "none", color: "#007ea7", fontWeight: 700, cursor: "pointer", padding: 0 }}
+                  style={{ background: "none", border: "none", color: "#4f46e5", fontWeight: 700, cursor: "pointer", padding: 0 }}
                 >
                   Sign in
                 </button>

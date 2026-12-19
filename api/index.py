@@ -467,18 +467,35 @@ def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str
         for f in facts:
             by_status[f["status"]] = by_status.get(f["status"], 0) + 1
         projects = [dataclasses.asdict(p) for p in derive_memory_projects(mm)]
+        code_nodes = 0
+        code_edges = 0
+        vectors = 0
+        with mm.store._write_lock:
+            for tbl, target in (("ws_code_nodes", "n"), ("ws_code_edges", "e"), ("ws_claim_vec", "v")):
+                exists = mm.store.conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+                ).fetchone()
+                if exists:
+                    val = int(mm.store.conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                    if target == "n":
+                        code_nodes = val
+                    elif target == "e":
+                        code_edges = val
+                    else:
+                        vectors = val
+            events_count = int(mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
         return {
             "workspace_id": "cloud",
             "workspace_root": None,
             "db_path": "supabase://mm_events",
             "projects": projects,
             "counts": {
-                "events": int(mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]),
+                "events": events_count,
                 "facts": len(facts),
                 "by_status": by_status,
-                "code_nodes": 0,
-                "code_edges": 0,
-                "vectors": 0,
+                "code_nodes": code_nodes,
+                "code_edges": code_edges,
+                "vectors": vectors,
                 "disputes": len(mm.list_disputes().get("disputes", [])),
             },
         }
