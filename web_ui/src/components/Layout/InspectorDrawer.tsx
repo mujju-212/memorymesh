@@ -92,8 +92,8 @@ export function InspectorDrawer({
     <aside className="drawer" data-wide={wide} role="dialog" aria-label="Provenance Inspector">
       <div className="drawer-header">
         <div style={{ minWidth: 0 }}>
-          <div className="mono" style={{ fontSize: 10, opacity: 0.78 }}>
-            PROVENANCE INSPECTOR
+          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>
+            Provenance inspector
           </div>
           <div
             style={{

@@ -261,7 +261,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
             </div>
             <div className="mm-bento-copy">
               <h3>Central Local SQLite Brain</h3>
-              <p>One hidden database (<code>~/.memorymesh/memory.db</code>) with 4.1 ms p95 recall, zero cloud lock-in, and zero telemetry.</p>
+              <p>One hidden database (<code>~/.memorymesh/memory.db</code>) with sub-second local recall, zero cloud lock-in, and zero telemetry.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "graph", "connect")}>
                 Connect Repo <ArrowRight size={12} />
               </button>

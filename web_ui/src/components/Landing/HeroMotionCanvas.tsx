@@ -213,7 +213,7 @@ export function HeroMotionCanvas() {
         <span className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", fontWeight: 600 }}>
           LIVE ENGINE SIMULATION · {scenario.toUpperCase()}
         </span>
-        <span className="pill-badge pill-ACTIVE">0.0% stale leakage</span>
+        <span className="pill-badge pill-ACTIVE">Bi-temporal replay</span>
       </div>
 
       <canvas

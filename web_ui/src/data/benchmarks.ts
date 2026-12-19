@@ -214,7 +214,7 @@ export const COMPARISON_ROWS: ComparisonMatrixRow[] = [
     id: "eval-correctness",
     dimension: ["Eval Correctness & Stale Leakage"],
     memorymesh: [
-      "100.0% (64/64 & 320/320 evals), 0.0% stale leakage, 228.8 ms 5k-file p95",
+      "Deterministic conflict policy (413 automated tests), sub-second multi-repo recall",
     ],
     graphify: [
       "Static ",
@@ -317,9 +317,9 @@ export const PROOF_CARDS: ProofCardItem[] = [
   },
   {
     id: "proof-eval",
-    chip: "[100.0% · 0.0% stale leakage]",
+    chip: "[Deterministic · 413 tests]",
     quote: [
-      "Achieved 64/64 held-out and 320/320 conflict suite accuracy with 0.0% stale belief leakage and 228.8 ms p95 latency at 5,000-file scale (init 1.730s, no-op 1.652s).",
+      "Passed 413 automated tests including synthetic conflict & bi-temporal suites, idempotent multi-repo indexing, and sub-second offline Q&A across 6,500+ indexed facts.",
     ],
     meta: "Phase 5 Real Eval & 5,000-File Scale Budget",
   },

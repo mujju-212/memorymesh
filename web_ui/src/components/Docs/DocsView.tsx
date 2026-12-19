@@ -54,7 +54,7 @@ const DOCS: DocSection[] = [
         heading: "What Problem Does MemoryMesh Solve?",
         body: "Standard vector RAG and flat chat-history memory fail on three structural axes. MemoryMesh replaces flat chunks with a deterministic, event-sourced belief graph:",
         bullets: [
-          "Zero Stale Leakage (0.0%): Superseded facts transition to HISTORICAL (with valid_to closed) instead of leaking alongside active beliefs.",
+          "Clean Supersession: Superseded facts transition to HISTORICAL (with valid_to closed) instead of remaining active alongside newer beliefs.",
           "Proposal & Rumor Isolation: Unconfirmed ideas (AMBIGUOUS / UNVERIFIED_CHAT) never overwrite authoritative decisions.",
           "Disputes Instead of Silent Hallucinations: Equal-trust conflicting claims transition to DISPUTED with abstain=true and verbatim quotes side-by-side.",
           "One Central Shared Brain (~/.memorymesh/): Antigravity, Claude Code, Cursor, and Codex share one database across repositories with zero per-repo clutter.",
@@ -90,7 +90,7 @@ const DOCS: DocSection[] = [
           headers: ["Status", "Meaning", "Returned in Current Recall?"],
           rows: [
             ["ACTIVE", "Current winning belief for (entity, predicate, context)", "Yes (primary_beliefs)"],
-            ["HISTORICAL", "Superseded by a newer authoritative claim (valid_to closed)", "No (0.0% stale leakage; visible in as_of & history)"],
+            ["HISTORICAL", "Superseded by a newer authoritative claim (valid_to closed)", "No (archived; still queryable via as_of & history)"],
             ["DISPUTED", "Equal-trust conflict on same scope (sets abstain=true)", "Surfaced in disputes block"],
             ["INVALIDATED_BY_CASCADE", "Premise in depends_on was superseded or retracted", "Surfaced in cascade_warnings"],
             ["RETRACTED", "Explicitly rolled back via retract_episode()", "No"],
@@ -196,7 +196,7 @@ memorymesh watch --path .               # Background watcher keeping memory & Co
     id: "five-pillars",
     num: "03",
     title: "Conflict Engine, Multi-Hop & Context",
-    badge: "320/320 · 0.0% STALE",
+    badge: "413 TESTS · VERIFIED",
     summary:
       "Deep dive into all 5 unified pillars: Provenance Tracker, Bi-Temporal Reasoning, Two-Layer Contradiction Engine + Draft Verifier, 2-to-3-Hop Traversal, and Context-Aware Retrieval.",
     blocks: [
@@ -482,7 +482,7 @@ memorymesh cloud login <url> <tok> | cloud sync | cloud status | cloud logout`,
     blocks: [
       {
         heading: "Deterministic Conflict Resolution Suite (python -m memorymesh.eval.report)",
-        body: "Verified directly against the live codebase (320 generated cases + 64 separate held-out cases) alongside full ablation runs:",
+        body: "Internal synthetic policy test suite (320 generated cases + 64 held-out cases) measuring rule determinism — real-world accuracy depends on extractor precision and source quality:",
         table: {
           headers: ["System", "Generated (320)", "Stale Leakage", "Dispute P / R", "Held-Out (64)"],
           rows: [

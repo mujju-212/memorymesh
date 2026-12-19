@@ -367,7 +367,7 @@
   gap: 8px;
   padding: 5px 14px;
   border-radius: 999px;
-  border: 1px dashed rgba(0, 168, 232, 0.55);
+  border: 1px solid rgba(0, 168, 232, 0.55);
   background: rgba(0, 23, 31, 0.55);
   color: #7dd3fc;
   font-size: 12px;
@@ -534,7 +534,7 @@
   font-size: 11px;
   padding: 3px 10px;
   border-radius: 4px;
-  border: 1px dashed rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   color: rgba(255, 255, 255, 0.86);
   transition: border-color 180ms ease, color 180ms ease;
 }
@@ -548,7 +548,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 16px;
-  border-top: 1px dashed rgba(0, 168, 232, 0.35);
+  border-top: 1px solid rgba(0, 168, 232, 0.35);
   padding-top: 28px;
   text-align: left;
 }
@@ -766,7 +766,7 @@
     linear-gradient(to right, rgba(0, 52, 89, 0.045) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(0, 52, 89, 0.045) 1px, transparent 1px);
   background-size: 18px 18px;
-  border: 1px dashed rgba(0, 52, 89, 0.14);
+  border: 1px solid rgba(0, 52, 89, 0.14);
   border-radius: 4px;
   overflow: hidden;
 }
@@ -813,7 +813,7 @@
   font-family: var(--font-mono);
   font-size: 10.5px;
   padding: 3px 7px;
-  border: 1px dashed rgba(0, 52, 89, 0.25);
+  border: 1px solid rgba(0, 52, 89, 0.25);
   color: var(--text-muted);
   background: #ffffff;
   border-radius: 2px;
@@ -881,13 +881,13 @@
 /* ---------- 4. Side by Side Comparison Table ---------- */
 .mm-compare-wrap {
   overflow-x: auto;
-  border-top: 1px dashed var(--border-dotted);
-  border-bottom: 1px dashed var(--border-dotted);
+  border-top: 1px solid var(--border-solid);
+  border-bottom: 1px solid var(--border-solid);
 }
 
 table.mm-cmp-table { width: 100%; border-collapse: collapse; min-width: 720px; font-size: 13.5px; }
 table.mm-cmp-table th,
-table.mm-cmp-table td { text-align: left; padding: 14px; border-bottom: 1px dashed rgba(0, 52, 89, 0.14); vertical-align: middle; }
+table.mm-cmp-table td { text-align: left; padding: 14px; border-bottom: 1px solid rgba(0, 52, 89, 0.14); vertical-align: middle; }
 table.mm-cmp-table tr:last-child td { border-bottom: none; }
 table.mm-cmp-table thead th { font-weight: 700; color: var(--ink-black); padding: 18px 14px; border-bottom: 1px solid var(--border-solid); }
 table.mm-cmp-table tbody tr { transition: background-color 150ms ease; }
@@ -931,7 +931,7 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
 .mm-install-bar {
   margin-top: 22px;
   padding: 18px 22px;
-  border: 1px dashed var(--border-dotted);
+  border: 1px solid var(--border-solid);
   border-radius: 6px;
   display: flex;
   align-items: center;
@@ -962,7 +962,7 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
 .mm-trust-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
 .mm-trust-card {
   padding: 20px 18px;
-  border: 1px dashed var(--border-dotted);
+  border: 1px solid var(--border-solid);
   border-radius: 6px;
   background: #ffffff;
   display: flex;
@@ -984,7 +984,7 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
 .mm-soc2-bar {
   margin-top: 20px;
   padding: 14px 20px;
-  border: 1px dashed var(--border-dotted);
+  border: 1px solid var(--border-solid);
   background: var(--bg-canvas);
   border-radius: 4px;
   display: flex;
@@ -1033,9 +1033,9 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
     repeating-linear-gradient(45deg, rgba(0, 126, 167, 0.14) 0px, rgba(0, 126, 167, 0.14) 1px, transparent 1px, transparent 13px);
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
-  border-top: 1px dashed rgba(0, 168, 232, 0.5);
-  border-left: 1px dashed rgba(0, 168, 232, 0.35);
-  border-right: 1px dashed rgba(0, 168, 232, 0.35);
+  border-top: 1px solid rgba(0, 168, 232, 0.5);
+  border-left: 1px solid rgba(0, 168, 232, 0.35);
+  border-right: 1px solid rgba(0, 168, 232, 0.35);
   pointer-events: none;
 }
 
@@ -1063,7 +1063,7 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
   flex-wrap: wrap;
   gap: 24px;
   padding-bottom: 36px;
-  border-bottom: 1px dashed rgba(0, 168, 232, 0.3);
+  border-bottom: 1px solid rgba(0, 168, 232, 0.3);
 }
 
 .mm-ft-brand { max-width: 380px; }

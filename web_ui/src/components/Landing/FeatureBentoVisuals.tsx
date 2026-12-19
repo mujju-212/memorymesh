@@ -1108,7 +1108,7 @@ export function QuarantineFirewallVisual({ className }: VisualClassProps = {}) {
           fontSize="8"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
         >
-          0.0% recall leakage
+          Superseded facts closed
         </text>
       </svg>
     </div>

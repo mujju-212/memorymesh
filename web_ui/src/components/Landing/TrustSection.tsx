@@ -12,7 +12,7 @@ export interface TrustSectionProps {
 const TRUST_CARDS: Array<{ shape: TrustShape; title: string; desc: string }> = [
   {
     shape: "globe",
-    title: "Local SQLite (4.1 ms)",
+    title: "Local-First SQLite WAL",
     desc: "All beliefs, quotes, and code symbols live in ~/.memorymesh/memory.db using SQLite WAL + FTS5 with zero cloud requirement.",
   },
   {

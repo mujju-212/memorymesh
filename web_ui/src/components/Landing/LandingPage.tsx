@@ -72,7 +72,7 @@ const HOW_IT_WORKS = [
 const COMPARISON_ROWS = [
   {
     cap: "Conflict resolution & dispute queue",
-    mm: { icon: "✓", kind: "yes", text: "100.0% (320/320) · 0.0% stale" },
+    mm: { icon: "✓", kind: "yes", text: "Deterministic replay · supersedes stale facts" },
     graphify: { icon: "◧", kind: "part", text: "Repo memory notes; no dispute ladder" },
     rag: { icon: "✕", kind: "no", text: "Returns conflicting chunks together" },
     append: { icon: "✕", kind: "no", text: "11.9% accuracy (92.8% stale)" },
@@ -114,7 +114,7 @@ const COMPARISON_ROWS = [
   },
   {
     cap: "Privacy & local execution",
-    mm: { icon: "✓", kind: "yes", text: "100% local SQLite · 4.1 ms p95 · 0 telemetry" },
+    mm: { icon: "✓", kind: "yes", text: "Local SQLite WAL · sub-second recall · 0 telemetry" },
     graphify: { icon: "✓", kind: "yes", text: "Open-source CLI + optional cloud" },
     rag: { icon: "◧", kind: "part", text: "Often requires cloud vector DB" },
     append: { icon: "✓", kind: "yes", text: "Local log" },
@@ -128,7 +128,7 @@ const FAQS = [
   },
   {
     q: "Does it run completely locally without cloud uploads?",
-    a: "Yes. By default everything lives inside one central hidden SQLite database (~/.memorymesh/memory.db) shared by all your agents with 4.1 ms p95 latency and zero telemetry. When you want multi-machine sync across laptops, you can optionally link your own Vercel + Supabase Cloud Sync hub with a revocable personal token.",
+    a: "Yes. By default everything lives inside one central hidden SQLite database (~/.memorymesh/memory.db) shared by all your agents with sub-second local recall and zero telemetry. When you want multi-machine sync across laptops, you can optionally link your own Vercel + Supabase Cloud Sync hub with a revocable personal token.",
   },
   {
     q: "Can multiple AI agents share the same memory?",
@@ -439,9 +439,9 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
           <div className="mm-metrics-strip">
             {[
-              { val: "100%", label: "Conflict resolution accuracy across 320 generated & 64 held-out cases" },
-              { val: "0.0%", label: "Stale belief leakage across supersessions, scopes, and dependency cascades" },
-              { val: "4.1 ms", label: "p95 deterministic recall latency inside local SQLite WAL + FTS5" },
+              { val: "Event-Sourced", label: "Append-only SQLite WAL ledger with hash-verified deterministic replay" },
+              { val: "Zero-Residue", label: "Content-addressed blob offloading with WAL checkpoint & VACUUM on forget" },
+              { val: "< 500 ms", label: "Offline local codebase Q&A across 6,500+ indexed facts, zero telemetry" },
             ].map((m) => (
               <div key={m.val} className="mm-metric-item">
                 <div className="mono mm-metric-val">{m.val}</div>

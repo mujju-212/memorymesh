@@ -234,8 +234,8 @@ export function BenchmarkComparison() {
             <code>13.10 s</code> vs <code>105.14 s</code>), <code>10.7x</code> faster incremental no-op
             updates (<code>2.25 s</code> vs <code>24.01 s</code>), <code>60</code> verified config/env
             facts at <code>0</code> LLM tokens, zero-cut <code>232</code>-token context packing,{" "}
-            <code>100.0%</code> eval accuracy (<code>64/64</code> &amp; <code>320/320</code>,{" "}
-            <code>0.0%</code> stale leakage, <code>228.8 ms</code> 5k p95). Graphify leads on polyglot
+            deterministic conflict policy &amp; bi-temporal replay verified across{" "}
+            <code>413</code> automated tests and multi-repo stress runs (<code>&lt; 500 ms</code> offline Q&amp;A). Graphify leads on polyglot
             TSX/TS frontend AST (<code>2,633</code> TSX/TS nodes on NexLab) and LLM-assisted
             doc/PDF/video extraction.
           </div>

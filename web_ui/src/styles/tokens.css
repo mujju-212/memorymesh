@@ -1,55 +1,64 @@
 :root {
-  /* Core 5-color MemoryMesh palette */
-  --white: #ffffffff;
-  --ink-black: #00171fff;
-  --deep-space-blue: #003459ff;
-  --cerulean: #007ea7ff;
-  --fresh-sky: #00a8e8ff;
+  /* Precision Neutral Architectural Palette + Signal Sky Accent */
+  --white: #ffffff;
+  --ink-black: #0f172a;
+  --deep-space-blue: #0f172a;
+  --cerulean: #0284c7;
+  --fresh-sky: #0ea5e9;
 
-  /* Translucent tints strictly derived from the 5 core hexes */
-  --bg-canvas: #f4fafe;
-  --bg-elevated: var(--white);
-  --bg-subtle: #eaf4fa;
-  --bg-tint-sky: rgba(0, 168, 232, 0.08);
-  --bg-tint-sky-strong: rgba(0, 168, 232, 0.16);
-  --bg-tint-cerulean: rgba(0, 126, 167, 0.09);
-  --bg-tint-blue: rgba(0, 52, 89, 0.05);
-  --bg-frost: rgba(255, 255, 255, 0.86);
-  --bg-frost-heavy: rgba(255, 255, 255, 0.94);
+  /* Quiet layered surfaces */
+  --bg-canvas: #f8fafc;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-tint-sky: rgba(2, 132, 199, 0.08);
+  --bg-tint-sky-strong: rgba(2, 132, 199, 0.14);
+  --bg-tint-cerulean: rgba(2, 132, 199, 0.08);
+  --bg-tint-blue: rgba(15, 23, 42, 0.04);
+  --bg-frost: rgba(255, 255, 255, 0.88);
+  --bg-frost-heavy: rgba(255, 255, 255, 0.96);
 
-  --text-primary: var(--ink-black);
-  --text-secondary: rgba(0, 23, 31, 0.72);
-  --text-muted: rgba(0, 23, 31, 0.56);
-  --text-inverse: var(--white);
+  /* Crisp typography contrast hierarchy */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-inverse: #ffffff;
   --text-inverse-muted: rgba(255, 255, 255, 0.72);
 
-  --border-dotted: rgba(0, 52, 89, 0.24);
-  --border-solid: rgba(0, 52, 89, 0.14);
-  --border-sky: rgba(0, 168, 232, 0.44);
-  --border-cerulean: rgba(0, 126, 167, 0.36);
-  --border-strong: var(--deep-space-blue);
+  /* Hairline structural borders (zero dashed prototype chrome) */
+  --border-dotted: rgba(15, 23, 42, 0.09);
+  --border-solid: rgba(15, 23, 42, 0.09);
+  --border-hover: rgba(15, 23, 42, 0.18);
+  --border-sky: rgba(2, 132, 199, 0.36);
+  --border-cerulean: rgba(2, 132, 199, 0.3);
+  --border-strong: rgba(15, 23, 42, 0.16);
 
-  --shadow-soft: 0 10px 28px rgba(0, 23, 31, 0.07);
-  --shadow-float: 0 20px 48px rgba(0, 23, 31, 0.14);
-  --shadow-sky-glow: 0 0 0 1px rgba(0, 168, 232, 0.25), 0 14px 36px rgba(0, 52, 89, 0.12);
+  /* Subtle tactile elevation */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-soft: 0 4px 16px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-float: 0 16px 40px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-sky-glow: 0 0 0 3px rgba(2, 132, 199, 0.14);
 
-  /* Semantic status indicators paired always with text badges/icons */
-  --st-active-bg: rgba(0, 168, 232, 0.12);
-  --st-active-fg: var(--deep-space-blue);
-  --st-disputed-bg: rgba(217, 119, 6, 0.12);
-  --st-disputed-fg: #92400e;
-  --st-danger-bg: rgba(185, 28, 28, 0.11);
-  --st-danger-fg: #991b1b;
-  --st-hist-bg: rgba(0, 23, 31, 0.07);
-  --st-hist-fg: rgba(0, 23, 31, 0.72);
+  /* Semantic status indicators */
+  --st-active-bg: #ecfdf5;
+  --st-active-fg: #047857;
+  --st-active-border: #a7f3d0;
+  --st-disputed-bg: #fffbeb;
+  --st-disputed-fg: #b45309;
+  --st-disputed-border: #fde68a;
+  --st-danger-bg: #fef2f2;
+  --st-danger-fg: #b91c1c;
+  --st-danger-border: #fecaca;
+  --st-hist-bg: #f1f5f9;
+  --st-hist-fg: #475569;
+  --st-hist-border: rgba(15, 23, 42, 0.1);
 
   /* Typography */
   --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* Radii */
-  --radius-xs: 2px;
-  --radius-sm: 4px;
+  /* Consistent modern radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-pill: 9999px;
@@ -71,8 +80,9 @@ body, #root {
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.5;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -83,102 +93,83 @@ button, input, select, textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--fresh-sky);
+  outline: 2px solid var(--cerulean);
   outline-offset: 2px;
 }
 
 .mono {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Blueprint dot + hairline isometric grid surface */
+/* Ultra-subtle architectural dot canvas (Figma / React Flow style) */
 .blueprint-grid {
-  background-color: var(--bg-canvas);
-  background-image:
-    radial-gradient(circle, rgba(0, 52, 89, 0.15) 1px, transparent 1px),
-    linear-gradient(to right, rgba(0, 126, 167, 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 126, 167, 0.045) 1px, transparent 1px);
-  background-size: 24px 24px, 96px 96px, 96px 96px;
+  background-color: #fafbfc;
+  background-image: radial-gradient(circle, rgba(15, 23, 42, 0.085) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
-/* Shared Workspace Explorer L-bracket frame */
+/* Clean elevated workbench surface */
 .bracket-card {
   position: relative;
-  background: var(--white);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-solid);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .bracket-card[data-active="true"] {
-  border-color: rgba(0, 168, 232, 0.45);
-  background: linear-gradient(180deg, rgba(0, 168, 232, 0.03), var(--white));
+  border-color: var(--border-sky);
+  box-shadow: var(--shadow-soft);
 }
 
+/* Retire decorative prototype corner brackets */
 .corner-marks {
   position: relative;
 }
 
-.corner-marks::before,
-.corner-marks::after {
-  content: "";
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  pointer-events: none;
-}
-
-.corner-marks::before {
-  top: -1px;
-  left: -1px;
-  border-top: 2px solid var(--fresh-sky);
-  border-left: 2px solid var(--fresh-sky);
-}
-
-.corner-marks::after {
-  bottom: -1px;
-  right: -1px;
-  border-bottom: 2px solid var(--fresh-sky);
-  border-right: 2px solid var(--fresh-sky);
-}
-
 .dotted-row {
-  border-bottom: 1px dashed var(--border-dotted);
+  border-bottom: 1px solid var(--border-solid);
 }
 
+/* Modern pill status badges */
 .pill-badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.005em;
   white-space: nowrap;
 }
 
 .pill-ACTIVE, .pill-VERIFIED_TOOL, .pill-SYSTEM_OF_RECORD {
   background: var(--st-active-bg);
   color: var(--st-active-fg);
-  border: 1px solid rgba(0, 126, 167, 0.35);
+  border: 1px solid var(--st-active-border);
 }
 
 .pill-DISPUTED, .pill-SUSPECT {
   background: var(--st-disputed-bg);
   color: var(--st-disputed-fg);
-  border: 1px solid rgba(217, 119, 6, 0.35);
+  border: 1px solid var(--st-disputed-border);
 }
 
 .pill-QUARANTINED, .pill-RETRACTED, .pill-REJECTED, .pill-INVALIDATED_BY_CASCADE, .pill-EXTERNAL_UNTRUSTED {
   background: var(--st-danger-bg);
   color: var(--st-danger-fg);
-  border: 1px solid rgba(185, 28, 28, 0.35);
+  border: 1px solid var(--st-danger-border);
 }
 
 .pill-HISTORICAL, .pill-AUTHORITATIVE_USER, .pill-DOCUMENT, .pill-neutral {
   background: var(--st-hist-bg);
   color: var(--st-hist-fg);
-  border: 1px solid var(--border-solid);
+  border: 1px solid var(--st-hist-border);
 }
 
 @media (prefers-reduced-motion: reduce) {
