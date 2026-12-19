@@ -92,6 +92,7 @@ class AskRequest(BaseModel):
 class VerifyDraftRequest(BaseModel):
     draft_text: str
     subject: str | None = None
+    project: str | None = None
 
 class ContextRequest(BaseModel):
     query: str | None = None
@@ -324,7 +325,23 @@ def create_web_router(
         return load_project(proj_dir, ws_root)
 
     @router.get("/overview")
-    def api_overview() -> dict[str, Any]:
+    def api_overview(
+        authorization: str | None = Header(default=None),
+        x_agent_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        if auth_guard is not None:
+            try:
+                auth_guard(authorization, x_agent_id)
+            except HTTPException:
+                return {
+                    "auth_required": True,
+                    "authenticated": False,
+                    "workspace_id": None,
+                    "workspace_root": None,
+                    "db_path": None,
+                    "projects": [],
+                    "counts": {},
+                }
         ws, entries = _projects()
         facts = mm.store.list_facts()
         status_counts: dict[str, int] = {}
@@ -1141,9 +1158,30 @@ def create_web_router(
                 },
             )
             slot["count"] += 1
+        review_queue = list(bundle.get("review_queue", []))
+        if project:
+            rq_claim_ids = [str(item.get("claim_id") or "") for item in review_queue if item.get("claim_id")]
+            rq_events = mm.store.get_events_by_ids(rq_claim_ids) if rq_claim_ids else {}
+            filtered_rq: list[dict[str, Any]] = []
+            for item in review_queue:
+                detail = item.get("detail") if isinstance(item.get("detail"), dict) else {}
+                ent_cand = str(
+                    item.get("entity_id")
+                    or item.get("entity")
+                    or detail.get("entity_id")
+                    or detail.get("subject")
+                    or ""
+                )
+                if not ent_cand and item.get("claim_id"):
+                    ce = rq_events.get(str(item["claim_id"]))
+                    if ce is not None:
+                        ent_cand = str(ce.payload.get("subject") or "")
+                if ent_cand and _match_project(ent_cand, project):
+                    filtered_rq.append(item)
+            review_queue = filtered_rq
         return {
             "disputes": disputes,
-            "review_queue": bundle.get("review_queue", []),
+            "review_queue": review_queue,
             "unmapped_predicates": sorted(unmapped_counts.values(), key=lambda x: (-x["count"], x["name"])),
         }
 
@@ -1300,96 +1338,115 @@ def create_web_router(
                 res["result"]["notes"] = []
             except Exception:
                 pass
-        if is_llm_configured():
-            try:
-                res_obj = res.setdefault("result", {})
-                beliefs = list(res_obj.get("primary_beliefs") or [])
-                disputes = list(res_obj.get("disputes") or [])
-                if len(beliefs) < 6 and not disputes:
-                    q_lower = req.question.lower()
-                    q_tokens = [
-                        tok
-                        for tok in re.findall(r"[a-z0-9_-]{3,}", q_lower)
-                        if tok not in {"what", "does", "this", "that", "with", "uses", "used", "have", "about", "which", "from", "show", "list", "tell"}
-                    ]
-                    q_tok_set = set(q_tokens)
-                    candidates = [
-                        f for f in mm.store.list_facts()
-                        if f.get("status") == "ACTIVE"
-                        and f.get("predicate") not in {"file_language", "file_line_count", "file_status", "file_sha256"}
-                    ]
-                    if pid:
-                        candidates = [f for f in candidates if _match_project(str(f.get("entity_id") or ""), pid)]
+        # Deterministic codebase category retrieval + offline answer synthesis (works with or without an LLM)
+        try:
+            res_obj = res.setdefault("result", {})
+            beliefs = list(res_obj.get("primary_beliefs") or [])
+            disputes = list(res_obj.get("disputes") or [])
+            if len(beliefs) < 6 and not disputes:
+                q_lower = req.question.lower()
+                q_tokens = [
+                    tok
+                    for tok in re.findall(r"[a-z0-9_-]{3,}", q_lower)
+                    if tok not in {"what", "does", "this", "that", "with", "uses", "used", "have", "about", "which", "from", "show", "list", "tell", "exist", "work", "how"}
+                ]
+                q_tok_set = set(q_tokens)
+                candidates = [
+                    f for f in mm.store.list_facts()
+                    if f.get("status") == "ACTIVE"
+                    and f.get("predicate") not in {"file_language", "file_line_count", "file_status", "file_sha256"}
+                ]
+                if pid:
+                    candidates = [f for f in candidates if _match_project(str(f.get("entity_id") or ""), pid)]
 
-                    want_routes = bool(q_tok_set & {"route", "routes", "endpoint", "endpoints", "api", "rest", "flask", "fastapi"})
-                    want_contracts = bool(q_tok_set & {"contract", "contracts", "solidity", "blockchain", "smart", "ethereum", "web3", "sol"})
-                    want_schemas = bool(q_tok_set & {"database", "table", "tables", "sql", "schema", "schemas", "model", "models", "postgres", "postgresql"})
-                    want_ui = bool(q_tok_set & {"frontend", "react", "component", "components", "page", "pages", "ui", "jsx", "tsx"})
-                    want_auth = bool(q_tok_set & {"auth", "authentication", "login", "jwt", "token", "role", "roles"})
-                    want_overview = bool(q_tok_set & {"stack", "tech", "architecture", "overview", "summary", "purpose", "built"})
+                want_routes = bool(q_tok_set & {"route", "routes", "endpoint", "endpoints", "api", "rest", "flask", "fastapi"})
+                want_contracts = bool(q_tok_set & {"contract", "contracts", "solidity", "blockchain", "smart", "ethereum", "web3", "sol"})
+                want_schemas = bool(q_tok_set & {"database", "table", "tables", "sql", "schema", "schemas", "model", "models", "postgres", "postgresql"})
+                want_ui = bool(q_tok_set & {"frontend", "react", "component", "components", "page", "pages", "ui", "jsx", "tsx"})
+                want_auth = bool(q_tok_set & {"auth", "authentication", "login", "jwt", "token", "role", "roles"})
+                want_overview = bool(q_tok_set & {"stack", "tech", "architecture", "overview", "summary", "purpose", "built"})
 
-                    seen_keys = {
-                        (str(b.get("entity") or b.get("entity_id") or ""), str(b.get("predicate") or ""), str(b.get("value") or ""))
-                        for b in beliefs
-                    }
-                    scored: list[tuple[int, dict[str, Any]]] = []
+                seen_keys = {
+                    (str(b.get("entity") or b.get("entity_id") or ""), str(b.get("predicate") or ""), str(b.get("value") or ""))
+                    for b in beliefs
+                }
+                scored: list[tuple[int, dict[str, Any]]] = []
+                for f in candidates:
+                    ent = str(f.get("entity_id") or "")
+                    fp = str(f.get("predicate") or "")
+                    val = str(f.get("value") or "")
+                    if (ent, fp, val) in seen_keys:
+                        continue
+                    blob = f"{ent} {fp} {val}".lower()
+                    score = sum(2 for tok in q_tokens if tok in blob)
+                    if want_routes and fp == "endpoint":
+                        score += 6
+                    if want_contracts and (".sol" in ent.lower() or "blockchain" in ent.lower() or "contract" in val.lower() or fp == "smart_contract"):
+                        score += 6
+                    if want_schemas and (fp in {"schema", "database"} or "/models/" in ent.lower()):
+                        score += 6
+                    if want_ui and fp in {"ui_component", "frontend_framework"}:
+                        score += 6
+                    if want_auth and (fp in {"auth_method", "auth_flow"} or "auth" in ent.lower() or "jwt" in blob or "login" in blob):
+                        score += 6
+                    if want_overview and (not ent.startswith("project:") or "/" not in ent):
+                        score += 6
+                        if fp in {"framework", "frontend_framework", "database", "deploy_target", "architecture", "auth_method", "security_policy", "schema", "feature", "unmapped:primary_purpose"}:
+                            score += 2
+                    if score > 0:
+                        scored.append((score, f))
+
+                if not scored and not beliefs:
                     for f in candidates:
                         ent = str(f.get("entity_id") or "")
-                        fp = str(f.get("predicate") or "")
-                        val = str(f.get("value") or "")
-                        if (ent, fp, val) in seen_keys:
-                            continue
-                        blob = f"{ent} {fp} {val}".lower()
-                        score = sum(2 for tok in q_tokens if tok in blob)
-                        if want_routes and fp == "endpoint":
-                            score += 4
-                        if want_contracts and (".sol" in ent.lower() or "blockchain" in ent.lower() or "contract" in val.lower()):
-                            score += 4
-                        if want_schemas and fp in {"schema", "database"}:
-                            score += 4
-                        if want_ui and fp in {"ui_component", "frontend_framework"}:
-                            score += 4
-                        if want_auth and (fp in {"auth_method", "auth_flow"} or "auth" in ent.lower()):
-                            score += 4
-                        if want_overview and (not ent.startswith("project:") or "/" not in ent):
-                            score += 6
-                            if fp in {"framework", "frontend_framework", "database", "deploy_target", "architecture", "auth_method", "security_policy", "schema", "feature", "unmapped:primary_purpose"}:
-                                score += 2
-                        if score > 0:
-                            scored.append((score, f))
+                        if not ent.startswith("project:") or "/" not in ent:
+                            scored.append((1, f))
 
-                    if not scored and not beliefs:
-                        for f in candidates:
-                            ent = str(f.get("entity_id") or "")
-                            if not ent.startswith("project:") or "/" not in ent:
-                                scored.append((1, f))
+                scored.sort(key=lambda kv: (-kv[0], str(kv[1].get("entity_id") or "")))
+                limit_extra = max(0, 18 - len(beliefs))
+                top_facts = [f for _, f in scored[:limit_extra]]
+                if top_facts:
+                    ce_map = mm.store.get_events_by_ids([str(f["fact_id"]) for f in top_facts if f.get("fact_id")])
+                    for f in top_facts:
+                        fid = str(f.get("fact_id") or "")
+                        ce = ce_map.get(fid)
+                        qtxt = ""
+                        if ce is not None:
+                            qtxt = str(ce.payload.get("quote") or "")
+                            if not qtxt and ce.payload.get("quote_sha256"):
+                                qtxt = mm.store.get_blob(str(ce.payload["quote_sha256"])) or ""
+                        beliefs.append({**f, "entity": f.get("entity_id"), "quote": qtxt})
+                    res_obj["primary_beliefs"] = beliefs
 
-                    scored.sort(key=lambda kv: (-kv[0], str(kv[1].get("entity_id") or "")))
-                    limit_extra = max(0, 18 - len(beliefs))
-                    top_facts = [f for _, f in scored[:limit_extra]]
-                    if top_facts:
-                        ce_map = mm.store.get_events_by_ids([str(f["fact_id"]) for f in top_facts if f.get("fact_id")])
-                        for f in top_facts:
-                            fid = str(f.get("fact_id") or "")
-                            ce = ce_map.get(fid)
-                            qtxt = ""
-                            if ce is not None:
-                                qtxt = str(ce.payload.get("quote") or "")
-                                if not qtxt and ce.payload.get("quote_sha256"):
-                                    qtxt = mm.store.get_blob(str(ce.payload["quote_sha256"])) or ""
-                            beliefs.append({**f, "entity": f.get("entity_id"), "quote": qtxt})
-                        res_obj["primary_beliefs"] = beliefs
-                if beliefs or disputes:
-                    facts_lines = [
-                        f"- {b.get('entity') or b.get('entity_id')}.{b.get('predicate')} = {b.get('value')} (status={b.get('status')})"
-                        + (f" — quote: {b.get('quote')}" if b.get("quote") else "")
-                        for b in beliefs[:20]
-                    ]
-                    disp_lines = [
-                        f"- DISPUTE on {d.get('entity_id')}.{d.get('predicate')}: "
-                        + " vs ".join(str(c.get("value")) for c in (d.get("claims") or []))
-                        for d in disputes[:5]
-                    ]
+            if beliefs or disputes:
+                facts_lines = [
+                    f"- {b.get('entity') or b.get('entity_id')}.{b.get('predicate')} = {b.get('value')} (status={b.get('status')})"
+                    + (f" — quote: {b.get('quote')}" if b.get("quote") else "")
+                    for b in beliefs[:20]
+                ]
+                disp_lines = [
+                    f"- DISPUTE on {d.get('entity_id')}.{d.get('predicate')}: "
+                    + " vs ".join(str(c.get("value")) for c in (d.get("claims") or []))
+                    for d in disputes[:5]
+                ]
+                # Synthesize deterministic grounded summary when offline (or as fallback)
+                if not res_obj.get("answer"):
+                    summary_parts = []
+                    if disputes:
+                        summary_parts.append("Open disputes: " + "; ".join(
+                            f"{d.get('entity_id')}.{d.get('predicate')} ({' vs '.join(str(c.get('value')) for c in (d.get('claims') or []))})"
+                            for d in disputes[:3]
+                        ))
+                    if beliefs:
+                        summary_parts.append("; ".join(
+                            f"{b.get('entity') or b.get('entity_id')}.{b.get('predicate')} = {b.get('value')}"
+                            for b in beliefs[:8]
+                        ))
+                    synth = " | ".join(summary_parts)
+                    res_obj["answer"] = synth
+                    res["answer"] = synth
+
+                if is_llm_configured():
                     prompt = (
                         "Answer the user's question concisely (2-5 sentences or compact bullets) using ONLY the grounded facts and disputes below. "
                         "If there is a dispute, explicitly state the conflicting values and do not pick a winner.\n\n"
@@ -1400,8 +1457,10 @@ def create_web_router(
                     llm_ans = chat_completion([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=1600)
                     if llm_ans:
                         res["llm_answer"] = llm_ans
-            except Exception:
-                pass
+                        res["answer"] = llm_ans
+                        res_obj["answer"] = llm_ans
+        except Exception:
+            pass
         return {**res, "project_id": pid, "workspace_id": ws.workspace_id if ws else None}
 
     @router.post("/context")
@@ -2814,7 +2873,7 @@ def create_web_router(
 
     @router.post("/verify-draft")
     def api_verify_draft(req: VerifyDraftRequest) -> dict[str, Any]:
-        return mm.verify_draft(req.draft_text, subject=req.subject)
+        return mm.verify_draft(req.draft_text, subject=req.subject, project=req.project)
 
     @router.get("/traverse")
     def api_traverse(

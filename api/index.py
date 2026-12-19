@@ -55,6 +55,45 @@ app.add_middleware(
 
 _cloud = SupabaseCloudStore()
 
+import threading
+import time
+from collections import deque
+
+_RATE_LIMIT_RPM = max(10, int(os.environ.get("MEMORYMESH_RATE_LIMIT_RPM", "120")))
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[str, deque[float]] = {}
+
+_MESH_CACHE_LOCK = threading.Lock()
+_MESH_CACHE_TTL_SEC = max(5.0, float(os.environ.get("MEMORYMESH_CLOUD_CACHE_TTL", "30")))
+# user_id -> (expires_at, event_count, max_seq, MemoryMesh)
+_USER_MESH_CACHE: dict[str, tuple[float, int, int, MemoryMesh]] = {}
+
+
+def _check_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with _RATE_LOCK:
+        bucket = _RATE_BUCKETS.setdefault(key, deque())
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= _RATE_LIMIT_RPM:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded; retry shortly",
+                headers={"Retry-After": "10"},
+            )
+        bucket.append(now)
+
+
+def _invalidate_user_mesh_cache(user_id: str) -> None:
+    with _MESH_CACHE_LOCK:
+        old = _USER_MESH_CACHE.pop(user_id, None)
+        if old is not None:
+            try:
+                old[3].close()
+            except Exception:
+                pass
+
 
 class TokenCreateRequest(BaseModel):
     label: str = "Laptop"
@@ -73,6 +112,7 @@ def _extract_bearer(authorization: str | None) -> str:
 
 def _require_user(authorization: str | None) -> dict[str, Any]:
     tok = _extract_bearer(authorization)
+    _check_rate_limit(f"tok:{tok[:24]}")
     if tok.startswith("mm_tok_"):
         rec = _cloud.resolve_sync_token(tok)
         if not rec:
@@ -84,10 +124,19 @@ def _require_user(authorization: str | None) -> dict[str, Any]:
     return {**user, "via": "jwt"}
 
 
-def _build_user_mesh(user_id: str) -> MemoryMesh:
-    """Replay the user's Supabase event log into a fast ephemeral in-memory MemoryMesh."""
-    mm = MemoryMesh(db_path=":memory:")
+def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
+    """Replay the user's Supabase event log into an in-memory MemoryMesh (with optional TTL cache)."""
     events = _cloud.fetch_events(user_id)
+    ev_count = len(events)
+    max_seq = max((int(ev.get("seq") or 0) for ev in events), default=0)
+    now = time.monotonic()
+    if use_cache:
+        with _MESH_CACHE_LOCK:
+            cached = _USER_MESH_CACHE.get(user_id)
+            if cached and cached[0] > now and cached[1] == ev_count and cached[2] == max_seq:
+                return cached[3]
+
+    mm = MemoryMesh(db_path=":memory:")
     tombstoned_episodes: set[str] = set()
     parsed_events: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for ev in events:
@@ -112,6 +161,17 @@ def _build_user_mesh(user_id: str) -> MemoryMesh:
         )
     if parsed_events:
         mm.replay()
+    if use_cache:
+        with _MESH_CACHE_LOCK:
+            if len(_USER_MESH_CACHE) >= 16:
+                oldest_uid = min(_USER_MESH_CACHE, key=lambda k: _USER_MESH_CACHE[k][0])
+                old = _USER_MESH_CACHE.pop(oldest_uid, None)
+                if old is not None:
+                    try:
+                        old[3].close()
+                    except Exception:
+                        pass
+            _USER_MESH_CACHE[user_id] = (now + _MESH_CACHE_TTL_SEC, ev_count, max_seq, mm)
     return mm
 
 

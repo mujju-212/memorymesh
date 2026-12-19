@@ -272,9 +272,23 @@ def _index_cloud_codebase(
     top_contracts: list[str] = []
     top_components: list[str] = []
 
+    from memorymesh.core.events import EventKind
+    from memorymesh.core.hashing import sha256_text
+
     now_dt = datetime.now(timezone.utc)
+    tombstoned_eps = {
+        str(ev.payload.get("episode_id"))
+        for ev in mm.store.get_events(kinds=[EventKind.TOMBSTONE])
+        if ev.payload.get("episode_id")
+    }
+    existing_ep_hashes = {
+        str(ev.payload.get("content_sha256"))
+        for ev in mm.store.get_events(kinds=[EventKind.EPISODE])
+        if ev.event_id not in tombstoned_eps and ev.payload.get("content_sha256")
+    }
     episodes: list[dict[str, Any]] = []
     total_claims = 0
+    files_skipped_unchanged = 0
 
     for sf in files:
         text = sf.raw_bytes.decode("utf-8", errors="replace")
@@ -472,10 +486,14 @@ def _index_cloud_codebase(
 
         lang_counts[lang] = lang_counts.get(lang, 0) + 1
         if claims:
+            raw_ep_text = "\n".join(lines)
+            if sha256_text(raw_ep_text) in existing_ep_hashes:
+                files_skipped_unchanged += 1
+                continue
             total_claims += len(claims)
             episodes.append(
                 {
-                    "raw_text": "\n".join(lines),
+                    "raw_text": raw_ep_text,
                     "source_id": "cloud-code-scanner",
                     "source_class": src_cls,
                     "agent_id": "cloud-code-scanner",
