@@ -24,8 +24,9 @@ Complete reference for all MemoryMesh CLI subcommands, the **13 `core` / 26 `ful
 | `memorymesh init [--path .] [--project <id>]` | Scan configs/docs/git history and build the polyglot CodeGraph | `memorymesh init` |
 | `memorymesh update [--project <id>]` | Incremental rescan of modified files & CodeGraph since last commit | `memorymesh update` |
 | `memorymesh verify [--project <id>]` | Non-destructive drift check (memory vs. disk) + prompt-injection scan | `memorymesh verify` |
+| `memorymesh verify-diff [--base <ref>] [--diff-file <path>] [--format text\|json\|markdown] [--strict] [--project <id>]` | Diff-aware PR check against active invariants/decisions/draft contradictions with CodeGraph & cross-repo blast radius | `memorymesh verify-diff --base origin/main --format markdown` |
 | `memorymesh pending [--project <id>]` | List pending agent documentation/commit review tasks | `memorymesh pending` |
-| `memorymesh graph build\|impact\|explain\|export` | Build Python/polyglot CodeGraph, check blast radius, or export | `memorymesh graph impact --file core/engine.py` |
+| `memorymesh graph build\|impact\|explain\|export` | Build Python/polyglot CodeGraph (with optional `pip install "memorymesh[treesitter]"`, edge provenance, and cross-repo blast radius), check impact, or export | `memorymesh graph impact --file core/engine.py` |
 | `memorymesh search index\|query` | Build/refresh `ws_claim_vec` or run hybrid FTS5 + vector search | `memorymesh search query "auth cookies"` |
 | `memorymesh setup <harness> --global [--profile core\|full]` | Install global `SKILL.md` + MCP config (`antigravity`, `claude-code`, `cursor`, `codex`, `gemini-cli`, `windsurf`) | `memorymesh setup gemini-cli --global` |
 | `memorymesh hooks install\|status\|uninstall` | Install git post-commit/merge/checkout hooks for incremental sync | `memorymesh hooks install` |

@@ -15,6 +15,7 @@
   <a href="docs/07-benchmarks-and-comparison.md"><img src="https://img.shields.io/badge/p95_Recall_Latency-4.26_ms-003459?style=flat-square&labelColor=00171f" alt="4.26 ms p95" /></a>
   <a href="docs/06-cli-and-mcp-reference.md"><img src="https://img.shields.io/badge/MCP_Tools-13_core_%2F_26_full-00a8e8?style=flat-square&labelColor=00171f" alt="13 core / 26 full MCP Tools" /></a>
   <a href="docs/05-cloud-sync-and-deployment.md"><img src="https://img.shields.io/badge/Storage-Local_SQLite_%2B_Optional_Cloud-007ea7?style=flat-square&labelColor=00171f" alt="Local SQLite + Optional Cloud" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-003459?style=flat-square&labelColor=00171f" alt="Apache 2.0 License" /></a>
 </p>
 
 <p align="center">
@@ -64,7 +65,15 @@ Standard vector RAG and chat-history memory are **time-blind** and **conflict-bl
 pip install -e .
 # Optional: enable neural ONNX dense embeddings (BAAI/bge-small-en-v1.5)
 pip install -e ".[search]"
+# Optional: enable tree-sitter AST extraction for polyglot CodeGraph
+pip install "memorymesh[treesitter]"
 ```
+
+Diff-aware PR verification (with edge provenance, invariant/decision checks, and cross-repo blast radius) is available via:
+```bash
+memorymesh verify-diff --base origin/main --format markdown
+```
+See `.github/workflows/memorymesh-verify-diff.yml` for the reusable GitHub Actions PR workflow.
 
 ### 2. Wire Your AI Agents Globally (One-Time Setup)
 ```bash
@@ -196,3 +205,10 @@ python -m memorymesh.eval.industry_benchmark \\
 ```
 
 The LoCoMo adapter reports token-F1/EM and evidence recall@k using a local BM25-style diagnostic retriever over transcript turns; it does **not** measure MemoryMesh production hybrid retrieval. Its offline extractive score is not directly comparable to published LLM-answerer/judge scores. Configure `MEMORYMESH_LLM_API_KEY` for answer synthesis, and compare only runs with the same answerer, judge, and retrieval cutoff. See `eval/results/locomo10_offline.json` for the full locally run diagnostic result. LLM extraction defaults to `MEMORYMESH_EXTRACTOR=auto` (configured provider, then deterministic rules); set `MEMORYMESH_EXTRACTOR=rules` to force no-network operation.
+
+---
+
+## License
+
+MemoryMesh is licensed under the [Apache License 2.0](LICENSE).
+

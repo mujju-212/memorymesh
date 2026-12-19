@@ -1,17 +1,25 @@
 """SQLite persistence, incremental rebuild, impact analysis, and export for the code graph."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
 import sqlite3
+import subprocess
 import xml.etree.ElementTree as ET
 from collections import deque
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from memorymesh.codegraph.model import ClaimRef, CodeEdge, CodeNode, ImpactReport
+from memorymesh.codegraph.model import (
+    ClaimRef,
+    CodeEdge as _BaseCodeEdge,
+    CodeNode,
+    ImpactReport as _BaseImpactReport,
+)
 from memorymesh.codegraph.polyglot import (
     extract_go_imports,
     extract_js_imports,
@@ -25,6 +33,23 @@ from memorymesh.codegraph.polyglot import (
 from memorymesh.codegraph.python_ast import FileParseResult, parse_python_file, resolve_import_edges
 from memorymesh.scan.walker import SkipFile, list_project_files, read_file
 from memorymesh.workspace import DEFAULT_IGNORE
+
+
+@dataclass(frozen=True)
+class CodeEdge(_BaseCodeEdge):
+    line_no: int | None = None
+    commit_sha: str | None = None
+    source_file: str | None = None
+
+
+@dataclass(frozen=True)
+class ImpactReport(_BaseImpactReport):
+    edge_provenance: list[dict] = field(default_factory=list)
+    cross_repo_dependents: list[dict] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
 
 _GRAPH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ws_code_nodes (
@@ -40,13 +65,27 @@ CREATE TABLE IF NOT EXISTS ws_code_nodes (
 CREATE INDEX IF NOT EXISTS idx_ws_code_nodes_path ON ws_code_nodes(project_id, path);
 
 CREATE TABLE IF NOT EXISTS ws_code_edges (
-    project_id TEXT NOT NULL REFERENCES ws_projects(project_id) ON DELETE CASCADE,
-    src        TEXT NOT NULL,
-    dst        TEXT NOT NULL,
-    kind       TEXT NOT NULL,
+    project_id  TEXT NOT NULL REFERENCES ws_projects(project_id) ON DELETE CASCADE,
+    src         TEXT NOT NULL,
+    dst         TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    line_no     INTEGER,
+    commit_sha  TEXT,
+    source_file TEXT,
     PRIMARY KEY (project_id, src, dst, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_ws_code_edges_dst ON ws_code_edges(project_id, dst, kind);
+
+CREATE TABLE IF NOT EXISTS ws_cross_repo_edges (
+    src_project TEXT NOT NULL,
+    src_node    TEXT NOT NULL,
+    dst_project TEXT NOT NULL,
+    dst_node    TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (src_project, src_node, dst_project, dst_node, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_ws_xrepo_dst ON ws_cross_repo_edges(dst_project, dst_node);
 
 CREATE TABLE IF NOT EXISTS ws_claim_refs (
     project_id TEXT NOT NULL REFERENCES ws_projects(project_id) ON DELETE CASCADE,
@@ -64,6 +103,165 @@ CREATE TABLE IF NOT EXISTS ws_cg_file_hashes (
     PRIMARY KEY (project_id, relpath)
 );
 """
+
+_EDGE_MIGRATION_COLS: tuple[tuple[str, str], ...] = (
+    ("line_no", "INTEGER"),
+    ("commit_sha", "TEXT"),
+    ("source_file", "TEXT"),
+)
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    """Create code-graph tables and idempotently migrate older ws_code_edges schemas."""
+    conn.executescript(_GRAPH_SCHEMA)
+    existing = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(ws_code_edges)").fetchall()
+    }
+    for col_name, col_type in _EDGE_MIGRATION_COLS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE ws_code_edges ADD COLUMN {col_name} {col_type}")
+
+
+def _git_head_sha(root: Path) -> str | None:
+    """Return short git HEAD commit SHA for root, or None if not a git repo."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+            return sha or None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _line_no_at(content: str, pos: int) -> int:
+    return content.count("\n", 0, pos) + 1
+
+
+def _find_line_no(content: str, needle: str) -> int | None:
+    if not needle:
+        return None
+    idx = content.find(needle)
+    if idx < 0:
+        return None
+    return _line_no_at(content, idx)
+
+
+def _extract_python_provenance(
+    relpath: str,
+    text: str,
+) -> tuple[dict[tuple[str, str, str], int], list[tuple[str, tuple[str, ...], int, int]]]:
+    """Extract exact AST lineno metadata for local edges and imports in a Python file."""
+    edge_lines: dict[tuple[str, str, str], int] = {}
+    import_sites: list[tuple[str, tuple[str, ...], int, int]] = []
+    try:
+        tree = ast.parse(text, filename=relpath)
+    except SyntaxError:
+        return edge_lines, import_sites
+
+    file_nid = f"file:{relpath}"
+    defined_funcs: dict[str, str] = {}
+    func_stmts: list[tuple[ast.AST, str]] = []
+    _try_types: tuple[type[ast.AST], ...] = (ast.Try,)
+    if hasattr(ast, "TryStar"):
+        _try_types = (ast.Try, ast.TryStar)
+
+    def _walk(stmts: list[ast.stmt], parent_nid: str, qual_prefix: str, is_top_level: bool) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                qname = f"{qual_prefix}.{stmt.name}" if qual_prefix else stmt.name
+                cls_nid = f"class:{relpath}:{qname}"
+                edge_lines.setdefault((parent_nid, cls_nid, "defines"), stmt.lineno)
+                _walk(stmt.body, cls_nid, qname, False)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qname = f"{qual_prefix}.{stmt.name}" if qual_prefix else stmt.name
+                fn_nid = f"func:{relpath}:{qname}"
+                edge_lines.setdefault((parent_nid, fn_nid, "defines"), stmt.lineno)
+                if is_top_level:
+                    defined_funcs[stmt.name] = fn_nid
+                func_stmts.append((stmt, fn_nid))
+                _walk(stmt.body, fn_nid, qname, False)
+            elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                _walk(stmt.body, parent_nid, qual_prefix, is_top_level)
+                _walk(stmt.orelse, parent_nid, qual_prefix, is_top_level)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                _walk(stmt.body, parent_nid, qual_prefix, is_top_level)
+            elif isinstance(stmt, _try_types):
+                _walk(stmt.body, parent_nid, qual_prefix, is_top_level)
+                for handler in stmt.handlers:
+                    _walk(handler.body, parent_nid, qual_prefix, is_top_level)
+                _walk(stmt.orelse, parent_nid, qual_prefix, is_top_level)
+                _walk(stmt.finalbody, parent_nid, qual_prefix, is_top_level)
+
+    _walk(tree.body, file_nid, "", True)
+
+    mod_short = Path(relpath).stem
+    for stmt, src_nid in func_stmts:
+        for child in ast.walk(stmt):
+            if isinstance(child, ast.Call):
+                callee: str | None = None
+                fn = child.func
+                if isinstance(fn, ast.Name):
+                    callee = fn.id
+                elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == mod_short:
+                    callee = fn.attr
+                if callee and callee in defined_funcs:
+                    dst_nid = defined_funcs[callee]
+                    if dst_nid != src_nid:
+                        edge_lines.setdefault((src_nid, dst_nid, "calls"), getattr(child, "lineno", stmt.lineno))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                import_sites.append((alias.name, (), 0, node.lineno))
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            names = tuple(a.name for a in node.names)
+            import_sites.append((mod, names, node.level or 0, node.lineno))
+
+    return edge_lines, import_sites
+
+
+def _match_import_lineno(
+    dst_nid: str,
+    import_sites: list[tuple[str, tuple[str, ...], int, int]],
+) -> int | None:
+    """Best-effort match from a resolved file node id to the exact import lineno in source."""
+    if not import_sites or not dst_nid.startswith("file:"):
+        return None
+    dst_rel = dst_nid[len("file:") :]
+    if dst_rel.endswith("/__init__.py"):
+        dst_mod = dst_rel[: -len("/__init__.py")].replace("/", ".")
+    elif dst_rel == "__init__.py":
+        dst_mod = ""
+    elif dst_rel.endswith(".py"):
+        dst_mod = dst_rel[:-3].replace("/", ".")
+    else:
+        dst_mod = dst_rel.replace("/", ".")
+    dst_stem = dst_mod.rsplit(".", 1)[-1] if dst_mod else ""
+    parts = dst_mod.split(".") if dst_mod else []
+    suffixes = {".".join(parts[i:]) for i in range(len(parts))} if parts else set()
+
+    # Exact or suffix match on full module path first
+    for mod, names, _level, lineno in import_sites:
+        if mod and (mod == dst_mod or mod in suffixes or dst_mod.endswith(f".{mod}")):
+            return lineno
+        if names and dst_stem in names:
+            if not mod or dst_mod.endswith(f"{mod}.{dst_stem}") or mod.rsplit(".", 1)[-1] in parts:
+                return lineno
+    # Fallback: match module stem anywhere in import names or tail of module
+    for mod, names, _level, lineno in import_sites:
+        if dst_stem and (mod == dst_stem or mod.endswith(f".{dst_stem}") or dst_stem in names):
+            return lineno
+    return None
 
 
 @contextmanager
@@ -181,6 +379,8 @@ def _index_polyglot_files(
     project_id: str,
     root: Path,
     relpaths: list[str],
+    *,
+    commit_sha: str | None = None,
 ) -> tuple[list[CodeNode], list[CodeEdge]]:
     """Polyglot file, symbol, and import indexing for JS/TS/TSX, Go, Rust, Java, C/C++, SQL, Markdown, and PDF."""
     ext_lang = {
@@ -202,6 +402,12 @@ def _index_polyglot_files(
         ".md": "markdown",
         ".pdf": "pdf",
     }
+    ts_parse_file_ast = None
+    try:
+        from memorymesh.codegraph.treesitter_parser import parse_file_ast as ts_parse_file_ast  # type: ignore[import-not-found]
+    except Exception:
+        ts_parse_file_ast = None
+
     rel_set = set(relpaths)
     ts_configs = load_ts_path_aliases(root, relpaths)
     go_modules = load_go_modules(root, relpaths)
@@ -238,7 +444,7 @@ def _index_polyglot_files(
                     if first_line:
                         snid = f"section:{rel}:p{idx}"
                         nodes.append(CodeNode(project_id, snid, "section", rel, f"p.{idx}: {first_line}", sha, "pdf"))
-                        edges.append(CodeEdge(project_id, fnid, snid, "defines"))
+                        edges.append(CodeEdge(project_id, fnid, snid, "defines", line_no=idx, commit_sha=commit_sha, source_file=rel))
             except Exception:
                 pass
             continue
@@ -254,76 +460,156 @@ def _index_polyglot_files(
         base_dir = Path(rel).parent
         seen_syms: set[str] = set()
 
-        def _add_sym(kind: str, sym_name: str) -> None:
+        def _add_sym(kind: str, sym_name: str, line_no: int | None = None) -> None:
             sym = sym_name.strip()
             if not sym or sym in seen_syms or sym in _JS_CONTROL_WORDS:
                 return
             seen_syms.add(sym)
             snid = f"{kind}:{rel}:{sym}"
             nodes.append(CodeNode(project_id, snid, kind, rel, sym, sha, lang))
-            edges.append(CodeEdge(project_id, fnid, snid, "defines"))
+            edges.append(
+                CodeEdge(
+                    project_id,
+                    fnid,
+                    snid,
+                    "defines",
+                    line_no=line_no,
+                    commit_sha=commit_sha,
+                    source_file=rel,
+                )
+            )
+
+        def _add_edge(src: str, dst: str, kind: str, line_no: int | None = None) -> None:
+            edges.append(
+                CodeEdge(
+                    project_id,
+                    src,
+                    dst,
+                    kind,
+                    line_no=line_no,
+                    commit_sha=commit_sha,
+                    source_file=rel,
+                )
+            )
+
+        used_ts = False
+        if ts_parse_file_ast is not None and lang in {"typescript", "javascript", "go", "rust", "java", "c", "cpp"}:
+            try:
+                ts_res = ts_parse_file_ast(rel, content, lang)
+            except Exception:
+                ts_res = None
+            if ts_res:
+                symbols = getattr(ts_res, "symbols", None)
+                imports = getattr(ts_res, "imports", None)
+                if symbols is None and isinstance(ts_res, dict):
+                    symbols = ts_res.get("symbols")
+                    imports = ts_res.get("imports")
+                if symbols is not None:
+                    used_ts = True
+                    is_test = is_polyglot_test_file(rel, lang)
+                    for sym in symbols:
+                        if isinstance(sym, dict):
+                            s_kind = str(sym.get("kind") or "function")
+                            s_name = str(sym.get("name") or "")
+                            s_line = sym.get("line_no") or sym.get("line")
+                        else:
+                            s_kind = str(getattr(sym, "kind", "function"))
+                            s_name = str(getattr(sym, "name", ""))
+                            s_line = getattr(sym, "line_no", None) or getattr(sym, "line", None)
+                        _add_sym(s_kind, s_name, int(s_line) if s_line is not None else _find_line_no(content, s_name))
+                    for imp in imports or ():
+                        if isinstance(imp, dict):
+                            spec = str(imp.get("target") or imp.get("spec") or imp.get("name") or "")
+                            i_line = imp.get("line_no") or imp.get("line")
+                        elif isinstance(imp, str):
+                            spec = imp
+                            i_line = _find_line_no(content, spec)
+                        else:
+                            spec = str(getattr(imp, "target", "") or getattr(imp, "spec", "") or getattr(imp, "name", ""))
+                            i_line = getattr(imp, "line_no", None) or getattr(imp, "line", None)
+                        ln = int(i_line) if i_line is not None else _find_line_no(content, spec)
+                        if not spec:
+                            continue
+                        if lang in {"typescript", "javascript"}:
+                            hit = resolve_js_target(rel, spec, rel_set, ts_configs)
+                            if hit and hit != rel:
+                                _add_edge(fnid, f"file:{hit}", "imports", ln)
+                                if is_test:
+                                    _add_edge(fnid, f"file:{hit}", "tests", ln)
+                        elif lang == "go":
+                            for tgt in resolve_go_targets(spec, go_modules, go_files_by_dir):
+                                if tgt != rel:
+                                    _add_edge(fnid, f"file:{tgt}", "imports", ln)
+                                    if is_test:
+                                        _add_edge(fnid, f"file:{tgt}", "tests", ln)
+
+        if used_ts:
+            continue
 
         if lang in {"typescript", "javascript"}:
             for m in _JS_CLASS_RE.finditer(content):
-                _add_sym("class", m.group(1))
+                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
             for m in _JS_FUNC_RE.finditer(content):
-                _add_sym("function", m.group(1))
+                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             for m in _JS_ARROW_RE.finditer(content):
-                _add_sym("function", m.group(1))
+                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             for m in _JS_METHOD_RE.finditer(content):
-                _add_sym("function", m.group(1))
+                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             is_test = is_polyglot_test_file(rel, lang)
             for spec in extract_js_imports(content):
                 hit = resolve_js_target(rel, spec, rel_set, ts_configs)
                 if hit and hit != rel:
-                    edges.append(CodeEdge(project_id, fnid, f"file:{hit}", "imports"))
+                    ln = _find_line_no(content, spec)
+                    _add_edge(fnid, f"file:{hit}", "imports", ln)
                     if is_test:
-                        edges.append(CodeEdge(project_id, fnid, f"file:{hit}", "tests"))
+                        _add_edge(fnid, f"file:{hit}", "tests", ln)
         elif lang == "go":
             for m in _GO_TYPE_RE.finditer(content):
-                _add_sym("class", m.group(1))
+                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
             for m in _GO_FUNC_RE.finditer(content):
-                _add_sym("function", m.group(1))
+                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             is_test = is_polyglot_test_file(rel, lang)
             for spec in extract_go_imports(content):
+                ln = _find_line_no(content, spec)
                 for tgt in resolve_go_targets(spec, go_modules, go_files_by_dir):
                     if tgt != rel:
-                        edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "imports"))
+                        _add_edge(fnid, f"file:{tgt}", "imports", ln)
                         if is_test:
-                            edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "tests"))
+                            _add_edge(fnid, f"file:{tgt}", "tests", ln)
             if is_test:
                 pkg_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
                 for peer in go_files_by_dir.get(pkg_dir, []):
                     if peer != rel:
-                        edges.append(CodeEdge(project_id, fnid, f"file:{peer}", "tests"))
+                        _add_edge(fnid, f"file:{peer}", "tests", None)
         elif lang == "rust":
             for m in _RUST_TYPE_RE.finditer(content):
-                _add_sym("class", m.group(1))
+                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
             for m in _RUST_FN_RE.finditer(content):
-                _add_sym("function", m.group(1))
+                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             is_test = is_polyglot_test_file(rel, lang)
             for tgt in extract_rust_targets(rel, content, rel_set):
-                edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "imports"))
+                ln = _find_line_no(content, Path(tgt).stem)
+                _add_edge(fnid, f"file:{tgt}", "imports", ln)
                 if is_test:
-                    edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "tests"))
+                    _add_edge(fnid, f"file:{tgt}", "tests", ln)
         elif lang == "java":
             for m in _JAVA_CLASS_RE.finditer(content):
-                _add_sym("class", m.group(1))
+                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
             for m in _JAVA_METHOD_RE.finditer(content):
-                _add_sym("function", m.group(1))
+                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
         elif lang == "sql":
             for m in _SQL_TABLE_RE.finditer(content):
-                _add_sym("table", m.group(1))
+                _add_sym("table", m.group(1), _line_no_at(content, m.start()))
         elif lang == "markdown":
             for m in _MD_HEADING_RE.finditer(content):
                 heading = re.sub(r"[^A-Za-z0-9 _.:/()-]", "", m.group(1)).strip()
                 if len(heading) >= 3 and len(seen_syms) < 8:
-                    _add_sym("section", heading[:60])
+                    _add_sym("section", heading[:60], _line_no_at(content, m.start()))
             for m in _MD_LINK_RE.finditer(content):
                 raw_target = m.group(1)
                 cand = (base_dir / raw_target).as_posix()
                 if cand in rel_set:
-                    edges.append(CodeEdge(project_id, fnid, f"file:{cand}", "references"))
+                    _add_edge(fnid, f"file:{cand}", "references", _line_no_at(content, m.start()))
     return nodes, edges
 
 class CodeGraphStore:
@@ -332,7 +618,7 @@ class CodeGraphStore:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         with _connect(self.db_path) as conn:
-            conn.executescript(_GRAPH_SCHEMA)
+            _ensure_schema(conn)
 
     def clear_project(self, project_id: str) -> None:
         with _connect(self.db_path) as conn:
@@ -373,11 +659,50 @@ class CodeGraphStore:
             ".go", ".rs", ".java", ".c", ".cpp", ".h", ".sql", ".md", ".pdf",
         }
         root = Path(project_dir).resolve()
+        commit_sha = _git_head_sha(root)
         all_rel_files = list_project_files(root, ignore)
         tracked_files = [
             p for p in all_rel_files
             if p.endswith(".py") or Path(p).suffix.lower() in _POLY_EXTS
         ]
+
+        def _wrap_python_edges(
+            local_parsed: list[FileParseResult],
+            import_edges: list[_BaseCodeEdge],
+            py_prov: dict[str, tuple[dict[tuple[str, str, str], int], list[tuple[str, tuple[str, ...], int, int]]]],
+        ) -> list[CodeEdge]:
+            wrapped: list[CodeEdge] = []
+            for pf in local_parsed:
+                edge_lines, _ = py_prov.get(pf.relpath, ({}, []))
+                for e in pf.local_edges:
+                    ln = edge_lines.get((e.src, e.dst, e.kind))
+                    wrapped.append(
+                        CodeEdge(
+                            e.project_id,
+                            e.src,
+                            e.dst,
+                            e.kind,
+                            line_no=ln,
+                            commit_sha=commit_sha,
+                            source_file=pf.relpath,
+                        )
+                    )
+            for e in import_edges:
+                src_rel = e.src[len("file:") :] if e.src.startswith("file:") else e.src
+                _, import_sites = py_prov.get(src_rel, ({}, []))
+                ln = _match_import_lineno(e.dst, import_sites)
+                wrapped.append(
+                    CodeEdge(
+                        e.project_id,
+                        e.src,
+                        e.dst,
+                        e.kind,
+                        line_no=ln,
+                        commit_sha=commit_sha,
+                        source_file=src_rel,
+                    )
+                )
+            return wrapped
 
         prior_hashes: dict[str, str] = {}
         if not full_rebuild:
@@ -426,6 +751,7 @@ class CodeGraphStore:
             stale_paths = set(deleted_files) | changed_set
             changed_py = [r for r in changed_files if r.endswith(".py")]
             parsed: list[FileParseResult] = []
+            py_prov: dict[str, tuple[dict[tuple[str, str, str], int], list[tuple[str, tuple[str, ...], int, int]]]] = {}
             for rel in changed_py:
                 try:
                     data, text = read_file(root, rel)
@@ -438,23 +764,26 @@ class CodeGraphStore:
                     skipped += 1
                     continue
                 parsed.append(res)
+                py_prov[rel] = _extract_python_provenance(rel, text)
 
             new_nodes: list[CodeNode] = []
-            new_edges: list[CodeEdge] = []
             for pf in parsed:
                 new_nodes.extend(pf.nodes)
-                new_edges.extend(pf.local_edges)
 
+            import_edges: list[_BaseCodeEdge] = []
             if parsed:
                 pkg_prefix = _detect_package_prefix(root)
                 src_roots = _detect_source_roots(root, all_rel_files)
-                new_edges.extend(
-                    resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots)
+                import_edges = resolve_import_edges(
+                    project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots
                 )
+            new_edges: list[CodeEdge] = _wrap_python_edges(parsed, import_edges, py_prov)
 
             changed_poly = [r for r in changed_files if not r.endswith(".py")]
             if changed_poly:
-                poly_nodes, poly_edges = _index_polyglot_files(project_id, root, changed_poly)
+                poly_nodes, poly_edges = _index_polyglot_files(
+                    project_id, root, changed_poly, commit_sha=commit_sha
+                )
                 new_nodes.extend(poly_nodes)
                 new_edges.extend(poly_edges)
 
@@ -499,8 +828,21 @@ class CodeGraphStore:
                         [(n.project_id, n.node_id, n.kind, n.path, n.name, n.sha, n.lang) for n in new_nodes],
                     )
                     conn.executemany(
-                        "INSERT OR IGNORE INTO ws_code_edges(project_id,src,dst,kind) VALUES(?,?,?,?)",
-                        [(e.project_id, e.src, e.dst, e.kind) for e in new_edges],
+                        "INSERT OR REPLACE INTO ws_code_edges("
+                        "project_id,src,dst,kind,line_no,commit_sha,source_file"
+                        ") VALUES(?,?,?,?,?,?,?)",
+                        [
+                            (
+                                e.project_id,
+                                e.src,
+                                e.dst,
+                                e.kind,
+                                getattr(e, "line_no", None),
+                                getattr(e, "commit_sha", None),
+                                getattr(e, "source_file", None),
+                            )
+                            for e in new_edges
+                        ],
                     )
                     conn.executemany(
                         "INSERT OR REPLACE INTO ws_cg_file_hashes(project_id,relpath,sha256) VALUES(?,?,?)",
@@ -529,6 +871,7 @@ class CodeGraphStore:
         # Full rebuild path
         py_files = [p for p in all_rel_files if p.endswith(".py")]
         parsed = []
+        py_prov = {}
         for rel in py_files:
             try:
                 data, text = read_file(root, rel)
@@ -540,16 +883,20 @@ class CodeGraphStore:
                 skipped += 1
                 continue
             parsed.append(res)
+            py_prov[rel] = _extract_python_provenance(rel, text)
 
         all_nodes: list[CodeNode] = []
-        all_edges: list[CodeEdge] = []
         for pf in parsed:
             all_nodes.extend(pf.nodes)
-            all_edges.extend(pf.local_edges)
         pkg_prefix = _detect_package_prefix(root)
         src_roots = _detect_source_roots(root, all_rel_files)
-        all_edges.extend(resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots))
-        poly_nodes, poly_edges = _index_polyglot_files(project_id, root, all_rel_files)
+        import_edges = resolve_import_edges(
+            project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots
+        )
+        all_edges: list[CodeEdge] = _wrap_python_edges(parsed, import_edges, py_prov)
+        poly_nodes, poly_edges = _index_polyglot_files(
+            project_id, root, all_rel_files, commit_sha=commit_sha
+        )
         all_nodes.extend(poly_nodes)
         all_edges.extend(poly_edges)
 
@@ -581,8 +928,21 @@ class CodeGraphStore:
                     [(n.project_id, n.node_id, n.kind, n.path, n.name, n.sha, n.lang) for n in all_nodes],
                 )
                 conn.executemany(
-                    "INSERT OR IGNORE INTO ws_code_edges(project_id,src,dst,kind) VALUES(?,?,?,?)",
-                    [(e.project_id, e.src, e.dst, e.kind) for e in all_edges],
+                    "INSERT OR REPLACE INTO ws_code_edges("
+                    "project_id,src,dst,kind,line_no,commit_sha,source_file"
+                    ") VALUES(?,?,?,?,?,?,?)",
+                    [
+                        (
+                            e.project_id,
+                            e.src,
+                            e.dst,
+                            e.kind,
+                            getattr(e, "line_no", None),
+                            getattr(e, "commit_sha", None),
+                            getattr(e, "source_file", None),
+                        )
+                        for e in all_edges
+                    ],
                 )
                 conn.executemany(
                     "INSERT OR REPLACE INTO ws_cg_file_hashes(project_id,relpath,sha256) VALUES(?,?,?)",
@@ -697,14 +1057,180 @@ class CodeGraphStore:
                 raise
         return len(refs)
 
+    def add_cross_repo_edge(
+        self,
+        src_project: str,
+        src_node: str,
+        dst_project: str,
+        dst_node: str,
+        kind: str,
+        reason: str = "",
+    ) -> None:
+        """Directly register a cross-repository dependency edge."""
+        with _connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO ws_cross_repo_edges("
+                "src_project, src_node, dst_project, dst_node, kind, reason"
+                ") VALUES(?,?,?,?,?,?)",
+                (src_project, src_node, dst_project, dst_node, kind, reason),
+            )
+
+    def build_cross_repo_edges(self, facts: list[dict] | None = None) -> int:
+        """Clear and rebuild ws_cross_repo_edges from manifest/dependency and memory facts."""
+        with _connect(self.db_path) as conn:
+            has_projects = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ws_projects'"
+            ).fetchone()
+            if not has_projects:
+                return 0
+            proj_rows = conn.execute(
+                "SELECT project_id, name, rel_path FROM ws_projects"
+            ).fetchall()
+            if not proj_rows:
+                conn.execute("DELETE FROM ws_cross_repo_edges")
+                return 0
+
+        if facts is None:
+            facts = []
+            try:
+                from memorymesh.core.engine import MemoryMesh
+
+                mm = MemoryMesh(db_path=self.db_path)
+                try:
+                    facts = mm.store.list_facts(statuses=["ACTIVE"])
+                finally:
+                    mm.close()
+            except Exception:
+                facts = []
+
+        project_ids: set[str] = set()
+        alias_to_projects: dict[str, set[str]] = {}
+
+        def _register_alias(raw: str | None, pid: str) -> None:
+            if not raw:
+                return
+            cleaned = str(raw).strip().lower()
+            if not cleaned or len(cleaned) < 2:
+                return
+            alias_to_projects.setdefault(cleaned, set()).add(pid)
+            # Also support normalized hyphen/underscore variant
+            if "-" in cleaned:
+                alias_to_projects.setdefault(cleaned.replace("-", "_"), set()).add(pid)
+            if "_" in cleaned:
+                alias_to_projects.setdefault(cleaned.replace("_", "-"), set()).add(pid)
+
+        for r in proj_rows:
+            pid = str(r["project_id"])
+            project_ids.add(pid)
+            _register_alias(pid, pid)
+            _register_alias(r["name"], pid)
+            rel_p = str(r["rel_path"] or "").split("#", 1)[0]
+            if rel_p:
+                _register_alias(Path(rel_p).name, pid)
+
+        def _scope_project(entity_id: str) -> str | None:
+            if not entity_id.startswith("project:"):
+                return None
+            rest = entity_id[len("project:") :]
+            pid = rest.split("/", 1)[0].strip()
+            return pid if pid in project_ids else None
+
+        active_facts: list[dict] = [
+            f
+            for f in facts
+            if isinstance(f, dict) and str(f.get("status") or "ACTIVE").upper() == "ACTIVE"
+        ]
+
+        # Register package/project_name aliases from active facts
+        for f in active_facts:
+            ent = str(f.get("entity_id") or f.get("entity") or "").strip()
+            pred = str(f.get("predicate") or "").strip()
+            if pred.startswith("unmapped:"):
+                pred = pred[len("unmapped:"):]
+            if pred == "project_name":
+                owner = _scope_project(ent)
+                if owner:
+                    _register_alias(str(f.get("value") or ""), owner)
+
+        _DEP_PREDICATES = {"dependency_spec", "package_dependency"}
+        _REL_PREDICATES = {"depends_on", "calls", "imports", "uses", "consumes", "integrates_with"}
+        _PKG_TOKEN_RE = re.compile(r"[A-Za-z0-9_.-]+")
+
+        def _match_targets_in_text(text: str, src_pid: str) -> set[str]:
+            matched: set[str] = set()
+            if not text:
+                return matched
+            low = text.strip().lower()
+            # Direct project:<id> reference
+            for m in re.finditer(r"project:([A-Za-z0-9_.-]+)", low):
+                cand = m.group(1)
+                for pid in alias_to_projects.get(cand, ()):
+                    if pid != src_pid:
+                        matched.add(pid)
+            # Exact match of full stripped value
+            for pid in alias_to_projects.get(low, ()):
+                if pid != src_pid:
+                    matched.add(pid)
+            # Token match against registered aliases (handles version specs like "repo-auth>=1.0")
+            for tok in _PKG_TOKEN_RE.findall(low):
+                for pid in alias_to_projects.get(tok, ()):
+                    if pid != src_pid:
+                        matched.add(pid)
+            return matched
+
+        edges: dict[tuple[str, str, str, str, str], str] = {}
+
+        for f in active_facts:
+            ent = str(f.get("entity_id") or f.get("entity") or "").strip()
+            pred = str(f.get("predicate") or "").strip()
+            if pred.startswith("unmapped:"):
+                pred = pred[len("unmapped:"):]
+            val = str(f.get("value") or "").strip()
+            fid = str(f.get("fact_id") or "").strip()
+            src_pid = _scope_project(ent)
+            if not src_pid:
+                continue
+
+            is_dep = ent.startswith(f"project:{src_pid}/dep.") or pred in _DEP_PREDICATES
+            if is_dep:
+                dep_name = ""
+                if ent.startswith(f"project:{src_pid}/dep."):
+                    dep_name = ent[len(f"project:{src_pid}/dep.") :].strip()
+                targets = _match_targets_in_text(dep_name, src_pid) | _match_targets_in_text(val, src_pid)
+                for dst_pid in targets:
+                    key = (src_pid, ent, dst_pid, f"project:{dst_pid}", "depends_on")
+                    edges.setdefault(key, f"manifest:{fid}")
+            elif pred in _REL_PREDICATES:
+                targets = _match_targets_in_text(val, src_pid)
+                for dst_pid in targets:
+                    key = (src_pid, ent, dst_pid, f"project:{dst_pid}", pred)
+                    edges.setdefault(key, f"fact:{fid}")
+
+        with _connect(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("DELETE FROM ws_cross_repo_edges")
+                if edges:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO ws_cross_repo_edges("
+                        "src_project, src_node, dst_project, dst_node, kind, reason"
+                        ") VALUES(?,?,?,?,?,?)",
+                        [(*k, reason) for k, reason in sorted(edges.items())],
+                    )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return len(edges)
+
     def impact(self, project_id: str, relpath: str, *, facts_by_id: dict[str, dict] | None = None) -> ImpactReport:
-        """Compute direct & transitive importers, related tests, and linked facts for a file."""
+        """Compute direct & transitive importers, related tests, linked facts, provenance, and cross-repo dependents."""
         norm = relpath.replace("\\", "/").lstrip("./")
         target_nid = f"file:{norm}"
 
         with _connect(self.db_path) as conn:
             edges = conn.execute(
-                "SELECT src, dst, kind FROM ws_code_edges WHERE project_id=?",
+                "SELECT src, dst, kind, line_no, commit_sha, source_file FROM ws_code_edges WHERE project_id=?",
                 (project_id,),
             ).fetchall()
             node_rows = conn.execute(
@@ -713,6 +1239,12 @@ class CodeGraphStore:
             ).fetchall()
             ref_rows = conn.execute(
                 "SELECT fact_id, node_id, reason FROM ws_claim_refs WHERE project_id=?",
+                (project_id,),
+            ).fetchall()
+            xrepo_rows = conn.execute(
+                "SELECT src_project, src_node, dst_node, kind, reason "
+                "FROM ws_cross_repo_edges WHERE dst_project=? "
+                "ORDER BY src_project, src_node, kind",
                 (project_id,),
             ).fetchall()
 
@@ -755,6 +1287,30 @@ class CodeGraphStore:
                 else:
                     linked.append({"fact_id": rr["fact_id"], "node_id": rr["node_id"], "reason": rr["reason"]})
 
+        touching_nodes = affected_files | target_nodes
+        edge_provenance: list[dict] = [
+            {
+                "src": str(e["src"]),
+                "dst": str(e["dst"]),
+                "kind": str(e["kind"]),
+                "source_file": e["source_file"],
+                "line_no": e["line_no"],
+                "commit_sha": e["commit_sha"],
+            }
+            for e in edges
+            if e["src"] in touching_nodes or e["dst"] in touching_nodes
+        ]
+        cross_repo_dependents: list[dict] = [
+            {
+                "project_id": str(r["src_project"]),
+                "source_node": str(r["src_node"]),
+                "target_node": str(r["dst_node"]),
+                "kind": str(r["kind"]),
+                "reason": str(r["reason"]),
+            }
+            for r in xrepo_rows
+        ]
+
         def _strip(nid: str) -> str:
             return nid[len("file:") :] if nid.startswith("file:") else nid
 
@@ -767,6 +1323,8 @@ class CodeGraphStore:
             related_tests=tuple(sorted(_strip(x) for x in rel_tests)),
             linked_facts=tuple(linked),
             defines=tuple(sorted(defines)),
+            edge_provenance=edge_provenance,
+            cross_repo_dependents=cross_repo_dependents,
         )
 
     def explain_module(self, project_id: str, relpath: str) -> dict:

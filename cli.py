@@ -21,6 +21,7 @@ from memorymesh.cli_harness import register_harness_commands
 from memorymesh.cli_init import register_init_command
 from memorymesh.cli_phase5 import register_phase5_commands
 from memorymesh.cli_update import register_update_commands
+from memorymesh.cli_verify_diff import register_verify_diff_command
 from memorymesh.cli_workspace import (
     add_level_argument,
     add_scope_arguments,
@@ -693,6 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_phase5_commands(sub)
     register_doctor_command(sub)
     register_prune_command(sub)
+    register_verify_diff_command(sub)
 
     return parser
 

@@ -319,6 +319,10 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
                         ignore = DEFAULT_IGNORE
                     cg.build_project(loc.project_id, loc.project_dir, ignore=ignore)
                     cg.link_claims(loc.project_id, facts)
+                try:
+                    cg.build_cross_repo_edges(facts)
+                except Exception:
+                    pass
             finally:
                 mm.close()
             rep = cg.impact(loc.project_id, file_path, facts_by_id=facts_by_id)

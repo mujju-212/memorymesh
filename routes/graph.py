@@ -251,7 +251,8 @@ def build_graph_router(ctx: WebContext) -> APIRouter:
                             (project,),
                         ).fetchall()
                         raw_edges = conn.execute(
-                            "SELECT project_id, src, dst, kind FROM ws_code_edges WHERE project_id=?",
+                            "SELECT project_id, src, dst, kind, line_no, commit_sha, source_file "
+                            "FROM ws_code_edges WHERE project_id=?",
                             (project,),
                         ).fetchall()
                         raw_refs = conn.execute(
@@ -264,7 +265,7 @@ def build_graph_router(ctx: WebContext) -> APIRouter:
                             f"WHERE kind IN {kind_filter} ORDER BY project_id, path, kind, name"
                         ).fetchall()
                         raw_edges = conn.execute(
-                            "SELECT project_id, src, dst, kind FROM ws_code_edges"
+                            "SELECT project_id, src, dst, kind, line_no, commit_sha, source_file FROM ws_code_edges"
                         ).fetchall()
                         raw_refs = conn.execute(
                             "SELECT project_id, fact_id, node_id, reason FROM ws_claim_refs"
@@ -310,6 +311,9 @@ def build_graph_router(ctx: WebContext) -> APIRouter:
                             "status": "ACTIVE",
                             "confidence": "EXTRACTED",
                             "graph_kind": "code",
+                            "line_no": e["line_no"],
+                            "commit_sha": e["commit_sha"],
+                            "source_file": e["source_file"],
                         })
 
                 facts_by_id = {f["fact_id"]: f for f in mm.store.list_facts()}

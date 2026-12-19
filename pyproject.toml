@@ -7,6 +7,10 @@ name = "memorymesh"
 version = "0.1.0"
 description = "Conflict-aware, bi-temporal, event-sourced long-term memory for AI agents"
 readme = "README.md"
+license = { text = "Apache-2.0" }
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+]
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.0",
@@ -24,6 +28,7 @@ memorymesh = "memorymesh.cli:main"
 [project.optional-dependencies]
 mcp = ["mcp>=1.0"]
 search = ["fastembed>=0.3"]
+treesitter = ["tree-sitter>=0.23", "tree-sitter-language-pack>=0.6"]
 all = ["fastembed>=0.3", "mcp>=1.0"]
 dev = [
     "pytest>=8.0",
