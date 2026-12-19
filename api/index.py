@@ -32,6 +32,7 @@ if "memorymesh" not in sys.modules:
             sys.modules["memorymesh"] = _mod
             _spec.loader.exec_module(_mod)
 
+from memorymesh.core.config_loader import load_policy_config
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventKind, ensure_utc
 from memorymesh.core.hashing import compute_event_id, sha256_text
@@ -203,6 +204,12 @@ def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
         mm.replay()
     if use_cache:
         with _MESH_CACHE_LOCK:
+            prev = _USER_MESH_CACHE.pop(user_id, None)
+            if prev is not None:
+                try:
+                    prev[3].close()
+                except Exception:
+                    pass
             if len(_USER_MESH_CACHE) >= 16:
                 oldest_uid = min(_USER_MESH_CACHE, key=lambda k: _USER_MESH_CACHE[k][0])
                 old = _USER_MESH_CACHE.pop(oldest_uid, None)
@@ -319,7 +326,9 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
             raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at") from exc
 
         payload = dict(raw_payload)
-        ev_blobs = payload.pop("_blobs", None)
+        payload_blobs = payload.pop("_blobs", None)
+        item_blobs = raw_ev.get("_blobs") if "_blobs" in raw_ev else raw_ev.get("blobs")
+        ev_blobs = payload_blobs if payload_blobs is not None else item_blobs
         if ev_blobs is not None:
             if not isinstance(ev_blobs, dict):
                 raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid _blobs")
@@ -437,68 +446,118 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
                         if "value" in pl:
                             pl["value"] = "[REDACTED BY TOMBSTONE]"
                         pl.pop("context", None)
+    existing_ids = {str(ev.get("event_id") or "") for ev in _cloud.fetch_events(user["id"])}
     inserted = _cloud.upsert_events(user["id"], validated)
+    accepted_ids: list[str] = []
+    duplicate_ids: list[str] = []
+    seen_batch: set[str] = set()
+    for ev in validated:
+        eid = str(ev["event_id"])
+        if eid in existing_ids or eid in seen_batch:
+            duplicate_ids.append(eid)
+        else:
+            accepted_ids.append(eid)
+            seen_batch.add(eid)
     scrubbed = _scrub_cloud_tombstoned_blobs(user["id"], batch_tombstoned) if batch_tombstoned else 0
     if inserted or scrubbed or batch_tombstoned:
         _invalidate_user_mesh_cache(user["id"])
-    return {"ok": True, "accepted": inserted, "total_received": len(req.events)}
+    return {
+        "ok": True,
+        "accepted": inserted,
+        "accepted_ids": accepted_ids,
+        "duplicate_ids": duplicate_ids,
+        "total_received": len(req.events),
+    }
 
 
 @app.get("/v1/pull")
 def v1_pull(since: str | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
-    events = _cloud.fetch_events(user["id"], since_iso=since)
+    since_iso = since
+    if since_iso is not None:
+        since_stripped = since_iso.strip()
+        if not since_stripped or since_stripped.isdigit():
+            since_iso = None
+    events = _cloud.fetch_events(user["id"], since_iso=since_iso)
     extra_tombstoned: set[str] = set()
-    if since and events:
+    if since_iso and events:
         # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes
         # via the lightweight TOMBSTONE-only query instead of an O(N) full event scan.
         extra_tombstoned = _existing_cloud_tombstones(user["id"])
     safe_events = _redact_cloud_events(events, extra_tombstoned=extra_tombstoned)
-    return {"events": safe_events, "count": len(safe_events)}
+    tombstoned = set(extra_tombstoned)
+    for ev in safe_events:
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
+            ep_id = (ev.get("payload") or {}).get("episode_id")
+            if ep_id:
+                tombstoned.add(str(ep_id))
+    blobs: dict[str, str] = {}
+    for ev in safe_events:
+        pl = ev.get("payload") or {}
+        kind_str = str(ev.get("kind") or "")
+        ep_ref = (
+            str(ev.get("event_id") or "")
+            if kind_str == EventKind.EPISODE.value
+            else str(pl.get("episode_id") or "")
+        )
+        if ep_ref in tombstoned:
+            continue
+        ev_blobs = pl.get("_blobs")
+        if isinstance(ev_blobs, dict):
+            for k, v in ev_blobs.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    blobs[k] = v
+    latest_seq = max((int(ev.get("seq") or 0) for ev in safe_events), default=len(safe_events))
+    return {
+        "events": safe_events,
+        "count": len(safe_events),
+        "policy_version": load_policy_config().policy_version,
+        "blobs": blobs,
+        "latest_seq": latest_seq,
+    }
 
 
 @app.get("/api/overview")
 def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
     mm = _build_user_mesh(user["id"], use_cache=True)
-    if True:
-        facts = mm.store.list_facts()
-        by_status: dict[str, int] = {}
-        for f in facts:
-            by_status[f["status"]] = by_status.get(f["status"], 0) + 1
-        projects = [dataclasses.asdict(p) for p in derive_memory_projects(mm)]
-        code_nodes = 0
-        code_edges = 0
-        vectors = 0
-        with mm.store._write_lock:
-            for tbl, target in (("ws_code_nodes", "n"), ("ws_code_edges", "e"), ("ws_claim_vec", "v")):
-                exists = mm.store.conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
-                ).fetchone()
-                if exists:
-                    val = int(mm.store.conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
-                    if target == "n":
-                        code_nodes = val
-                    elif target == "e":
-                        code_edges = val
-                    else:
-                        vectors = val
-            events_count = int(mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
-        return {
-            "workspace_id": "cloud",
-            "workspace_root": None,
-            "db_path": "supabase://mm_events",
-            "projects": projects,
-            "counts": {
-                "events": events_count,
-                "facts": len(facts),
-                "by_status": by_status,
-                "code_nodes": code_nodes,
-                "code_edges": code_edges,
-                "vectors": vectors,
-                "disputes": len(mm.list_disputes().get("disputes", [])),
-            },
-        }
+    facts = mm.store.list_facts()
+    by_status: dict[str, int] = {}
+    for f in facts:
+        by_status[f["status"]] = by_status.get(f["status"], 0) + 1
+    projects = [dataclasses.asdict(p) for p in derive_memory_projects(mm)]
+    code_nodes = 0
+    code_edges = 0
+    vectors = 0
+    with mm.store._write_lock:
+        for tbl, target in (("ws_code_nodes", "n"), ("ws_code_edges", "e"), ("ws_claim_vec", "v")):
+            exists = mm.store.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+            ).fetchone()
+            if exists:
+                val = int(mm.store.conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                if target == "n":
+                    code_nodes = val
+                elif target == "e":
+                    code_edges = val
+                else:
+                    vectors = val
+        events_count = int(mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+    return {
+        "workspace_id": "cloud",
+        "workspace_root": None,
+        "db_path": "supabase://mm_events",
+        "projects": projects,
+        "counts": {
+            "events": events_count,
+            "facts": len(facts),
+            "by_status": by_status,
+            "code_nodes": code_nodes,
+            "code_edges": code_edges,
+            "vectors": vectors,
+            "disputes": len(mm.list_disputes().get("disputes", [])),
+        },
+    }
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

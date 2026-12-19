@@ -84,11 +84,13 @@ def enrichment_path(loc: Located) -> Path:
 
 
 def init_project(
-    loc: Located, *, force: bool = False, git_history: int = 30, timeout: float = 120.0
+    loc: Located, *, force: bool = False, git_history: int = 30, include_codebase: bool = False, timeout: float = 120.0
 ) -> CliResult:
     args = ["init", "--json", "--brief-file", str(enrichment_path(loc)), "--git-history", str(int(git_history))]
     if force:
         args.append("--force")
+    if include_codebase:
+        args.append("--include-codebase")
     return run_cli(args, cwd=loc.project_dir, env_extra=project_env(loc), timeout=timeout)
 
 
@@ -99,6 +101,7 @@ def update_project(
     force: bool = False,
     wait: int = 5,
     backfill_history: int = 0,
+    include_codebase: bool = False,
     timeout: float = 30.0,
 ) -> CliResult:
     args = ["update", "--json", "--wait", str(int(wait))]
@@ -108,6 +111,8 @@ def update_project(
         args.append("--force")
     if backfill_history > 0:
         args.extend(["--backfill-history", str(int(backfill_history))])
+    if include_codebase:
+        args.append("--include-codebase")
     return run_cli(args, cwd=loc.project_dir, env_extra=project_env(loc), timeout=timeout)
 
 

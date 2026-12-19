@@ -156,15 +156,11 @@ def render_rules(root, project_id: str | None = None) -> str:
     return f"""# MemoryMesh (project memory)
 {where}
 
-1. At the start of every session call MCP tool `get_context` with `path={path_arg}`.
-2. If it says there is no workspace or the project is not scanned, call `init_project` with the same
-   `path` (add `create_workspace=true` if there is no workspace).
-3. Before refactoring shared files, call `impact(file_path="<target>", path={path_arg})` to inspect
-   importers, tests, and linked facts.
-4. When the user makes or confirms a durable decision, preference, migration (`UPDATE`), or correction
-   (`CORRECTION`), call `remember` with an exact `quote`. Never store secrets, tokens, or credentials.
-5. If `recall`, `ask`, or `list_disputes` returns `DISPUTED` or `abstain: true`, present both conflicting
-   values with sources/quotes and ask the user to resolve via `memorymesh resolve` or the Web UI.
+1. At the start of a session (skip for trivial single-line edits), call `get_context(path={path_arg})`.
+2. If no workspace or scan exists yet, call `init_project(path={path_arg}, create_workspace=true)`.
+3. Before refactoring shared files, call `impact(file_path="<target>", path={path_arg})`.
+4. Use `remember_note` for durable decisions, gotchas, migrations, or corrections (no mandatory exact quote). Never store secrets, tokens, or credentials.
+5. If `recall`, `ask`, or `list_disputes` returns `DISPUTED` or `abstain: true`, surface both values with sources and ask the user to resolve via `memorymesh resolve` or the Web UI.
 6. After large dependency, CI, Docker, or config changes, call `update_project(path={path_arg})`.
 7. Pass `path` on every MemoryMesh tool call.
 """
@@ -248,7 +244,7 @@ def _upsert_claude_md(claude_md_path: Path, dry_run: bool = False) -> str:
     block = (
         "# memorymesh\n"
         "- **memorymesh** (`~/.claude/skills/memorymesh/SKILL.md`) - Conflict-aware, bi-temporal project memory & code graph (`mcp__memorymesh__*`).\n"
-        "At session start, call `get_context` (or `ask`/`recall`) before assuming architecture or conventions, call `impact(file_path=...)` before risky refactors, and call `remember` when durable decisions or corrections are confirmed."
+        "Skip for trivial single-line edits. Otherwise call `get_context` before assuming architecture, `impact(file_path=...)` before risky refactors, and `remember_note` for durable decisions or gotchas (no mandatory exact quote)."
     )
     return _upsert_marked_block(claude_md_path, block, dry_run=dry_run)
 
@@ -614,8 +610,7 @@ def install_global_skill(
     mm_home = global_home_dir()
     central_db = mm_home / "memory.db"
     entry = mcp_entry(sys.executable, agent_id=f"{harness}@local", profile=profile)
-    entry.setdefault("env", {})["MEMORYMESH_DB"] = str(central_db)
-    entry["env"]["MEMORYMESH_HOME"] = str(mm_home)
+    entry.setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
 
     content = src.read_text(encoding="utf-8")
     if dry_run:

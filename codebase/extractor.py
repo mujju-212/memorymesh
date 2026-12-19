@@ -17,6 +17,13 @@ import yaml
 
 from memorymesh.capture.scrub import scrub_secrets
 from memorymesh.codebase.scanner import ScannedFile
+from memorymesh.codegraph.polyglot import (
+    _RUST_MOD_RE,
+    _RUST_USE_CRATE_RE,
+    _RUST_USE_SUPER_RE,
+    extract_go_imports,
+    extract_js_imports,
+)
 from memorymesh.core.events import ExtractionLabel, SourceClass
 
 _BUILTIN_CALLS: frozenset[str] = frozenset(
@@ -207,6 +214,131 @@ _SECRET_VAR_RE = re.compile(
 _JS_CONFIG_KV_RE = re.compile(
     r"""\b(solidity|version|framework|compiler|port|host|chainId|network|target|runtime|basePath|output)\s*:\s*["']([^"'\n]{1,120})["']"""
 )
+
+_POLYGLOT_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "if",
+        "for",
+        "while",
+        "switch",
+        "return",
+        "catch",
+        "else",
+        "do",
+        "case",
+        "new",
+        "typeof",
+        "void",
+        "delete",
+        "default",
+        "function",
+        "class",
+        "interface",
+        "type",
+        "const",
+        "let",
+        "var",
+        "struct",
+        "enum",
+        "trait",
+        "fn",
+        "func",
+        "async",
+        "export",
+        "pub",
+    }
+)
+_POLYGLOT_TS_LANGS: frozenset[str] = frozenset({"ts", "tsx", "js", "jsx", "mjs", "cjs"})
+_POLYGLOT_SUPPORTED_LANGS: frozenset[str] = _POLYGLOT_TS_LANGS | {"go", "rs"}
+
+_TS_FUNC_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:(async)\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*[<(]",
+    re.M,
+)
+_TS_CLASS_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b",
+    re.M,
+)
+_TS_INTERFACE_RE = re.compile(
+    r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)\b",
+    re.M,
+)
+_TS_TYPE_RE = re.compile(
+    r"^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*=",
+    re.M,
+)
+_TS_EXPORT_CONST_RE = re.compile(
+    r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=",
+    re.M,
+)
+_GO_FUNC_RE = re.compile(
+    r"^func\s+(\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+    re.M,
+)
+_GO_TYPE_RE = re.compile(
+    r"^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b",
+    re.M,
+)
+_RUST_FN_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(async)\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]",
+    re.M,
+)
+_RUST_TYPE_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.M,
+)
+
+
+def _extract_polyglot_symbols(lang: str, text: str) -> list[tuple[str, str]]:
+    """Extract top-level (name, kind) symbol pairs for TS/JS, Go, and Rust."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(name: str, kind: str) -> None:
+        if name and name not in _POLYGLOT_KEYWORDS and name not in seen:
+            seen.add(name)
+            out.append((name, kind))
+
+    if lang in _POLYGLOT_TS_LANGS:
+        for m in _TS_FUNC_RE.finditer(text):
+            _add(m.group(2), "async_function" if m.group(1) else "function")
+        for m in _TS_CLASS_RE.finditer(text):
+            _add(m.group(1), "class")
+        for m in _TS_INTERFACE_RE.finditer(text):
+            _add(m.group(1), "class")
+        for m in _TS_TYPE_RE.finditer(text):
+            _add(m.group(1), "constant")
+        for m in _TS_EXPORT_CONST_RE.finditer(text):
+            _add(m.group(1), "constant")
+    elif lang == "go":
+        for m in _GO_FUNC_RE.finditer(text):
+            _add(m.group(2), "method" if m.group(1) else "function")
+        for m in _GO_TYPE_RE.finditer(text):
+            _add(m.group(1), "class")
+    elif lang == "rs":
+        for m in _RUST_FN_RE.finditer(text):
+            _add(m.group(2), "async_function" if m.group(1) else "function")
+        for m in _RUST_TYPE_RE.finditer(text):
+            _add(m.group(1), "class")
+
+    return out
+
+
+def _extract_rust_imports_raw(text: str) -> list[str]:
+    """Extract unique Rust mod/use-crate/use-super specifiers using codegraph.polyglot regexes."""
+    specs: list[str] = []
+    seen: set[str] = set()
+    for pat, prefix in (
+        (_RUST_MOD_RE, ""),
+        (_RUST_USE_CRATE_RE, "crate::"),
+        (_RUST_USE_SUPER_RE, "super::"),
+    ):
+        for m in pat.finditer(text):
+            spec = f"{prefix}{m.group(1).strip()}"
+            if spec and spec not in seen:
+                seen.add(spec)
+                specs.append(spec)
+    return specs
 
 
 def _extract_ast_scalar(node: ast.AST) -> str | None:
@@ -1068,6 +1200,8 @@ class CodebaseExtractor:
 
         entities: list[EntitySpec] = [EntitySpec(canonical_id=ent_id, entity_type="CodeModule", aliases=(sf.rel_path,))]
 
+        graphify_symbols = 0
+        graphify_imports = 0
         if self.use_graphify_polyglot and importlib.util.find_spec("graphify") is not None:
             try:
                 from graphify.extract import extract as graphify_extract  # type: ignore
@@ -1087,22 +1221,44 @@ class CodebaseExtractor:
                             kind_str = "function"
                         _add_claim(sym_id, "symbol_kind", kind_str, f"{sym_id} symbol_kind = {kind_str}")
                         _add_claim(sym_id, "file_status", "active", f"{sym_id} file_status = active")
+                        graphify_symbols += 1
 
                 for e in result.get("edges", []) or []:
                     src_n = nodes_by_id.get(str(e.get("source", "")))
                     tgt_raw = str(e.get("target", ""))
+                    tgt_n = nodes_by_id.get(tgt_raw)
+                    tgt = f"code:symbol:{sf.rel_path}::{tgt_n.get('label', tgt_raw)}" if tgt_n else tgt_raw
                     rel_raw = str(e.get("relation", "")).lower()
                     conf_raw = str(e.get("confidence", "INFERRED")).upper()
                     lbl = ExtractionLabel.EXTRACTED if conf_raw == "EXTRACTED" else ExtractionLabel.INFERRED_WEAK
                     subj = f"code:symbol:{sf.rel_path}::{src_n.get('label', e['source'])}" if src_n else ent_id
                     if "import" in rel_raw:
-                        _add_claim(ent_id, "imports_module", tgt_raw, f"{ent_id} imports_module {tgt_raw}", label=lbl, kind="multi")
+                        _add_claim(ent_id, "imports_module", tgt, f"{ent_id} imports_module {tgt}", label=lbl, kind="multi")
+                        graphify_imports += 1
                     elif "inherit" in rel_raw or "extend" in rel_raw:
-                        _add_claim(subj, "inherits_from", tgt_raw, f"{subj} inherits_from {tgt_raw}", label=lbl, kind="multi")
+                        _add_claim(subj, "inherits_from", tgt, f"{subj} inherits_from {tgt}", label=lbl, kind="multi")
                     elif "call" in rel_raw:
-                        _add_claim(subj, "calls_symbol", tgt_raw, f"{subj} calls_symbol {tgt_raw}", label=lbl, kind="multi")
+                        _add_claim(subj, "calls_symbol", tgt, f"{subj} calls_symbol {tgt}", label=lbl, kind="multi")
             except Exception:
                 pass
+
+        if graphify_symbols == 0 and graphify_imports == 0 and lang in _POLYGLOT_SUPPORTED_LANGS:
+            if lang in _POLYGLOT_TS_LANGS:
+                poly_imports = extract_js_imports(text)
+            elif lang == "go":
+                poly_imports = extract_go_imports(text)
+            else:
+                poly_imports = _extract_rust_imports_raw(text)
+
+            for spec in poly_imports:
+                _add_claim(ent_id, "imports_module", spec, f"{ent_id} imports_module {spec}", kind="multi")
+
+            for name, kind_str in _extract_polyglot_symbols(lang, text):
+                sym_id = f"code:symbol:{sf.rel_path}::{name}"
+                entities.append(EntitySpec(canonical_id=sym_id, entity_type="CodeSymbol", aliases=(f"{sf.rel_path}::{name}",)))
+                _add_claim(ent_id, "defines_symbol", sym_id, f"{ent_id} defines_symbol {sym_id}", kind="multi")
+                _add_claim(sym_id, "symbol_kind", kind_str, f"{sym_id} symbol_kind = {kind_str}")
+                _add_claim(sym_id, "file_status", "active", f"{sym_id} file_status = active")
 
         if "config" in sf.abs_path.name.lower() and lang in {"js", "ts", "mjs", "cjs"}:
             seen_kv: set[tuple[str, str]] = set()

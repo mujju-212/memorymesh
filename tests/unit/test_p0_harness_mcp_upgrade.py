@@ -149,7 +149,7 @@ class TestMCPToolProfiles:
         try:
             full_names = set(_list_tools_sync(full_srv).keys())
             def_names = set(_list_tools_sync(def_srv).keys())
-            assert len(full_names) == 26
+            assert len(full_names) == 25
             assert def_names == full_names
             assert CORE_MCP_TOOLS.issubset(full_names)
             assert EXCLUDED_ADMIN_TOOLS.issubset(full_names)

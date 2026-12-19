@@ -438,9 +438,10 @@ def test_new_cli_and_mcp_tools(tmp_path, capsys):
     try:
         tools = asyncio.run(server.list_tools())
         names = {t.name for t in tools}
-        assert len(names) == 26
+        assert len(names) == 25
         assert "verify_draft" in names
-        assert {"diff_beliefs", "export_graph", "ask", "promote_predicate", "register_alias", "index_codebase", "graph_insights", "get_context", "project_status", "init_project", "update_project", "project_pending", "impact", "verify_project"}.issubset(names)
+        assert "index_codebase" not in names
+        assert {"diff_beliefs", "export_graph", "ask", "promote_predicate", "register_alias", "graph_insights", "get_context", "project_status", "init_project", "update_project", "project_pending", "impact", "verify_project"}.issubset(names)
 
         exp = _tool_payload(asyncio.run(server.call_tool("export_graph", {"fmt": "mermaid", "subject": "Server A"})))
         assert "graph LR" in exp["content"]

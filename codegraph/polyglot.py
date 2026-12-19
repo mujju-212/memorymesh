@@ -38,7 +38,9 @@ _GO_QUOTED_STR_RE = re.compile(r'"([^"]+)"')
 
 _RUST_MOD_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.M)
 _RUST_USE_CRATE_RE = re.compile(r"\buse\s+crate::([A-Za-z0-9_:]+)")
+_RUST_USE_CRATE_BRACE_RE = re.compile(r"\buse\s+crate::([A-Za-z0-9_:]+)::\{([^}]+)\}")
 _RUST_USE_SUPER_RE = re.compile(r"\buse\s+super::([A-Za-z0-9_:]+)")
+_MAX_GO_TARGETS_PER_PKG = 8
 
 
 def _norm_posix(path_str: str) -> str:
@@ -193,7 +195,13 @@ def resolve_js_target(
                     mapped = f"{t_pre}{mid}{t_suf}"
                 else:
                     continue
-            elif spec.startswith(p_pre):
+            elif p_pre.endswith("/"):
+                if spec.startswith(p_pre):
+                    mid = spec[len(p_pre) :]
+                    mapped = f"{t_pre}{mid}{t_suf}" if (t_pre or t_suf) else spec
+                else:
+                    continue
+            elif spec == p_pre or spec.startswith(p_pre + "/"):
                 mid = spec[len(p_pre) :]
                 mapped = f"{t_pre}{mid}{t_suf}" if (t_pre or t_suf) else spec
             else:
@@ -265,7 +273,12 @@ def resolve_go_targets(
             continue
         files = go_files_by_dir.get(sub_dir)
         if files:
-            return files
+            pkg_name = sub_dir.rsplit("/", 1)[-1].lower()
+            ranked = sorted(
+                files,
+                key=lambda f: (0 if Path(f).stem.lower() == pkg_name else 1, f),
+            )
+            return ranked[:_MAX_GO_TARGETS_PER_PKG]
     return []
 
 
@@ -288,6 +301,23 @@ def extract_rust_targets(rel: str, content: str, rel_set: set[str]) -> list[str]
             seen.add(cand)
             targets.append(cand)
 
+    def _add_crate_segs(segs: list[str]) -> None:
+        if not segs:
+            return
+        # Try longest prefix first (seg1/seg2.rs, seg1/mod.rs, seg1.rs)
+        for k in range(min(len(segs), 3), 0, -1):
+            sub = "/".join(segs[:k])
+            hit = False
+            for cand in (
+                _norm_posix(f"{crate_src}/{sub}.rs"),
+                _norm_posix(f"{crate_src}/{sub}/mod.rs"),
+            ):
+                if cand in rel_set:
+                    _add(cand)
+                    hit = True
+            if hit:
+                break
+
     # 1. `mod foo;`
     stem = Path(rel).stem
     mod_dirs = [base_dir]
@@ -302,24 +332,18 @@ def extract_rust_targets(rel: str, content: str, rel_set: set[str]) -> list[str]
             ):
                 _add(cand)
 
-    # 2. `use crate::seg1::seg2...`
+    # 2. `use crate::seg1::seg2...` and `use crate::foo::{a, b};`
     for m in _RUST_USE_CRATE_RE.finditer(content):
         segs = [s for s in m.group(1).split("::") if s]
-        if not segs:
-            continue
-        # Try longest prefix first (seg1/seg2.rs, seg1/mod.rs, seg1.rs)
-        for k in range(min(len(segs), 3), 0, -1):
-            sub = "/".join(segs[:k])
-            hit = False
-            for cand in (
-                _norm_posix(f"{crate_src}/{sub}.rs"),
-                _norm_posix(f"{crate_src}/{sub}/mod.rs"),
-            ):
-                if cand in rel_set:
-                    _add(cand)
-                    hit = True
-            if hit:
-                break
+        _add_crate_segs(segs)
+    for m in _RUST_USE_CRATE_BRACE_RE.finditer(content):
+        base_segs = [s for s in m.group(1).split("::") if s]
+        for raw_item in m.group(2).split(","):
+            item = raw_item.split(" as ", 1)[0].strip()
+            if not item or item in {"self", "*"}:
+                continue
+            item_segs = [s for s in item.split("::") if s and s != "*"]
+            _add_crate_segs(base_segs + item_segs)
 
     # 3. `use super::seg...`
     parent_dir = "" if "/" not in base_dir else base_dir.rsplit("/", 1)[0]

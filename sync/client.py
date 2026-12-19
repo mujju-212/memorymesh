@@ -243,9 +243,24 @@ class SyncClient:
         validated_events: list[tuple[EventKind, dict[str, Any], dict[str, Any]]] = []
         for raw_ev in pulled_events:
             kind_enum = EventKind(raw_ev["kind"])
-            payload = raw_ev["payload"]
-            if not isinstance(payload, dict):
+            raw_payload = raw_ev["payload"]
+            if not isinstance(raw_payload, dict):
                 raise ValueError(f"Pulled event {raw_ev.get('event_id')!r} has non-dict payload")
+            payload = dict(raw_payload)
+            inline_blobs = payload.pop("_blobs", None)
+            if isinstance(inline_blobs, dict):
+                ev_ep_ref = (
+                    str(raw_ev.get("event_id") or "")
+                    if kind_enum == EventKind.EPISODE
+                    else str(payload.get("episode_id") or "")
+                )
+                if ev_ep_ref not in tombstoned_episodes:
+                    for b_sha, b_content in inline_blobs.items():
+                        if b_sha in skip_hashes or b_sha in safe_blobs:
+                            continue
+                        if not isinstance(b_sha, str) or not isinstance(b_content, str) or sha256_text(b_content) != b_sha:
+                            raise ValueError(f"Pulled blob hash mismatch for {b_sha!r}")
+                        safe_blobs[b_sha] = b_content
             is_redacted_tombstone = (
                 (
                     kind_enum == EventKind.EPISODE

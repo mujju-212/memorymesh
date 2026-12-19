@@ -88,8 +88,7 @@ def _init_payload(loc, res, notes) -> dict:
         return out
     out["enrichment_brief"] = _enrichment_text(loc)
     out["next_steps"] = (
-        "Read the listed docs; record durable facts (decisions, conventions, constraints) "
-        "with `remember`; then call project_pending(ack=['enrichment'])."
+        "Use get_context() before editing and remember_note() for durable decisions."
     )
     return out
 
@@ -145,6 +144,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
         force: bool = False,
         create_workspace: bool = False,
         git_history: int = 30,
+        include_codebase: bool = False,
     ) -> dict:
         """Scan the project's structured files (deterministic) and return an enrichment brief: docs you
         should read and summarise with `remember`. create_workspace=true also creates the workspace."""
@@ -169,7 +169,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
                 loc, notes = locate(path=path, project_id=project), []
             if on_workspace is not None:
                 on_workspace(loc.ws.root)
-            return _init_payload(loc, ops.init_project(loc, force=force, git_history=git_history), notes)
+            return _init_payload(loc, ops.init_project(loc, force=force, git_history=git_history, include_codebase=include_codebase), notes)
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -179,6 +179,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
         plan: bool = False,
         force: bool = False,
         backfill_history: int = 30,
+        include_codebase: bool = False,
     ) -> dict:
         """Re-scan changed files; new values supersede old, removed facts end. plan=true previews only."""
         try:
@@ -190,6 +191,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
                 plan=plan,
                 force=force,
                 backfill_history=backfill_history,
+                include_codebase=include_codebase,
                 timeout=60,
             )
             return {

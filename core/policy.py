@@ -91,9 +91,12 @@ def scope_relation(new_ctx: dict[str, str], old_ctx: dict[str, str]) -> ScopeRel
     """Compare ATMS-style context dictionaries (missing key = wildcard)."""
     shared_keys = set(new_ctx.keys()) & set(old_ctx.keys())
     for k in shared_keys:
-        if new_ctx[k] != old_ctx[k]:
+        if k in {"env", "region"}:
+            if str(new_ctx[k]).casefold() != str(old_ctx[k]).casefold():
+                return "DISJOINT"
+        elif new_ctx[k] != old_ctx[k]:
             return "DISJOINT"
-    if new_ctx == old_ctx:
+    if set(new_ctx.keys()) == set(old_ctx.keys()):
         return "EQUAL"
     if set(new_ctx.keys()) > set(old_ctx.keys()):
         return "NEW_NARROWER"

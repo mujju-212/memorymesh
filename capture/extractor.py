@@ -372,6 +372,32 @@ def extract_claims(
     return cleaned
 
 
+_NEGATION_OR_HEDGE_RE = re.compile(
+    r"\b(?:no|nope|nah|don't|dont|do\s+not|not|never|wait|hold\s+on|actually|but|however|except|instead)\b",
+    re.I,
+)
+_AFFIRMATIVE_CONFIRM_RE = re.compile(
+    r"^\s*(?:"
+    r"yes|yeah|yep|yup|ok|okay|sure|agreed|confirmed|approved|lgtm|sgtm"
+    r"|sounds?\s+good|looks?\s+good|go\s+ahead|do\s+it|do\s+that|ship\s+it"
+    r"|let'?s\s+do\s+(?:it|that)|let'?s\s+go\s+with\b.{1,80}"
+    r")(?:\s*[,!.]|\s+(?:sounds?\s+good|looks?\s+good|lgtm|sgtm|go\s+ahead|do\s+it|do\s+that|ship\s+it|agreed|confirmed|approved|please|thanks|thank\s+you))*\s*[!.]*\s*$",
+    re.I,
+)
+
+
+def _is_affirmative_confirmation(text: str) -> bool:
+    """Return True only for short, unambiguous user confirmations without questions or negation."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 120:
+        return False
+    if "?" in stripped:
+        return False
+    if _NEGATION_OR_HEDGE_RE.search(stripped):
+        return False
+    return bool(_AFFIRMATIVE_CONFIRM_RE.match(stripped))
+
+
 def ingest_transcript(
     mm: MemoryMesh,
     transcript_path: str | Path,
@@ -442,13 +468,22 @@ def ingest_transcript(
         if str(f.get("value", "")).lower() == "active" and str(f["entity_id"]).startswith(("code:", "doc:", "config:"))
     }
 
+    last_assistant_text: str | None = None
     for msg in messages:
         role_str = str(msg.get("role", "DOCUMENT")).upper()
         if role_str == "ASSISTANT":
             skipped_assistant += 1
+            cand_asst = scrub_secrets(_extract_message_text(msg))
+            last_assistant_text = cand_asst if (cand_asst.strip() and not is_suspicious(cand_asst)) else None
             continue
 
         clean_text = scrub_secrets(_extract_message_text(msg))
+        confirmed_asst = (
+            last_assistant_text
+            if (role_str == "USER" and last_assistant_text and _is_affirmative_confirmation(clean_text))
+            else None
+        )
+        last_assistant_text = None
         if not clean_text.strip():
             continue
 
@@ -469,6 +504,7 @@ def ingest_transcript(
         if is_suspicious(clean_text):
             src_cls = SourceClass.EXTERNAL_UNTRUSTED
             role = Role.WEB
+            confirmed_asst = None
 
         if not mm.trust_engine.is_source_class_allowed(agent_id, src_cls):
             rejected_msgs.append(
@@ -499,18 +535,25 @@ def ingest_transcript(
         except (ValueError, TypeError):
             occ = default_occ
 
+        extract_text = (
+            f"{confirmed_asst}\nUser confirmed: {clean_text}"
+            if confirmed_asst is not None
+            else clean_text
+        )
+        extract_role = Role.USER if confirmed_asst is not None else role
+
         ep_id = mm.add_episode(
-            raw_text=clean_text,
+            raw_text=extract_text,
             source_id=src_id,
             source_class=src_cls,
             agent_id=agent_id,
-            role=role,
+            role=extract_role,
             occurred_at=occ,
         )
         claims = extract_claims(
-            clean_text,
+            extract_text,
             occ,
-            role=role,
+            role=extract_role,
             llm_fn=llm_fn,
             known_subjects=seen_subjects if seen_subjects else None,
         )
@@ -518,7 +561,7 @@ def ingest_transcript(
             subj_str = str(c.get("subject") or "").strip()
             if subj_str and subj_str not in seen_subjects:
                 seen_subjects.append(subj_str)
-            inferred_deps = _infer_code_dependencies(mm, clean_text, subj_str, active_code_entities)
+            inferred_deps = _infer_code_dependencies(mm, extract_text, subj_str, active_code_entities)
             explicit_deps = list(c.get("depends_on") or [])
             merged_deps = explicit_deps + [d for d in inferred_deps if d not in explicit_deps]
             res = mm.remember(

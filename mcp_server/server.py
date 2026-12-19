@@ -53,6 +53,14 @@ def _structured_errors(fn: Any) -> Any:
     return wrapper
 
 
+SERVER_INSTRUCTIONS = (
+    "Call get_context at task start for non-trivial project work (skip trivial single-line edits).\n"
+    "Call impact(file_path=...) before editing shared or architectural files.\n"
+    "Never resolve DISPUTED facts yourself; present both sides with source, timestamp, and quote.\n"
+    "Use remember_note for high-salience decisions and conventions (especially on harnesses without Stop hooks).\n"
+    "Never store secrets, credentials, API keys, or tokens in MemoryMesh."
+)
+
 CORE_MCP_TOOLS: frozenset[str] = frozenset({
     "get_context",
     "ask",
@@ -243,12 +251,12 @@ def create_mcp_server(
         server = _MCPServerBase(
             name="memorymesh",
             title="MemoryMesh Conflict-Aware Long-Term Memory",
-            instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+            instructions=SERVER_INSTRUCTIONS,
         )
     else:
         server = _MCPServerBase(
             name="memorymesh",
-            instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+            instructions=SERVER_INSTRUCTIONS,
         )
 
     _UNREGISTERED_ALLOWED_CLASSES = {
@@ -385,6 +393,7 @@ def create_mcp_server(
         path: str | None = None,
         project: str | None = None,
         level: str | None = None,
+        ttl_days: int | None = None,
     ) -> dict[str, Any]:
         text = (note or "").strip()
         if not text:
@@ -392,8 +401,20 @@ def create_mcp_server(
 
         scrubber = load_scrubber()
         clean_note = scrub_secrets(scrubber(text))
+        eff_context = dict(context) if context else None
+        if ttl_days is not None:
+            if isinstance(ttl_days, bool) or not isinstance(ttl_days, int) or ttl_days <= 0:
+                raise ValueError("ttl_days must be a positive integer")
+            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+            try:
+                expires_at = (_dt.now(_tz.utc) + _td(days=int(ttl_days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except OverflowError as exc:
+                raise ValueError("ttl_days exceeds supported date range") from exc
+            eff_context = dict(eff_context or {})
+            eff_context["expires_at"] = expires_at
 
         # Resolve a sensible default subject if omitted
+        target_mm = None
         eff_subject = (subject or "").strip()
         if not eff_subject:
             require_ws = bool(project is not None or level is not None)
@@ -410,6 +431,18 @@ def create_mcp_server(
                 eff_subject = f"workspace:{ws.workspace_id}"
             else:
                 eff_subject = "general"
+
+        def _refresh_summary() -> None:
+            try:
+                from memorymesh.context.summary import write_summary_for_db
+                smm = target_mm
+                if smm is None:
+                    smm, _, _ = _resolve_target(path, require_ws_if_missing=False)
+                db_p = getattr(smm, "_db_path_str", None)
+                if db_p and db_p != ":memory:":
+                    write_summary_for_db(db_p)
+            except Exception:
+                pass
 
         # Try deterministic rule extraction when caller didn't specify a predicate
         if predicate is None:
@@ -428,7 +461,7 @@ def create_mcp_server(
                     c_subj = subject.strip() if (subject and subject.strip()) else (c.get("subject") or eff_subject)
                     c_pred = _normalize_predicate(c.get("predicate") or "decision_note")
                     c_val = str(c.get("value") or clean_note)
-                    c_ctx = {**(c.get("context") or {}), **(context or {})} or None
+                    c_ctx = {**(c.get("context") or {}), **(eff_context or {})} or None
                     c_ev = c.get("event_type") or event_type
                     r = remember(
                         subject=c_subj,
@@ -443,6 +476,7 @@ def create_mcp_server(
                         level=level,
                     )
                     results.append(r)
+                _refresh_summary()
                 return {
                     "mode": "extracted",
                     "saved": len(results),
@@ -456,7 +490,7 @@ def create_mcp_server(
             value=clean_note,
             quote=clean_note,
             source_class=source_class,
-            context=context,
+            context=eff_context,
             event_type=event_type,
             path=path,
             project=project,
@@ -464,6 +498,7 @@ def create_mcp_server(
         )
         if isinstance(res, dict) and "error" in res:
             return res
+        _refresh_summary()
         return {
             "mode": "note",
             "saved": 1,
@@ -633,35 +668,6 @@ def create_mcp_server(
             dest.write_text(content, encoding="utf-8")
             return {"format": fmt, "output_path": str(dest), "bytes": len(content.encode("utf-8"))}
         return {"format": fmt, "content": content}
-
-    @server.tool(description="Initialize or incrementally index a codebase into bi-temporal memory.")
-    @_structured_errors
-    def index_codebase(
-        path: str = ".",
-        update_only: bool = True,
-        include_docs: bool = True,
-        git_history: int = 0,
-        exclude: list[str] | None = None,
-        workspace_path: str | None = None,
-    ) -> dict[str, Any]:
-        ws_arg = workspace_path
-        if ws_arg is None and not explicit_db and find_workspace(Path(path).expanduser().resolve()) is not None:
-            ws_arg = path
-        target_mm, _, _ = _resolve_target(ws_arg)
-        if update_only and target_mm.store.list_code_manifest(include_deleted=False):
-            return target_mm.update_codebase(
-                path,
-                include_docs=include_docs,
-                exclude=exclude,
-                agent_id=resolved_agent,
-            )
-        return target_mm.init_codebase(
-            path,
-            include_docs=include_docs,
-            exclude=exclude,
-            git_history=git_history,
-            agent_id=resolved_agent,
-        )
 
     @server.tool(description="Analyze graph communities, god nodes, code-chat bridges, and k-hop neighborhood.")
     @_structured_errors

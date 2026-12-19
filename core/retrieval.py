@@ -51,6 +51,22 @@ def _norm_ws(s: str) -> str:
     return " ".join(s.split())
 
 
+def is_fact_expired(fact: dict[str, Any], now: datetime | None = None) -> bool:
+    """Return True if fact context.expires_at is a valid UTC ISO-8601 timestamp <= now."""
+    ctx = fact.get("context") or {}
+    if not isinstance(ctx, dict):
+        return False
+    raw = ctx.get("expires_at")
+    if not raw or not isinstance(raw, str):
+        return False
+    try:
+        parsed = ensure_utc(raw)
+    except (TypeError, ValueError):
+        return False
+    ref = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    return parsed <= ref
+
+
 def _build_derived_view(
     store: MemoryStore,
     cfg: PolicyConfig,
@@ -311,10 +327,15 @@ def execute_recall(
             if scope_ctx is not None and scope_ctx.scope != "all"
             else None
         )
+        fts_limit = 250
         try:
-            raw_fts = store.search_fts(query or "", limit=50, scope_where=sw) if sw is not None else store.search_fts(query or "", limit=50)
+            raw_fts = (
+                store.search_fts(query or "", limit=fts_limit, scope_where=sw)
+                if sw is not None
+                else store.search_fts(query or "", limit=fts_limit)
+            )
         except TypeError:
-            raw_fts = store.search_fts(query or "", limit=50)
+            raw_fts = store.search_fts(query or "", limit=fts_limit)
         if raw_fts:
             fts_ids = set(raw_fts)
 
@@ -456,6 +477,7 @@ def execute_recall(
             f
             for f in matched
             if _interval_contains(ensure_utc(f["valid_from"]), ensure_utc(f["valid_to"]) if f["valid_to"] else None, ref_t)
+            and (intent != "current" or not is_fact_expired(f, now_dt))
         ]
 
         # Collect cascade warnings for matched facts invalidated by cascade at/before ref_t

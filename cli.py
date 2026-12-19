@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 
 from memorymesh.cli_cloud import register_cloud_commands
+from memorymesh.cli_doctor import register_doctor_command
+from memorymesh.cli_prune import register_prune_command
 from memorymesh.cli_harness import register_harness_commands
 from memorymesh.cli_init import register_init_command
 from memorymesh.cli_phase5 import register_phase5_commands
@@ -659,6 +661,8 @@ def build_parser() -> argparse.ArgumentParser:
     register_harness_commands(sub)
     register_cloud_commands(sub)
     register_phase5_commands(sub)
+    register_doctor_command(sub)
+    register_prune_command(sub)
 
     return parser
 

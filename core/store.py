@@ -178,6 +178,8 @@ class MemoryStore:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
+        # Keep autocheckpoint=0 so GDPR forget_episode / scrub_wal_and_vacuum control
+        # truncation explicitly; append_event() triggers periodic PASSIVE checkpoints.
         self.conn.execute("PRAGMA wal_autocheckpoint=0;")
         self.conn.execute("PRAGMA temp_store=MEMORY;")
         self.conn.execute("PRAGMA cache_size=-16384;")
@@ -196,6 +198,8 @@ class MemoryStore:
         # Re-entrant lock serializes all operations across threads sharing this
         # connection (check_same_thread=False).
         self._write_lock = threading.RLock()
+        self._writes_since_checkpoint: int = 0
+        self._wal_checkpoint_interval: int = 200
 
     def _fts_table(self) -> str:
         return "claim_fts" if self._has_fts5 else "claim_fts_fallback"
@@ -475,6 +479,17 @@ class MemoryStore:
                     self._put_blobs_locked(blobs_to_write)
                 if owns_tx:
                     self.conn.commit()
+                self._writes_since_checkpoint += 1
+                if (
+                    self.db_path != ":memory:"
+                    and self._writes_since_checkpoint >= self._wal_checkpoint_interval
+                    and not self.conn.in_transaction
+                ):
+                    self._writes_since_checkpoint = 0
+                    try:
+                        self.conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                    except sqlite3.Error:
+                        pass
             except Exception:
                 if owns_tx and self.conn.in_transaction:
                     self.conn.rollback()

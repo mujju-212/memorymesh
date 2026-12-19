@@ -38,6 +38,7 @@ class InitOptions:
     init_workspace_if_missing: bool = True
     max_files: Optional[int] = None
     git_history: int = 30
+    include_codebase: bool = False
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class InitReport:
     last_scan_at: Optional[str] = None
     commits_replayed: int = 0
     historical_transitions: int = 0
+    codebase_summary: Optional[dict[str, Any]] = None
 
     @property
     def claims_written(self) -> int:
@@ -76,6 +78,8 @@ def _emit_and_commit(
     ignore: Iterable[str] = DEFAULT_IGNORE,
     git_history: int = 0,
     scrubber: Optional[Callable[[str], str]] = None,
+    include_codebase: bool = False,
+    codebase_out: Optional[dict[str, Any]] = None,
 ) -> tuple[list[EmitReceipt], tuple[str, ...], int, int]:
     receipts: list[EmitReceipt] = []
     pair_states: list[PairState] = []
@@ -254,8 +258,20 @@ def _emit_and_commit(
     )
     if commit:
         registry.set_meta(f"mined:{project_id}", commit)
-    # Build Python/polyglot code graph and link claims when backed by a file DB
+    # Unified pipeline: optional codebase symbol/doc indexing + polyglot codegraph
     engine = getattr(gateway, "mesh", None) or getattr(gateway, "engine", None)
+    codebase_summary: Optional[dict[str, Any]] = None
+    if include_codebase and engine is not None and hasattr(engine, "init_codebase"):
+        try:
+            if engine.store.list_code_manifest(include_deleted=False):
+                codebase_summary = engine.update_codebase(target, include_docs=True)
+            else:
+                codebase_summary = engine.init_codebase(target, include_docs=True)
+        except Exception as exc:
+            codebase_summary = {"error": f"{type(exc).__name__}: {exc}"}
+        if codebase_out is not None and isinstance(codebase_summary, dict):
+            codebase_out.update(codebase_summary)
+
     db_str = (
         getattr(engine, "_db_path_str", None)
         or (str(getattr(engine.store, "db_path", "")) if getattr(engine, "store", None) is not None else None)
@@ -357,7 +373,7 @@ def init_project(
     entry = reg.register(project)
     reg.set_meta(f"project_root:{project.project_id}", str(target))
 
-    if entry.last_scan_at is not None and not opts.force:
+    if entry.last_scan_at is not None and not opts.force and not opts.include_codebase:
         return InitReport(
             project_id=project.project_id,
             project_root=target,
@@ -379,6 +395,7 @@ def init_project(
     owns_gw = mesh is None
     gw = MemoryMeshGateway(mesh) if mesh is not None else gateway_factory(db_path)
     try:
+        cb_holder: dict[str, Any] = {}
         receipts, docs, commits_replayed, hist_transitions = _emit_and_commit(
             target,
             project.project_id,
@@ -388,7 +405,18 @@ def init_project(
             commit=commit,
             ignore=project.ignore,
             git_history=opts.git_history,
+            include_codebase=opts.include_codebase,
+            codebase_out=cb_holder if opts.include_codebase else None,
         )
+        codebase_summary = cb_holder if opts.include_codebase and cb_holder else None
+        mesh_obj = getattr(gw, "mesh", None) or getattr(gw, "engine", None)
+        if mesh_obj is not None:
+            try:
+                from memorymesh.context.summary import write_summary_file
+
+                write_summary_file(mesh_obj, target, project_id=entry.project_id, create_dir=False)
+            except Exception:
+                pass
     finally:
         if owns_gw:
             gw.close()
@@ -408,4 +436,5 @@ def init_project(
         last_scan_at=updated.last_scan_at if updated else None,
         commits_replayed=commits_replayed,
         historical_transitions=hist_transitions,
+        codebase_summary=codebase_summary,
     )

@@ -45,6 +45,7 @@ packages = [
     "memorymesh.eval",
     "memorymesh.harness",
     "memorymesh.mcp_server",
+    "memorymesh.routes",
     "memorymesh.scan",
     "memorymesh.scan.scanners",
     "memorymesh.search",

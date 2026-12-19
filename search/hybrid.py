@@ -92,6 +92,11 @@ class VectorIndex:
         with _connect(self.db_path) as conn:
             conn.executescript(_VEC_SCHEMA)
 
+    def has_vectors(self) -> bool:
+        """Return True if ws_claim_vec contains at least one vector row."""
+        with _connect(self.db_path) as conn:
+            return bool(conn.execute("SELECT 1 FROM ws_claim_vec LIMIT 1").fetchone())
+
     def sync_from_facts(self, facts: Iterable[dict], *, store: object | None = None) -> dict[str, int]:
         """Incrementally embed new/changed indexable facts (with contextual quote headers) and prune inactive ones."""
         live: dict[str, tuple[str, str, str]] = {}

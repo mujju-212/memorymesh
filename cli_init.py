@@ -78,6 +78,7 @@ def _report_to_dict(report: InitReport) -> dict[str, Any]:
         "docs": list(report.docs),
         "findings": findings,
         "issues": issues,
+        "codebase_summary": report.codebase_summary,
     }
 
 
@@ -104,6 +105,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         dry_run=bool(getattr(args, "dry_run", False)),
         max_files=getattr(args, "max_files", None),
         git_history=int(getattr(args, "git_history", 30)),
+        include_codebase=bool(getattr(args, "include_codebase", False)),
     )
     report = init_project(opts)
     scan = report.scan
@@ -189,5 +191,6 @@ def register_init_command(sub: argparse._SubParsersAction) -> None:
         default=None,
         help="Write the agent enrichment brief markdown to this path",
     )
+    p.add_argument("--include-codebase", action="store_true", help="Also run AST symbol & markdown codebase indexing")
     p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     p.set_defaults(func=cmd_init)

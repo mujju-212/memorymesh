@@ -22,6 +22,10 @@ PREDICATES: dict[str, tuple[str, str]] = {
     "ci_test_command":     ("single", "first test command run by a workflow"),
     "make_target_command": ("single", "first recipe line of a conventional make target"),
     "env_var_declared":    ("single", "env var NAME declared in .env.example (never the value), value true"),
+    "go_version":          ("single", "Go language version declared in go.mod"),
+    "go_toolchain":        ("single", "Go toolchain version declared in go.mod"),
+    "rust_edition":        ("single", "Rust edition declared in Cargo.toml"),
+    "rust_requires":       ("single", "Minimum supported Rust version (rust-version) in Cargo.toml"),
 }
 
 MULTI_VALUED = frozenset(n for n, (card, _) in PREDICATES.items() if card == "multi")
