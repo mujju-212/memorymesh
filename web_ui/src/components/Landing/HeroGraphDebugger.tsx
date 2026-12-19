@@ -418,7 +418,7 @@ export function HeroGraphDebugger({
           <span className="mono mm-dbg-telemetry">
             <span className="mm-dbg-live-dot" />
             {apiOnline && factCount > 0
-              ? `${factCount.toLocaleString()} facts · ${disputeCount} disputes`
+              ? `${factCount.toLocaleString()} ${factCount === 1 ? "fact" : "facts"} · ${disputeCount} ${disputeCount === 1 ? "dispute" : "disputes"}`
               : scenario.latency}
           </span>
         </div>

@@ -418,12 +418,29 @@ class MemoryMesh:
                 pass
         if auto_replay and self.alert_dispatcher is not None:
             self._emit_alerts_for_current_state()
+        if auto_replay and touched_partitions:
+            self._refresh_summary_if_workspace()
         return {
             "episode_ids": episode_ids,
             "claim_ids": claim_ids,
             "duplicates": duplicates,
             "touched_partitions": len(touched_partitions),
         }
+
+    def _refresh_summary_if_workspace(self) -> None:
+        """Fail-safely refresh `.memorymesh/SUMMARY.md` when backed by a workspace DB file."""
+        db_p = getattr(self, "_db_path_str", None)
+        if not db_p or db_p == ":memory:":
+            return
+        try:
+            p = Path(db_p)
+            if p.parent.name != ".memorymesh":
+                return
+            from memorymesh.context.summary import write_summary_file
+
+            write_summary_file(self, p.parent.parent, create_dir=False)
+        except Exception:
+            pass
 
     def init_codebase(
         self,
@@ -863,6 +880,7 @@ class MemoryMesh:
                     self.sync_vectors(entity_id=e, predicate=p)
             except Exception:
                 pass
+        self._refresh_summary_if_workspace()
         return {"retraction_id": env.event_id, "claim_id": claim_id}
 
     def forget_episode(

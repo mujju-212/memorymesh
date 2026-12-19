@@ -465,11 +465,8 @@ def extract_claims_rule_based(
         m_dec = _DECISION_RE.search(sent)
         if m_dec:
             dec_val = m_dec.group("dec").strip(" .,;")
-            dec_subj = active_subject
-            if not dec_subj:
-                m_inline = _INLINE_SERVICE_RE.search(dec_val) or _INLINE_SERVICE_RE.search(sent)
-                if m_inline:
-                    dec_subj = " ".join(m_inline.group(1).split())
+            m_inline = _INLINE_SERVICE_RE.search(dec_val) or _INLINE_SERVICE_RE.search(sent)
+            dec_subj = " ".join(m_inline.group(1).split()) if m_inline else active_subject
             if dec_subj:
                 if _INCOMPLETE_MARKER_RE.search(sent):
                     dec_val = f"{dec_val} (pending)"
@@ -491,11 +488,8 @@ def extract_claims_rule_based(
         # 3. Explicit negative architectural constraints / deprecations (e.g. "Never use eval() in payment-service routes")
         m_neg_c = _NEGATIVE_CONSTRAINT_RE.search(sent)
         if m_neg_c:
-            neg_subj = active_subject
-            if not neg_subj:
-                m_inline = _INLINE_SERVICE_RE.search(sent)
-                if m_inline:
-                    neg_subj = " ".join(m_inline.group(1).split())
+            m_inline = _INLINE_SERVICE_RE.search(sent)
+            neg_subj = " ".join(m_inline.group(1).split()) if m_inline else active_subject
             if neg_subj:
                 c_val = m_neg_c.group("constraint").strip(" .,;")
                 _emit(

@@ -692,7 +692,10 @@ def install_global_skill(
     lines: list[str] = []
     # 1. Ensure central ~/.memorymesh/ workspace exists
     ensure_global_workspace()
-    lines.append(f"central workspace ready: {central_db}")
+    if central_db.is_file():
+        lines.append(f"central workspace ready: {central_db}")
+    else:
+        lines.append(f"central workspace configured: {mm_home}")
 
     # 2. Write Global Skill / Rules
     if harness == "windsurf":

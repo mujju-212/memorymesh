@@ -308,7 +308,7 @@
   max-width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 24px 28px 32px;
+  padding: 24px 28px 132px;
   background: var(--bg-canvas);
 }
 
@@ -587,8 +587,7 @@
   vertical-align: top;
   font-size: 13px;
   color: var(--text-primary);
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .data-table tr:last-child td {
@@ -629,24 +628,66 @@
   display: none;
 }
 
-@media (min-width: 1520px) {
+@media (min-width: 1200px) {
   .topbar {
     flex-wrap: nowrap;
-    padding: 8px 18px;
-    gap: 10px;
+    padding: 6px 12px;
+    gap: 8px;
   }
   .topbar-left,
   .topbar-right,
   .topbar-metrics {
     flex-wrap: nowrap;
-    gap: 8px;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .topbar-left {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .topbar .brand {
+    white-space: nowrap;
+    font-size: 14px;
+    gap: 6px;
+  }
+  .topbar .workspace-badge {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar .select-ctl {
+    max-width: 145px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .topbar-metrics .pill-badge {
+    padding: 2px 7px;
+    font-size: 10.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .topbar .btn {
+    padding: 5px 9px;
+    font-size: 12px;
+    gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 1400px) {
   .topbar {
-    padding: 8px 16px;
-    gap: 6px 10px;
+    padding: 7px 14px;
+    gap: 10px;
+  }
+  .topbar-left,
+  .topbar-right,
+  .topbar-metrics {
+    gap: 6px;
+  }
+  .topbar .select-ctl {
+    max-width: 165px;
   }
   .topbar-metrics .pill-badge {
     padding: 2px 8px;
@@ -704,7 +745,7 @@
     max-width: 135px;
   }
   .stage-scroll {
-    padding: 16px 14px 24px;
+    padding: 16px 14px 120px;
   }
   .query-dock-wrap {
     padding: 8px 10px 10px;

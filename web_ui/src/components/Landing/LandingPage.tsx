@@ -265,7 +265,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             {apiOnline && (
               <span className="mono mm-landing-stats">
                 <span className="mm-live-dot" />
-                {factCount.toLocaleString()} facts · {disputeCount} disputes
+                {factCount.toLocaleString()} {factCount === 1 ? "fact" : "facts"} · {disputeCount} {disputeCount === 1 ? "dispute" : "disputes"}
               </span>
             )}
             <button type="button" className="mm-header-cta" onClick={() => onEnterExplorer(undefined, "graph")}>

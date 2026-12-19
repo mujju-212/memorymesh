@@ -87,11 +87,12 @@ def _check_database(target: Path, db_override: str | None) -> CheckResult:
                 active_facts = conn.execute(
                     "SELECT COUNT(*) FROM facts WHERE status='ACTIVE'"
                 ).fetchone()[0]
-            if "episodes" in tables:
-                total_episodes = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
-            if "disputes" in tables:
                 open_disputes = conn.execute(
-                    "SELECT COUNT(*) FROM disputes WHERE status='OPEN'"
+                    "SELECT COUNT(DISTINCT entity_id || '|' || predicate) FROM facts WHERE status='DISPUTED'"
+                ).fetchone()[0]
+            if "events" in tables:
+                total_episodes = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE kind='EPISODE'"
                 ).fetchone()[0]
         finally:
             conn.close()

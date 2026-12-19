@@ -73,17 +73,9 @@ def scan_package_json(text: str, ctx: ScanCtx) -> list[Finding]:
     p = PurePosixPath(ctx.relpath)
     group = "npm" if len(p.parts) == 1 else f"npm-{'-'.join(p.parts[:-1])}"
     out: list[Finding] = []
-
-    name = data.get("name")
-    version = data.get("version")
-    if isinstance(name, str) and name.strip() and len(p.parts) == 1:
-        quote = f'"name": "{name}"'
-        if quote in text:
-            out.append(Finding("", "project_name", name.strip(), quote[:MAX_QUOTE], 1))
-    if isinstance(version, str) and version.strip() and len(p.parts) == 1:
-        quote = f'"version": "{version}"'
-        if quote in text:
-            out.append(Finding("", "project_version", version.strip(), quote[:MAX_QUOTE], 1))
+    # Note: omit project_name/project_version here to avoid single-valued DISPUTED conflicts
+    # with root pyproject.toml/go.mod/Cargo.toml in polyglot repos (scan/verify.py only tracks
+    # project_name/project_version on root subject "").
 
     for section in ("dependencies", "devDependencies"):
         deps = data.get(section)

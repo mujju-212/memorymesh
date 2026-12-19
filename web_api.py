@@ -15,7 +15,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from memorymesh.core.engine import MemoryMesh
@@ -110,6 +110,28 @@ def mount_web_ui(
     docs_assets_dir = dist / "docs-assets"
     if docs_assets_dir.is_dir():
         app.mount("/docs-assets", StaticFiles(directory=str(docs_assets_dir)), name="web-docs-assets")
+
+    _FAVICON_SVG = (
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+        "<rect width='32' height='32' rx='8' fill='#0f172a'/>"
+        "<g stroke='#e2e8f0' stroke-width='2' stroke-linecap='round'>"
+        "<line x1='16' y1='8' x2='8.5' y2='22'/>"
+        "<line x1='16' y1='8' x2='23.5' y2='22'/>"
+        "<line x1='8.5' y1='22' x2='23.5' y2='22'/>"
+        "</g>"
+        "<circle cx='16' cy='8' r='3.2' fill='#818cf8'/>"
+        "<circle cx='8.5' cy='22' r='3' fill='#f8fafc'/>"
+        "<circle cx='23.5' cy='22' r='3' fill='#f8fafc'/>"
+        "</svg>"
+    )
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon() -> Response:
+        return Response(
+            content=_FAVICON_SVG,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     @app.get("/", include_in_schema=False)
     def serve_index() -> Any:

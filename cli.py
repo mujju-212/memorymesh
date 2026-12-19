@@ -263,13 +263,23 @@ def cmd_retract(args: argparse.Namespace) -> int:
 
 
 def cmd_retract_claim(args: argparse.Namespace) -> int:
-    mm = MemoryMesh(db_path=_db(args))
+    db_path = _db(args)
+    mm = MemoryMesh(db_path=db_path)
     try:
         res = mm.retract_claim(
             args.claim_id,
             reason=args.reason,
             retracted_by=_admin_agent(args),
         )
+        if db_path and str(db_path) != ":memory:":
+            try:
+                p = Path(db_path)
+                if p.parent.name == ".memorymesh":
+                    from memorymesh.context.summary import write_summary_file
+
+                    write_summary_file(mm, p.parent.parent, create_dir=False)
+            except Exception:
+                pass
     finally:
         mm.close()
     print(json.dumps(res, indent=2, default=str))

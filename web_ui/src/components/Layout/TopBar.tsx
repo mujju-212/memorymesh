@@ -86,7 +86,7 @@ export function TopBar({
         )}
 
         {projects.length > 0 && (
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0, whiteSpace: "nowrap" }}>
             <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
               project
             </span>
@@ -108,13 +108,13 @@ export function TopBar({
       </div>
 
       <div className="topbar-metrics">
-        <span className="pill-badge pill-neutral">{counts?.events ?? 0} events</span>
-        <span className="pill-badge pill-ACTIVE">{counts?.facts ?? 0} facts</span>
-        <span className="pill-badge pill-neutral">{counts?.code_nodes ?? 0} code nodes</span>
-        <span className="pill-badge pill-neutral">{counts?.vectors ?? 0} vecs</span>
+        <span className="pill-badge pill-neutral">{counts?.events ?? 0} {(counts?.events ?? 0) === 1 ? "event" : "events"}</span>
+        <span className="pill-badge pill-ACTIVE">{counts?.facts ?? 0} {(counts?.facts ?? 0) === 1 ? "fact" : "facts"}</span>
+        <span className="pill-badge pill-neutral">{counts?.code_nodes ?? 0} {(counts?.code_nodes ?? 0) === 1 ? "code node" : "code nodes"}</span>
+        <span className="pill-badge pill-neutral">{counts?.vectors ?? 0} {(counts?.vectors ?? 0) === 1 ? "vec" : "vecs"}</span>
         {(counts?.disputes ?? 0) > 0 ? (
           <span className="pill-badge pill-DISPUTED">
-            <AlertTriangle size={11} /> {counts?.disputes} disputes
+            <AlertTriangle size={11} /> {counts?.disputes} {(counts?.disputes ?? 0) === 1 ? "dispute" : "disputes"}
           </span>
         ) : (
           <span className="pill-badge pill-ACTIVE">
