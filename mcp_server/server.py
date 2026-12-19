@@ -319,6 +319,7 @@ def create_mcp_server(
             context=context,
             valid_from=valid_from,
             valid_to=valid_to,
+            valid_from_explicit=(valid_from is not None),
             event_type=ev_type,
             extraction_label=ext_label,
             evidence_basis=ev_basis,

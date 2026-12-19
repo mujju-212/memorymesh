@@ -429,6 +429,14 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
                 ep_ref = str(ev.get("event_id") or "") if kind_str == EventKind.EPISODE.value else str(pl.get("episode_id") or "")
                 if ep_ref in prior_tombstoned:
                     pl.pop("_blobs", None)
+                    if kind_str == EventKind.EPISODE.value and "raw_text" in pl:
+                        pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
+                    elif kind_str == EventKind.CLAIM.value:
+                        if "quote" in pl:
+                            pl["quote"] = "[REDACTED BY TOMBSTONE]"
+                        if "value" in pl:
+                            pl["value"] = "[REDACTED BY TOMBSTONE]"
+                        pl.pop("context", None)
     inserted = _cloud.upsert_events(user["id"], validated)
     scrubbed = _scrub_cloud_tombstoned_blobs(user["id"], batch_tombstoned) if batch_tombstoned else 0
     if inserted or scrubbed or batch_tombstoned:

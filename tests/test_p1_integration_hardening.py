@@ -471,3 +471,64 @@ def test_sync_client_surfaces_admin_sync_hint_on_non_admin_tombstone_push(tmp_pa
     finally:
         dev_mm.close()
         hub_mm.close()
+
+
+def test_mcp_concurrent_remember_without_valid_from_creates_dispute(tmp_path: Path):
+    """Concurrent equal-trust MCP remember() calls omitting valid_from must produce R8 DISPUTE after sync."""
+    hub_app, hub_mm = create_hub_app(
+        db_path=str(tmp_path / "hub_disp.db"),
+        agent_tokens={"claude-code@laptop": "tok_a", "codex-cli@laptop": "tok_b"},
+    )
+    http_client = TestClient(hub_app)
+    server_a, mm_a = create_mcp_server(db_path=str(tmp_path / "a_disp.db"), agent_id="claude-code@laptop")
+    server_b, mm_b = create_mcp_server(db_path=str(tmp_path / "b_disp.db"), agent_id="codex-cli@laptop")
+    try:
+        r_a = _mcp_payload(
+            asyncio.run(
+                server_a.call_tool(
+                    "remember",
+                    {
+                        "subject": "Server Alpha",
+                        "predicate": "owner",
+                        "value": "Team Alpha",
+                        "quote": "Server Alpha is owned by Team Alpha",
+                    },
+                )
+            )
+        )
+        r_b = _mcp_payload(
+            asyncio.run(
+                server_b.call_tool(
+                    "remember",
+                    {
+                        "subject": "Server Alpha",
+                        "predicate": "owner",
+                        "value": "Team Beta",
+                        "quote": "Server Alpha is owned by Team Beta",
+                    },
+                )
+            )
+        )
+        assert r_a.get("fact_status") == "ACTIVE"
+        assert r_b.get("fact_status") == "ACTIVE"
+
+        c_a = SyncClient(mm_a, hub_url="http://testserver", agent_id="claude-code@laptop", token="tok_a", client=http_client)
+        c_b = SyncClient(mm_b, hub_url="http://testserver", agent_id="codex-cli@laptop", token="tok_b", client=http_client)
+        c_a.sync()
+        c_b.sync()
+        c_a.sync()
+
+        disp_a = _mcp_payload(asyncio.run(server_a.call_tool("list_disputes", {})))
+        disp_b = _mcp_payload(asyncio.run(server_b.call_tool("list_disputes", {})))
+        assert len(disp_a.get("disputes", [])) == 1
+        assert len(disp_b.get("disputes", [])) == 1
+
+        rec_a = _mcp_payload(asyncio.run(server_a.call_tool("recall", {"subject": "Server Alpha", "predicate": "owner"})))
+        rec_b = _mcp_payload(asyncio.run(server_b.call_tool("recall", {"subject": "Server Alpha", "predicate": "owner"})))
+        assert rec_a.get("abstain") is True
+        assert rec_b.get("abstain") is True
+        assert mm_a.store.derived_state_hash() == mm_b.store.derived_state_hash() == hub_mm.store.derived_state_hash()
+    finally:
+        mm_a.close()
+        mm_b.close()
+        hub_mm.close()
