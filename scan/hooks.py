@@ -32,7 +32,15 @@ def render_block(hook: str, pid: str, project_dir: Path, command: str) -> str:
             f"MM_DIR={shlex.quote(project_dir.as_posix())}",
             f'if {cond}command -v "$MM_CMD" >/dev/null 2>&1 && [ -d "$MM_DIR" ]; then',
             f'  ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cd "$MM_DIR" && '
-            f'"$MM_CMD" update --quiet --project {shlex.quote(pid)} >/dev/null 2>&1 & )',
+            f'"$MM_CMD" update --quiet --project {shlex.quote(pid)} >/dev/null 2>&1'
+            + (
+                '; if [ "${MEMORYMESH_AUTO_SYNC:-1}" != "0" ] && '
+                '([ -n "${MEMORYMESH_HUB_URL:-}" ] || [ -f "$MM_DIR/.memorymesh/hub_url" ]); then '
+                '"$MM_CMD" sync >/dev/null 2>&1 || true; fi'
+                if hook == "post-commit"
+                else ""
+            )
+            + ' ) &',
             "fi",
             end,
             "",

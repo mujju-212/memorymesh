@@ -118,9 +118,18 @@ def _matches_ignore(rel_posix: str, is_dir: bool, ignore_dirs: frozenset[str], p
 
 def _categorize_file(path: Path, include_docs: bool = True, include_polyglot: bool = True) -> FileCategory | None:
     ext = path.suffix.lower()
+    name_low = path.name.lower()
     if ext == ".py":
         return "python"
     if ext in _CONFIG_EXTENSIONS:
+        return "config"
+    if (
+        name_low == "package.json"
+        or (name_low.startswith("requirements") and ext == ".txt")
+        or name_low == "dockerfile"
+        or name_low.startswith("dockerfile.")
+        or ext == ".dockerfile"
+    ):
         return "config"
     if include_docs and ext in _DOC_EXTENSIONS:
         return "markdown"

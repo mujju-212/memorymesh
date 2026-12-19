@@ -216,8 +216,8 @@ export function InspectorDrawer({
                       style={{
                         padding: 12,
                         borderRadius: "var(--radius-sm)",
-                        background: "#f4fafe",
-                        borderColor: "rgba(0, 126, 167, 0.35)",
+                        background: "#f8fafc",
+                        borderColor: "rgba(79, 70, 229, 0.35)",
                       }}
                     >
                       <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--deep-space-blue)", marginBottom: 6 }}>
@@ -257,8 +257,8 @@ export function InspectorDrawer({
                       style={{
                         padding: 10,
                         borderRadius: "var(--radius-sm)",
-                        background: "#f0f9ff",
-                        borderColor: "rgba(0, 126, 167, 0.35)",
+                        background: "#eef2ff",
+                        borderColor: "rgba(79, 70, 229, 0.35)",
                       }}
                     >
                       <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: "var(--cerulean)", marginBottom: 4 }}>

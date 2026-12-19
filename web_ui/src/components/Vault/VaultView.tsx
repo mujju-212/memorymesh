@@ -85,39 +85,41 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
           </p>
         </div>
       ) : (
-        <div style={{ overflowX: "auto" }}>
-          <table className="data-table" style={{ tableLayout: "fixed", width: "100%", minWidth: 0 }}>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+          <table className="data-table" style={{ tableLayout: "auto", width: "100%", minWidth: 960 }}>
             <thead>
               <tr>
-                <th style={{ width: "19%" }}>Entity / Subject</th>
-                <th style={{ width: "13%" }}>Predicate</th>
-                <th style={{ width: "16%" }}>Value</th>
-                <th style={{ width: "15%" }}>Status &amp; Trust</th>
-                <th style={{ width: "11%" }}>Valid From</th>
-                <th style={{ width: "16%" }}>Quote Evidence</th>
-                <th style={{ width: "10%" }}></th>
+                <th style={{ minWidth: 165 }}>Entity / Subject</th>
+                <th style={{ minWidth: 155 }}>Predicate</th>
+                <th style={{ minWidth: 130 }}>Value</th>
+                <th style={{ minWidth: 130 }}>Status &amp; Trust</th>
+                <th style={{ minWidth: 96 }}>Valid From</th>
+                <th style={{ minWidth: 200 }}>Quote Evidence</th>
+                <th style={{ minWidth: 120 }}></th>
               </tr>
             </thead>
             <tbody>
               {facts.map((f) => (
                 <tr key={f.fact_id}>
-                  <td className="mono" style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)", overflowWrap: "anywhere", wordBreak: "break-word" }}>
+                  <td className="mono" style={{ fontSize: 12, fontWeight: 600, color: "var(--deep-space-blue)", whiteSpace: "nowrap" }}>
                     {f.entity_id || f.entity}
                   </td>
-                  <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)", overflowWrap: "anywhere", wordBreak: "break-word" }}>{String(f.predicate || "").replace(/^unmapped:/, "")}</td>
-                  <td style={{ fontWeight: 600, overflowWrap: "anywhere", wordBreak: "break-word" }}>{f.value}</td>
+                  <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)", whiteSpace: "nowrap" }}>
+                    {String(f.predicate || "").replace(/^unmapped:/, "")}
+                  </td>
+                  <td style={{ fontWeight: 600, overflowWrap: "break-word" }}>{f.value}</td>
                   <td>
                     <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                      <span className={`pill-badge pill-${f.status}`} style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{f.status}</span>
+                      <span className={`pill-badge pill-${f.status}`} style={{ whiteSpace: "nowrap" }}>{f.status}</span>
                       {f.source_class && (
-                        <span className={`pill-badge pill-${f.source_class}`} style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{f.source_class}</span>
+                        <span className={`pill-badge pill-${f.source_class}`} style={{ whiteSpace: "nowrap" }}>{f.source_class}</span>
                       )}
                     </div>
                   </td>
-                  <td className="mono" style={{ fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
+                  <td className="mono" style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                     {String(f.valid_from).slice(0, 10)}
                   </td>
-                  <td style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}>
+                  <td style={{ overflowWrap: "break-word", maxWidth: 320 }}>
                     {f.quote ? <div className="quote-box">{f.quote}</div> : <span style={{ color: "var(--text-muted)" }}>—</span>}
                   </td>
                   <td>
@@ -125,13 +127,34 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
                       <button type="button" className="btn" onClick={() => onExplainFact(f.fact_id)}>
                         Explain
                       </button>
+                      {editMode && f.status !== "RETRACTED" && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyId === f.fact_id}
+                          title="Retract only this single claim (preserves sibling claims in the same episode)"
+                          onClick={async () => {
+                            setBusyId(f.fact_id);
+                            try {
+                              await api.retractClaim(f.fact_id, "Retracted by user in Memory Vault");
+                              onMutated?.();
+                            } catch (e) {
+                              setErr(String(e));
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                        >
+                          {busyId === f.fact_id ? "…" : "Retract"}
+                        </button>
+                      )}
                       {editMode && f.episode_id && f.status !== "RETRACTED" && (
                         <button
                           type="button"
                           className="btn"
                           disabled={busyId === f.fact_id}
                           style={{ color: "#991b1b", borderColor: "rgba(185,28,28,0.3)" }}
-                          title="Permanently forget (tombstone & redact) this memory episode"
+                          title="Permanently forget (tombstone & redact) this entire memory episode"
                           onClick={async () => {
                             if (!f.episode_id) return;
                             setBusyId(f.fact_id);

@@ -59,7 +59,7 @@ function ConfidenceBadge({ label, confidence }: { label?: string; confidence?: n
   const lbl = label || (typeof confidence === "number" && confidence >= 0.85 ? "Verified" : "Inferred");
   const styles: Record<string, { bg: string; fg: string; border: string }> = {
     Verified: { bg: "#ecfdf5", fg: "#065f46", border: "#a7f3d0" },
-    Inferred: { bg: "var(--bg-tint-sky)", fg: "var(--deep-space-blue)", border: "#bae6fd" },
+    Inferred: { bg: "var(--bg-tint-sky)", fg: "var(--deep-space-blue)", border: "#c7d2fe" },
     "Needs review": { bg: "#fffbeb", fg: "#92400e", border: "#fde68a" },
     Disputed: { bg: "#fef2f2", fg: "#991b1b", border: "#fecaca" },
   };
@@ -92,7 +92,7 @@ function ConfidenceBadge({ label, confidence }: { label?: string; confidence?: n
 function pageTypeTag(page: WikiPage): { label: string; bg: string; fg: string } {
   if (page.disputes.length > 0) return { label: "Disputed", bg: "#fef3c7", fg: "#92400e" };
   if (page.category === "overview") return { label: "Overview", bg: "var(--deep-space-blue)", fg: "#ffffff" };
-  if (page.category === "subsystem") return { label: "Subsystem", bg: "#e0f2fe", fg: "#0369a1" };
+  if (page.category === "subsystem") return { label: "Subsystem", bg: "#eef2ff", fg: "#3730a3" };
   if (page.kind === "project") return { label: "Project", bg: "var(--bg-subtle)", fg: "var(--deep-space-blue)" };
   return { label: "Memory", bg: "#f1f5f9", fg: "#475569" };
 }
@@ -1120,7 +1120,7 @@ export function WikiView({
                               fontSize: 11.5,
                               padding: "3px 8px",
                               borderRadius: 4,
-                              border: "1px solid #bae6fd",
+                              border: "1px solid #c7d2fe",
                               background: "var(--bg-tint-sky)",
                               color: "var(--deep-space-blue)",
                               cursor: "pointer",

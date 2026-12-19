@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ if "memorymesh" not in sys.modules:
             sys.modules["memorymesh"] = _mod
             _spec.loader.exec_module(_mod)
 
+from memorymesh.core.config_loader import load_policy_config
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventKind, ensure_utc
 from memorymesh.core.hashing import compute_event_id, sha256_text
@@ -67,8 +69,8 @@ _RATE_BUCKETS: dict[str, deque[float]] = {}
 
 _MESH_CACHE_LOCK = threading.Lock()
 _MESH_CACHE_TTL_SEC = max(5.0, float(os.environ.get("MEMORYMESH_CLOUD_CACHE_TTL", "30")))
-# user_id -> (expires_at, event_count, max_seq, MemoryMesh)
-_USER_MESH_CACHE: dict[str, tuple[float, int, int, MemoryMesh]] = {}
+# user_id -> (expires_at, event_count, watermark_key, MemoryMesh)
+_USER_MESH_CACHE: dict[str, tuple[float, int, tuple[str | None, str | None] | int, MemoryMesh]] = {}
 
 
 def _check_distributed_rate_limit(key: str) -> bool | None:
@@ -166,14 +168,28 @@ def _require_user(authorization: str | None) -> dict[str, Any]:
 
 def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
     """Replay the user's Supabase event log into an in-memory MemoryMesh (with optional TTL cache)."""
-    events = _cloud.fetch_events(user_id)
-    ev_count = len(events)
-    max_seq = max((int(ev.get("seq") or 0) for ev in events), default=0)
     now = time.monotonic()
-    if use_cache:
+    wm_count: int | None = None
+    wm_key: tuple[str | None, str | None] | None = None
+    if use_cache and hasattr(_cloud, "fetch_watermark"):
+        wm_total, wm_rec, wm_eid = _cloud.fetch_watermark(user_id)
+        wm_count = wm_total
+        wm_key = (wm_rec, wm_eid)
         with _MESH_CACHE_LOCK:
             cached = _USER_MESH_CACHE.get(user_id)
-            if cached and cached[0] > now and cached[1] == ev_count and cached[2] == max_seq:
+            if cached and cached[0] > now and cached[1] == wm_count and cached[2] == wm_key:
+                return cached[3]
+
+    events = _cloud.fetch_events(user_id)
+    ev_count = wm_count if wm_count is not None else len(events)
+    if wm_key is not None:
+        cache_key: tuple[str | None, str | None] | int = wm_key
+    else:
+        cache_key = max((int(ev.get("seq") or 0) for ev in events), default=0)
+    if use_cache and wm_key is None:
+        with _MESH_CACHE_LOCK:
+            cached = _USER_MESH_CACHE.get(user_id)
+            if cached and cached[0] > now and cached[1] == ev_count and cached[2] == cache_key:
                 return cached[3]
 
     mm = MemoryMesh(db_path=":memory:")
@@ -203,6 +219,12 @@ def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
         mm.replay()
     if use_cache:
         with _MESH_CACHE_LOCK:
+            prev = _USER_MESH_CACHE.pop(user_id, None)
+            if prev is not None:
+                try:
+                    prev[3].close()
+                except Exception:
+                    pass
             if len(_USER_MESH_CACHE) >= 16:
                 oldest_uid = min(_USER_MESH_CACHE, key=lambda k: _USER_MESH_CACHE[k][0])
                 old = _USER_MESH_CACHE.pop(oldest_uid, None)
@@ -211,7 +233,7 @@ def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
                         old[3].close()
                     except Exception:
                         pass
-            _USER_MESH_CACHE[user_id] = (now + _MESH_CACHE_TTL_SEC, ev_count, max_seq, mm)
+            _USER_MESH_CACHE[user_id] = (now + _MESH_CACHE_TTL_SEC, ev_count, cache_key, mm)
     return mm
 
 
@@ -319,7 +341,9 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
             raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at") from exc
 
         payload = dict(raw_payload)
-        ev_blobs = payload.pop("_blobs", None)
+        payload_blobs = payload.pop("_blobs", None)
+        item_blobs = raw_ev.get("_blobs") if "_blobs" in raw_ev else raw_ev.get("blobs")
+        ev_blobs = payload_blobs if payload_blobs is not None else item_blobs
         if ev_blobs is not None:
             if not isinstance(ev_blobs, dict):
                 raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid _blobs")
@@ -379,8 +403,13 @@ def _redact_cloud_events(events: list[dict[str, Any]], extra_tombstoned: set[str
             pl.pop("_blobs", None)
             if kind_str == EventKind.EPISODE.value and "raw_text" in pl:
                 pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
-            elif kind_str == EventKind.CLAIM.value and "quote" in pl:
-                pl["quote"] = "[REDACTED BY TOMBSTONE]"
+            elif kind_str == EventKind.CLAIM.value:
+                if "quote" in pl:
+                    pl["quote"] = "[REDACTED BY TOMBSTONE]"
+                if "value" in pl:
+                    pl["value"] = "[REDACTED BY TOMBSTONE]"
+                if "context" in pl:
+                    pl["context"] = {}
         out.append({**ev, "payload": pl})
     return out
 
@@ -437,51 +466,159 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
                         if "value" in pl:
                             pl["value"] = "[REDACTED BY TOMBSTONE]"
                         pl.pop("context", None)
+    ev_ids = [str(ev["event_id"]) for ev in validated]
+    if hasattr(_cloud, "fetch_existing_event_ids"):
+        existing_ids = set(_cloud.fetch_existing_event_ids(user["id"], ev_ids))
+    else:
+        existing_ids = {str(ev.get("event_id") or "") for ev in _cloud.fetch_events(user["id"])}
     inserted = _cloud.upsert_events(user["id"], validated)
+    accepted_ids: list[str] = []
+    duplicate_ids: list[str] = []
+    seen_batch: set[str] = set()
+    for ev in validated:
+        eid = str(ev["event_id"])
+        if eid in existing_ids or eid in seen_batch:
+            duplicate_ids.append(eid)
+        else:
+            accepted_ids.append(eid)
+            seen_batch.add(eid)
     scrubbed = _scrub_cloud_tombstoned_blobs(user["id"], batch_tombstoned) if batch_tombstoned else 0
     if inserted or scrubbed or batch_tombstoned:
         _invalidate_user_mesh_cache(user["id"])
-    return {"ok": True, "accepted": inserted, "total_received": len(req.events)}
+    return {
+        "ok": True,
+        "accepted": inserted,
+        "accepted_ids": accepted_ids,
+        "duplicate_ids": duplicate_ids,
+        "total_received": len(req.events),
+    }
 
 
 @app.get("/v1/pull")
 def v1_pull(since: str | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
-    events = _cloud.fetch_events(user["id"], since_iso=since)
+    since_stripped = since.strip() if isinstance(since, str) else ""
+    since_iso: str | None = None
+    since_event_id: str | None = None
+    if since_stripped and not since_stripped.isdigit():
+        if "|" in since_stripped:
+            raw_iso, raw_eid = since_stripped.split("|", 1)
+            since_iso = raw_iso.strip() or None
+            since_event_id = raw_eid.strip() or None
+        else:
+            since_iso = since_stripped
+    if since_iso and since_event_id:
+        fetch_fn = _cloud.fetch_events
+        try:
+            sig = inspect.signature(fetch_fn)
+            accepts_event_id = "since_event_id" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_event_id = False
+        if accepts_event_id:
+            events = fetch_fn(user["id"], since_iso=since_iso, since_event_id=since_event_id)
+        else:
+            events = fetch_fn(user["id"], since_iso=since_iso)
+    else:
+        events = _cloud.fetch_events(user["id"], since_iso=since_iso)
+    if since_iso and since_event_id and events:
+        # In-memory keyset guard guarantees 0 boundary re-fetches and avoids
+        # unnecessary tombstone queries even on minimal test doubles.
+        events = [
+            ev
+            for ev in events
+            if (str(ev.get("recorded_at") or ""), str(ev.get("event_id") or ""))
+            > (since_iso, since_event_id)
+        ]
     extra_tombstoned: set[str] = set()
-    if since and events:
+    if since_iso and events:
         # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes
         # via the lightweight TOMBSTONE-only query instead of an O(N) full event scan.
         extra_tombstoned = _existing_cloud_tombstones(user["id"])
     safe_events = _redact_cloud_events(events, extra_tombstoned=extra_tombstoned)
-    return {"events": safe_events, "count": len(safe_events)}
+    tombstoned = set(extra_tombstoned)
+    for ev in safe_events:
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
+            ep_id = (ev.get("payload") or {}).get("episode_id")
+            if ep_id:
+                tombstoned.add(str(ep_id))
+    blobs: dict[str, str] = {}
+    for ev in safe_events:
+        pl = ev.get("payload") or {}
+        kind_str = str(ev.get("kind") or "")
+        ep_ref = (
+            str(ev.get("event_id") or "")
+            if kind_str == EventKind.EPISODE.value
+            else str(pl.get("episode_id") or "")
+        )
+        if ep_ref in tombstoned:
+            continue
+        ev_blobs = pl.get("_blobs")
+        if isinstance(ev_blobs, dict):
+            for k, v in ev_blobs.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    blobs[k] = v
+    if safe_events:
+        max_rec, max_eid = max(
+            (str(ev.get("recorded_at") or ""), str(ev.get("event_id") or ""))
+            for ev in safe_events
+        )
+        next_cursor = f"{max_rec}|{max_eid}" if (max_rec and max_eid) else (max_rec or None)
+    else:
+        next_cursor = since_stripped if (since_iso is not None) else None
+    latest_seq = max((int(ev.get("seq") or 0) for ev in safe_events), default=len(safe_events))
+    return {
+        "events": safe_events,
+        "count": len(safe_events),
+        "policy_version": load_policy_config().policy_version,
+        "blobs": blobs,
+        "latest_seq": latest_seq,
+        "next_cursor": next_cursor,
+    }
 
 
 @app.get("/api/overview")
 def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
     mm = _build_user_mesh(user["id"], use_cache=True)
-    if True:
-        facts = mm.store.list_facts()
-        by_status: dict[str, int] = {}
-        for f in facts:
-            by_status[f["status"]] = by_status.get(f["status"], 0) + 1
-        projects = [dataclasses.asdict(p) for p in derive_memory_projects(mm)]
-        return {
-            "workspace_id": "cloud",
-            "workspace_root": None,
-            "db_path": "supabase://mm_events",
-            "projects": projects,
-            "counts": {
-                "events": int(mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]),
-                "facts": len(facts),
-                "by_status": by_status,
-                "code_nodes": 0,
-                "code_edges": 0,
-                "vectors": 0,
-                "disputes": len(mm.list_disputes().get("disputes", [])),
-            },
-        }
+    facts = mm.store.list_facts()
+    by_status: dict[str, int] = {}
+    for f in facts:
+        by_status[f["status"]] = by_status.get(f["status"], 0) + 1
+    projects = [dataclasses.asdict(p) for p in derive_memory_projects(mm)]
+    code_nodes = 0
+    code_edges = 0
+    vectors = 0
+    with mm.store._write_lock:
+        for tbl, target in (("ws_code_nodes", "n"), ("ws_code_edges", "e"), ("ws_claim_vec", "v")):
+            exists = mm.store.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+            ).fetchone()
+            if exists:
+                val = int(mm.store.conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                if target == "n":
+                    code_nodes = val
+                elif target == "e":
+                    code_edges = val
+                else:
+                    vectors = val
+        events_count = int(mm.store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+    return {
+        "workspace_id": "cloud",
+        "workspace_root": None,
+        "db_path": "supabase://mm_events",
+        "projects": projects,
+        "counts": {
+            "events": events_count,
+            "facts": len(facts),
+            "by_status": by_status,
+            "code_nodes": code_nodes,
+            "code_edges": code_edges,
+            "vectors": vectors,
+            "disputes": len(mm.list_disputes().get("disputes", [])),
+        },
+    }
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

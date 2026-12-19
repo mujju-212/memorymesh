@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import io
+import json
 import re
 import tokenize
 import tomllib
@@ -16,6 +17,13 @@ import yaml
 
 from memorymesh.capture.scrub import scrub_secrets
 from memorymesh.codebase.scanner import ScannedFile
+from memorymesh.codegraph.polyglot import (
+    _RUST_MOD_RE,
+    _RUST_USE_CRATE_RE,
+    _RUST_USE_SUPER_RE,
+    extract_go_imports,
+    extract_js_imports,
+)
 from memorymesh.core.events import ExtractionLabel, SourceClass
 
 _BUILTIN_CALLS: frozenset[str] = frozenset(
@@ -197,6 +205,227 @@ def rel_path_to_module(rel_path: str) -> str:
     else:
         mod = posix
     return mod.replace("/", ".").strip(".") or "module"
+
+
+_SECRET_VAR_RE = re.compile(
+    r"(SECRET|PASSWORD|PASSWD|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH[_-]?KEY|ACCESS[_-]?KEY|JWT|BEARER)",
+    re.I,
+)
+_JS_CONFIG_KV_RE = re.compile(
+    r"""\b(solidity|version|framework|compiler|port|host|chainId|network|target|runtime|basePath|output)\s*:\s*["']([^"'\n]{1,120})["']"""
+)
+
+_POLYGLOT_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "if",
+        "for",
+        "while",
+        "switch",
+        "return",
+        "catch",
+        "else",
+        "do",
+        "case",
+        "new",
+        "typeof",
+        "void",
+        "delete",
+        "default",
+        "function",
+        "class",
+        "interface",
+        "type",
+        "const",
+        "let",
+        "var",
+        "struct",
+        "enum",
+        "trait",
+        "fn",
+        "func",
+        "async",
+        "export",
+        "pub",
+    }
+)
+_POLYGLOT_TS_LANGS: frozenset[str] = frozenset({"ts", "tsx", "js", "jsx", "mjs", "cjs"})
+_POLYGLOT_SUPPORTED_LANGS: frozenset[str] = _POLYGLOT_TS_LANGS | {"go", "rs"}
+
+_TS_FUNC_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:(async)\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*[<(]",
+    re.M,
+)
+_TS_CLASS_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b",
+    re.M,
+)
+_TS_INTERFACE_RE = re.compile(
+    r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)\b",
+    re.M,
+)
+_TS_TYPE_RE = re.compile(
+    r"^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*=",
+    re.M,
+)
+_TS_EXPORT_CONST_RE = re.compile(
+    r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=",
+    re.M,
+)
+_GO_FUNC_RE = re.compile(
+    r"^func\s+(\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+    re.M,
+)
+_GO_TYPE_RE = re.compile(
+    r"^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b",
+    re.M,
+)
+_RUST_FN_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(async)\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]",
+    re.M,
+)
+_RUST_TYPE_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.M,
+)
+
+
+def _extract_polyglot_symbols(lang: str, text: str) -> list[tuple[str, str]]:
+    """Extract top-level (name, kind) symbol pairs for TS/JS, Go, and Rust."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(name: str, kind: str) -> None:
+        if name and name not in _POLYGLOT_KEYWORDS and name not in seen:
+            seen.add(name)
+            out.append((name, kind))
+
+    if lang in _POLYGLOT_TS_LANGS:
+        for m in _TS_FUNC_RE.finditer(text):
+            _add(m.group(2), "async_function" if m.group(1) else "function")
+        for m in _TS_CLASS_RE.finditer(text):
+            _add(m.group(1), "class")
+        for m in _TS_INTERFACE_RE.finditer(text):
+            _add(m.group(1), "class")
+        for m in _TS_TYPE_RE.finditer(text):
+            _add(m.group(1), "constant")
+        for m in _TS_EXPORT_CONST_RE.finditer(text):
+            _add(m.group(1), "constant")
+    elif lang == "go":
+        for m in _GO_FUNC_RE.finditer(text):
+            _add(m.group(2), "method" if m.group(1) else "function")
+        for m in _GO_TYPE_RE.finditer(text):
+            _add(m.group(1), "class")
+    elif lang == "rs":
+        for m in _RUST_FN_RE.finditer(text):
+            _add(m.group(2), "async_function" if m.group(1) else "function")
+        for m in _RUST_TYPE_RE.finditer(text):
+            _add(m.group(1), "class")
+
+    return out
+
+
+def _extract_rust_imports_raw(text: str) -> list[str]:
+    """Extract unique Rust mod/use-crate/use-super specifiers using codegraph.polyglot regexes."""
+    specs: list[str] = []
+    seen: set[str] = set()
+    for pat, prefix in (
+        (_RUST_MOD_RE, ""),
+        (_RUST_USE_CRATE_RE, "crate::"),
+        (_RUST_USE_SUPER_RE, "super::"),
+    ):
+        for m in pat.finditer(text):
+            spec = f"{prefix}{m.group(1).strip()}"
+            if spec and spec not in seen:
+                seen.add(spec)
+                specs.append(spec)
+    return specs
+
+
+def _extract_ast_scalar(node: ast.AST) -> str | None:
+    """Extract a safe scalar literal or os.getenv/os.environ.get default literal."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, bool)):
+        s = str(node.value).strip()
+        return s if s and len(s) <= 160 else None
+    if isinstance(node, ast.Call):
+        fn = _dotted_expr(node.func) or ""
+        # int(os.getenv("CHAIN_ID", "11155111")) -> unwrap cast
+        if fn in {"int", "float", "str", "bool"} and len(node.args) == 1:
+            return _extract_ast_scalar(node.args[0])
+        if fn in {"os.getenv", "os.environ.get", "getenv"} and len(node.args) >= 2:
+            return _extract_ast_scalar(node.args[1])
+    return None
+
+
+def _extract_python_constants(tree: ast.Module) -> list[tuple[str, str]]:
+    """Extract safe module-level and Config-class UPPER_CASE constants and image/spec strings."""
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _record(name: str, val: str) -> None:
+        if len(out) >= 40 or _SECRET_VAR_RE.search(name):
+            return
+        clean_v = _clean_line(val, max_len=160)
+        if not clean_v or (name, clean_v) in seen:
+            return
+        seen.add((name, clean_v))
+        out.append((name, clean_v))
+
+    def _scan_assign(target_name: str, val_node: ast.AST | None, prefix: str = "") -> None:
+        if val_node is None or not target_name or len(target_name) < 2:
+            return
+        if _SECRET_VAR_RE.search(target_name):
+            return
+        is_upper = target_name.isupper() and any(ch.isalpha() for ch in target_name)
+        full_name = f"{prefix}{target_name}" if prefix else target_name
+        scalar = _extract_ast_scalar(val_node)
+        if scalar is not None and is_upper:
+            _record(full_name, scalar)
+            return
+        # Scan shallow dicts / dataclass/Spec calls inside UPPER_CASE or *_SPECS / *_IMAGES constants
+        if is_upper or target_name.lower().endswith(("specs", "spec", "images", "image", "config", "defaults")):
+            if isinstance(val_node, ast.Dict):
+                for k_node, v_node in zip(val_node.keys, val_node.values):
+                    k_str = _extract_ast_scalar(k_node) if k_node is not None else None
+                    if not k_str or _SECRET_VAR_RE.search(k_str):
+                        continue
+                    v_scalar = _extract_ast_scalar(v_node)
+                    if v_scalar is not None:
+                        _record(f"{full_name}.{k_str}", v_scalar)
+                    elif isinstance(v_node, ast.Dict):
+                        for sk, sv in zip(v_node.keys, v_node.values):
+                            sk_s = _extract_ast_scalar(sk) if sk is not None else None
+                            sv_s = _extract_ast_scalar(sv)
+                            if sk_s and sv_s and not _SECRET_VAR_RE.search(sk_s) and sk_s.lower() in {
+                                "image", "docker_image", "base_image", "version", "runtime", "port", "host", "database", "cmd", "command"
+                            }:
+                                _record(f"{full_name}.{k_str}.{sk_s}", sv_s)
+                    elif isinstance(v_node, ast.Call):
+                        for kw in v_node.keywords:
+                            if kw.arg and kw.arg.lower() in {
+                                "image", "docker_image", "base_image", "version", "runtime", "port", "host", "database"
+                            }:
+                                kw_s = _extract_ast_scalar(kw.value)
+                                if kw_s:
+                                    _record(f"{full_name}.{k_str}.{kw.arg}", kw_s)
+
+    for top in tree.body:
+        if isinstance(top, ast.Assign):
+            for tgt in top.targets:
+                if isinstance(tgt, ast.Name):
+                    _scan_assign(tgt.id, top.value)
+        elif isinstance(top, ast.AnnAssign) and isinstance(top.target, ast.Name):
+            _scan_assign(top.target.id, top.value)
+        elif isinstance(top, ast.ClassDef) and any(
+            tok in top.name.lower() for tok in ("config", "settings", "spec", "const", "env")
+        ):
+            for child in top.body:
+                if isinstance(child, ast.Assign):
+                    for tgt in child.targets:
+                        if isinstance(tgt, ast.Name):
+                            _scan_assign(tgt.id, child.value, prefix=f"{top.name}.")
+                elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
+                    _scan_assign(child.target.id, child.value, prefix=f"{top.name}.")
+    return out
 
 
 def _clean_line(text: str, max_len: int = 220) -> str:
@@ -588,6 +817,14 @@ class CodebaseExtractor:
                 first_line = _clean_line(next((ln for ln in mod_doc.splitlines() if ln.strip()), ""))
                 if first_line:
                     _add_claim(mod_id, "doc_summary", first_line, f"{mod_id} doc_summary = {first_line}", kind="single")
+            for cname, cval in _extract_python_constants(info.tree):
+                _add_claim(
+                    mod_id,
+                    "config_constant",
+                    f"{cname}={cval}",
+                    f"{mod_id} {cname} = {cval}",
+                    kind="multi",
+                )
 
         for lineno, note_text in info.rationale_notes[:25]:
             _add_claim(
@@ -701,7 +938,23 @@ class CodebaseExtractor:
                 )
             )
 
-        lang = "toml" if sf.abs_path.suffix.lower() == ".toml" else "yaml"
+        name_low = sf.abs_path.name.lower()
+        suffix_low = sf.abs_path.suffix.lower()
+        if suffix_low == ".toml":
+            lang = "toml"
+        elif name_low == "package.json":
+            lang = "json"
+        elif name_low.startswith("requirements") and suffix_low == ".txt":
+            lang = "requirements"
+        elif name_low == "dockerfile" or name_low.startswith("dockerfile.") or suffix_low == ".dockerfile":
+            lang = "dockerfile"
+        else:
+            lang = "yaml"
+
+        if name_low in {"package.json", "requirements.txt", "docker-compose.yml", "docker-compose.yaml", "dockerfile"}:
+            if name_low not in aliases:
+                aliases.append(name_low)
+
         _add_claim("file_sha256", sf.sha256, f"{ent_id} file_sha256 = {sf.sha256}", kind="single")
         _add_claim("file_status", "active", f"{ent_id} file_status = active", kind="single")
         _add_claim("file_language", lang, f"{ent_id} file_language = {lang}", kind="single")
@@ -735,7 +988,52 @@ class CodebaseExtractor:
                     pkg = m.group(1).lower()
                     if pkg not in seen_dep:
                         seen_dep.add(pkg)
-                        _add_claim("package_dependency", pkg, f"{ent_id} package_dependency = {pkg}", kind="multi")
+                        _add_claim("package_dependency", pkg, f"{ent_id} package_dependency = {str(raw_dep).strip()}", kind="multi")
+        elif lang == "json":
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError as exc:
+                data = None
+                parse_error = str(exc)
+            if isinstance(data, dict):
+                if isinstance(data.get("version"), str) and data["version"].strip():
+                    _add_claim("version", data["version"].strip(), f"{ent_id} version = {data['version'].strip()}")
+                seen_dep: set[str] = set()
+                for dep_section in ("dependencies", "devDependencies", "peerDependencies"):
+                    sec = data.get(dep_section)
+                    if not isinstance(sec, dict):
+                        continue
+                    for pkg_raw, ver_raw in sec.items():
+                        pkg = str(pkg_raw).strip()
+                        ver = str(ver_raw).strip()
+                        if not pkg or pkg in seen_dep:
+                            continue
+                        seen_dep.add(pkg)
+                        dep_val = f"{pkg}@{ver}" if ver else pkg
+                        _add_claim("package_dependency", dep_val, f"{ent_id} {dep_section} {pkg}: {ver}", kind="multi")
+        elif lang == "requirements":
+            seen_dep = set()
+            for raw_line in text.splitlines():
+                line = raw_line.split("#", 1)[0].strip()
+                if not line or line.startswith(("-", "--")):
+                    continue
+                m = _DEP_NAME_RE.match(line)
+                if not m:
+                    continue
+                pkg = m.group(1).lower()
+                if pkg not in seen_dep:
+                    seen_dep.add(pkg)
+                    _add_claim("package_dependency", line, f"{ent_id} package_dependency = {line}", kind="multi")
+        elif lang == "dockerfile":
+            seen_img: set[str] = set()
+            for raw_line in text.splitlines():
+                stripped = raw_line.strip()
+                if stripped.upper().startswith("FROM "):
+                    parts = stripped.split()
+                    img = parts[1] if len(parts) >= 2 else ""
+                    if img and img not in seen_img:
+                        seen_img.add(img)
+                        _add_claim("base_image", img, f"{ent_id} FROM {img}", kind="multi")
         else:
             try:
                 data = yaml.safe_load(text)
@@ -748,6 +1046,15 @@ class CodebaseExtractor:
                         val = str(data[key]).strip()
                         if val:
                             _add_claim(pred, val, f"{ent_id} {pred} = {val}", kind=kind)  # type: ignore[arg-type]
+                services = data.get("services")
+                if isinstance(services, dict):
+                    for svc_name, svc_cfg in services.items():
+                        if not isinstance(svc_cfg, dict):
+                            continue
+                        img = svc_cfg.get("image")
+                        if isinstance(img, str) and img.strip():
+                            img_s = img.strip()
+                            _add_claim("service_image", f"{svc_name}={img_s}", f"{ent_id} service {svc_name} image = {img_s}", kind="multi")
 
         return ExtractedFile(
             rel_path=sf.rel_path,
@@ -893,6 +1200,8 @@ class CodebaseExtractor:
 
         entities: list[EntitySpec] = [EntitySpec(canonical_id=ent_id, entity_type="CodeModule", aliases=(sf.rel_path,))]
 
+        graphify_symbols = 0
+        graphify_imports = 0
         if self.use_graphify_polyglot and importlib.util.find_spec("graphify") is not None:
             try:
                 from graphify.extract import extract as graphify_extract  # type: ignore
@@ -912,22 +1221,53 @@ class CodebaseExtractor:
                             kind_str = "function"
                         _add_claim(sym_id, "symbol_kind", kind_str, f"{sym_id} symbol_kind = {kind_str}")
                         _add_claim(sym_id, "file_status", "active", f"{sym_id} file_status = active")
+                        graphify_symbols += 1
 
                 for e in result.get("edges", []) or []:
                     src_n = nodes_by_id.get(str(e.get("source", "")))
                     tgt_raw = str(e.get("target", ""))
+                    tgt_n = nodes_by_id.get(tgt_raw)
+                    tgt = f"code:symbol:{sf.rel_path}::{tgt_n.get('label', tgt_raw)}" if tgt_n else tgt_raw
                     rel_raw = str(e.get("relation", "")).lower()
                     conf_raw = str(e.get("confidence", "INFERRED")).upper()
                     lbl = ExtractionLabel.EXTRACTED if conf_raw == "EXTRACTED" else ExtractionLabel.INFERRED_WEAK
                     subj = f"code:symbol:{sf.rel_path}::{src_n.get('label', e['source'])}" if src_n else ent_id
                     if "import" in rel_raw:
-                        _add_claim(ent_id, "imports_module", tgt_raw, f"{ent_id} imports_module {tgt_raw}", label=lbl, kind="multi")
+                        _add_claim(ent_id, "imports_module", tgt, f"{ent_id} imports_module {tgt}", label=lbl, kind="multi")
+                        graphify_imports += 1
                     elif "inherit" in rel_raw or "extend" in rel_raw:
-                        _add_claim(subj, "inherits_from", tgt_raw, f"{subj} inherits_from {tgt_raw}", label=lbl, kind="multi")
+                        _add_claim(subj, "inherits_from", tgt, f"{subj} inherits_from {tgt}", label=lbl, kind="multi")
                     elif "call" in rel_raw:
-                        _add_claim(subj, "calls_symbol", tgt_raw, f"{subj} calls_symbol {tgt_raw}", label=lbl, kind="multi")
+                        _add_claim(subj, "calls_symbol", tgt, f"{subj} calls_symbol {tgt}", label=lbl, kind="multi")
             except Exception:
                 pass
+
+        if graphify_symbols == 0 and graphify_imports == 0 and lang in _POLYGLOT_SUPPORTED_LANGS:
+            if lang in _POLYGLOT_TS_LANGS:
+                poly_imports = extract_js_imports(text)
+            elif lang == "go":
+                poly_imports = extract_go_imports(text)
+            else:
+                poly_imports = _extract_rust_imports_raw(text)
+
+            for spec in poly_imports:
+                _add_claim(ent_id, "imports_module", spec, f"{ent_id} imports_module {spec}", kind="multi")
+
+            for name, kind_str in _extract_polyglot_symbols(lang, text):
+                sym_id = f"code:symbol:{sf.rel_path}::{name}"
+                entities.append(EntitySpec(canonical_id=sym_id, entity_type="CodeSymbol", aliases=(f"{sf.rel_path}::{name}",)))
+                _add_claim(ent_id, "defines_symbol", sym_id, f"{ent_id} defines_symbol {sym_id}", kind="multi")
+                _add_claim(sym_id, "symbol_kind", kind_str, f"{sym_id} symbol_kind = {kind_str}")
+                _add_claim(sym_id, "file_status", "active", f"{sym_id} file_status = active")
+
+        if "config" in sf.abs_path.name.lower() and lang in {"js", "ts", "mjs", "cjs"}:
+            seen_kv: set[tuple[str, str]] = set()
+            for m in _JS_CONFIG_KV_RE.finditer(text):
+                k, v = m.group(1), m.group(2).strip()
+                if not v or _SECRET_VAR_RE.search(k) or (k, v) in seen_kv:
+                    continue
+                seen_kv.add((k, v))
+                _add_claim(ent_id, "config_setting", f"{k}={v}", f"{ent_id} {k} = {v}", kind="multi")
 
         return ExtractedFile(
             rel_path=sf.rel_path,

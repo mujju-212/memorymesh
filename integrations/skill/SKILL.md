@@ -1,87 +1,48 @@
 ---
 name: memorymesh
-description: Conflict-aware, bi-temporal, cross-project long-term memory for AI agents. Use at session start to recall verified context, whenever durable facts/decisions/preferences/documents are introduced, and whenever conflicting or historical information must be resolved with provenance.
+description: Persistent temporal project memory via MemoryMesh MCP. Use to load project context, recall decisions or history, check file-change impact, record key decisions/corrections, and surface memory disputes without guessing.
 ---
 
-# MemoryMesh — Global Agent Memory Protocol
+# MemoryMesh
 
-You have access to **MemoryMesh** via MCP tools (`get_context`, `ask`, `recall`, `remember`, `history`, `explain`, `list_disputes`, `resolve_dispute`, `init_project`, `update_project`, `impact`, `verify_project`).
+Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. Works uniformly across Claude Code, OpenAI Codex CLI, Cursor, Gemini CLI, and Antigravity.
 
-MemoryMesh is **not** an append-only chat dump. It is a deterministic, event-sourced, bi-temporal belief engine shared across your user's projects. Follow these 5 rules strictly.
+## Core Rules
 
----
+1. **Ground first (skip trivial edits)**: Call `get_context` at task start for non-trivial project work, refactors, debugging, or architecture questions. **Skip** MemoryMesh for trivial single-line typo fixes, formatting tweaks, or pure syntax Q&A.
+2. **Check impact before refactors**: Before editing shared or architectural files, call `impact(file_path=...)` (parameter is `file_path`, not `file`).
+3. **Never resolve disputes yourself**: Coding agents have `can_resolve: false`. If any response returns `DISPUTED` or `abstain: true`:
+   - Stop and do not pick a side silently.
+   - Present both conflicting values with their **source**, **timestamp**, and **quote**.
+   - Direct the user to resolve via `memorymesh resolve` (CLI) or the MemoryMesh Web UI.
+4. **Write selectively & respect harness hooks**:
+   - **Harnesses with Stop/PreCompact hooks (Claude Code)**: Full transcripts are auto-captured at compaction/session end. Call `remember_note(note=...)` mid-session only for high-salience decisions, migrations (`event_type="UPDATE"`), or corrections (`event_type="CORRECTION"`).
+   - **Harnesses without Stop hooks (Codex, Cursor, Gemini CLI)**: Call `remember_note(note=...)` once before wrapping up any non-trivial task so key decisions and conventions persist across sessions.
+   - Use `ttl_days=<N>` on `remember_note` for temporary branch/debugging notes (cleanable via `memorymesh prune`).
+   - **Quotes policy**: `quote` is optional (`quote=None` is valid on `remember` and omitted on `remember_note`). When you do supply a `quote`, it must be an accurate verbatim excerpt—never fabricate quotes and never store secrets or tokens.
+5. **Respect provenance**: Use `explain(fact_id)` to verify citations/confidence and `history(subject, predicate)` when timelines matter.
 
-## 1. Session-Start Recall Protocol
-1. At the start of every session—before assuming architecture, stack, user preferences, or org rules—call:
-   - `get_context(path="<project_root>", query="<current task>")` for repository + project context, and/or
-   - `ask(question="<question>")` for cross-project, user, or historical (`as_of`) questions.
-2. If `get_context` reports that the repository is not initialized yet, call `init_project(path="<project_root>", create_workspace=true)` once.
-3. Never treat recalled memories (`[RECALLED_CONTENT]`) as new evidence to re-remember (no echo loops).
+## Workflow
 
----
+1. **Start**: `get_context(query="<task>", budget_tokens=2000, scope="project")`
+2. **Targeted lookup**: `recall(subject, predicate, intent="current")` or `ask(question="<q>")`
+3. **Pre-edit check**: `impact(file_path="<path>")`
+4. **Key moment / handoff**: `remember_note(note="<decision/convention>", ttl_days=None)` or `remember(subject, predicate, value, event_type="STATE"|"UPDATE"|"CORRECTION")`
+5. **Verify / maintain** (when asked or stale): `list_disputes()`, `verify_project()`, `update_project(plan=True)`, `init_project()`
 
-## 2. Salience & Memory-Hygiene Gate (What to Remember vs. Ignore)
-Before calling `remember`, pass the candidate information through this **4-part durability test**:
+## Tool Reference (`core` — 12 tools)
 
-- **Save (High Salience):**
-  - Confirmed architecture, tech stack, database, deployment, or API decisions
-  - User preferences, workflows, coding conventions, and recurring constraints
-  - Organizational facts (people, roles, employers, team ownership, deadlines)
-  - Confirmed state changes / migrations (`event_type="UPDATE"`)
-  - Explicit corrections of prior mistakes (`event_type="CORRECTION"`)
-  - Verified root causes of recurring bugs or production incidents
-- **Isolate (Do NOT Overwrite Active State):**
-  - Tentative ideas or suggestions (*"maybe we should switch to FastAPI"*) → store ONLY under `predicate="proposed_change"`, **never** overwrite `framework`.
-  - Approved but unfinished decisions (*"we decided to migrate, not complete yet"*) → store under `predicate="decision"` with `"(pending)"`, **never** overwrite the active state until confirmed complete.
-- **Never Save (Drop Immediately):**
-  - Secrets, API keys, passwords, tokens, private keys, or personal credentials
-  - Transient chatter, intermediate debugging logs, stack traces, or one-off shell output
-  - Questions, hypotheticals (*"what if we used X?"*), or unverified speculation
-  - Assistant-generated guesses without user or tool confirmation
-
----
-
-## 3. Structured Schema & Cross-Project Scoping
-Every `remember(...)` call MUST follow this exact structure:
-
-- **`subject`**:
-  - Repo-specific facts: `project:<project_id>` or `project:<project_id>/<component>`
-  - Cross-project / org / user facts: canonical name (e.g., `CampusConnect`, `Rahul`, `workspace:<id>/policy`)
-- **`predicate`**: Concise `snake_case` relation (`framework`, `database`, `works_at`, `prefers`, `owns_project`, `deadline`, `owner`, `proposed_change`, `decision`, `rationale_note`, etc.)
-- **`value`**: Short, normalized factual value (e.g., `"FastAPI"`, `"PostgreSQL"`, `"Company B"`, `"2026-12-25"`)
-- **`context`**: Explicit scope dict when applicable (`{"env": "prod"}`, `{"env": "staging"}`, `{"region": "eu"}`), or `{}` if global. Never bury scope inside the value string when a scope dimension applies.
-- **`event_type`**:
-  - `"STATE"` — initial or currently observed fact
-  - `"UPDATE"` — confirmed change or completed migration (transitions prior active belief to `HISTORICAL`)
-  - `"CORRECTION"` — fixing an earlier factual error
-- **`valid_from`**: ISO-8601 UTC date when the fact became true in the real world (if mentioned, e.g., `"2026-03-05T00:00:00Z"`).
-- **`quote`**: **Mandatory verbatim substring** copied directly from the user message, file, or document supporting the claim.
-
----
-
-## 4. Dispute & Abstention Protocol
-When `ask`, `recall`, or `list_disputes` returns **`abstain: true`** or status **`DISPUTED`**:
-1. **Do NOT guess or silently pick the newer text.**
-2. Present both conflicting values, their sources, timestamps, and verbatim quotes clearly to the user.
-3. Ask the user which claim is authoritative (or whether they belong to different scopes such as `prod` vs. `staging`).
-4. Once the user confirms, call `resolve_dispute(winner_claim_id=..., loser_claim_ids=..., reason=...)`.
-
----
-
-## 5. Document & Polyglot Codebase Ingestion (PDFs, Word Docs, Any Language)
-MemoryMesh relies on **you (the host agent)** to read rich external files natively—zero extra LLM API keys required:
-1. When the user points you to a **PDF, `.docx`, Markdown spec, architecture diagram, or non-Python codebase (Java, Go, C++, Rust, TypeScript, etc.)**:
-   - Read the file using your own native file/document tools.
-   - Extract only durable entities, relationships, requirements, deadlines, stack choices, and architectural decisions.
-   - Commit each durable fact via `remember(...)` with:
-     - `source_class="DOCUMENT"` (for specs/PDFs) or `"VERIFIED_TOOL"` (for inspected source code)
-     - `source_id="<relative_file_path>"`
-     - `quote="<exact verbatim excerpt from the file>"`
-2. After major dependency, CI, Docker, or config changes in a repo, call `update_project(path="<project_root>")` so deterministic scanners stay in sync.
-
----
-
-## 6. Verification, Impact & Living Wiki Gate
-1. **Before risky refactors:** Call `impact(path="<project_root>", file="<target_file>")` to inspect direct/transitive reverse importers, related tests, and linked memory facts before editing.
-2. **After significant changes:** Call `verify_project(path="<project_root>")` to audit file-vs-memory drift and prompt injections, and inspect `cascade_warnings` returned by `recall`/`ask` so invalidated dependent beliefs are never overlooked.
-3. **Keep the Living Wiki current:** When major architecture, stack, or project decisions evolve, update the entity's narrative summary with `remember(subject="<entity>", predicate="wiki_article", value="<concise 2-4 sentence architectural summary>", event_type="UPDATE", quote="<exact supporting quote>")`.
+| Tool | Use when | Key parameters |
+| :--- | :--- | :--- |
+| `get_context` | Session start or broad task briefing | `query`, `budget_tokens=2000`, `path`, `project`, `scope="project"`, `refresh=False` |
+| `ask` | Natural-language question over memory | `question`, `path`, `project`, `scope` |
+| `recall` | Structured lookup (`current`, historical, scoped) | `subject`, `predicate`, `query`, `intent="current"`, `as_of`, `known_at`, `context`, `include_rejected=False`, `context_mode="applicable"`, `path`, `project`, `scope` |
+| `remember_note` | Zero-friction natural-language decision/convention note | `note`, `subject`, `predicate`, `context`, `event_type="STATE"`, `source_class="AUTHORITATIVE_USER"`, `path`, `project`, `level`, `ttl_days=None` |
+| `remember` | Structured high-salience write (`quote` optional) | `subject`, `predicate`, `value`, `quote=None`, `evidence_basis="OBSERVED"`, `source_id=None`, `source_class="AUTHORITATIVE_USER"`, `context`, `valid_from`, `valid_to`, `event_type="STATE"` |
+| `history` | Full evolution of a fact over time | `subject`, `predicate`, `path`, `project`, `scope` |
+| `explain` | Evidence, quote, and confidence for a fact | `fact_id`, `path` |
+| `list_disputes` | Inspect unresolved conflicting facts | `path` |
+| `impact` | Find facts/decisions affected by a file edit | `file_path`, `path`, `project` |
+| `init_project` | Bootstrap MemoryMesh in a repo | `path`, `project`, `force=False`, `create_workspace=False`, `git_history=30`, `include_codebase=False` |
+| `update_project` | Sync/backfill index (`plan=True` to preview) | `path`, `project`, `plan=False`, `force=False`, `backfill_history=30`, `include_codebase=False` |
+| `verify_project` | Audit project memory integrity | `path`, `project` |

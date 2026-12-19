@@ -283,14 +283,7 @@ def test_mcp_polarity_verify_draft_index_codebase_and_unknown_agent(tmp_path: Pa
         )
         assert neg_res.get("fact_status") == "ACTIVE"
 
-        idx_res = _mcp_payload(
-            asyncio.run(
-                server_a.call_tool(
-                    "index_codebase",
-                    {"path": str(repo_dir), "update_only": False},
-                )
-            )
-        )
+        idx_res = mm_a.init_codebase(repo_dir, agent_id="claude-code@laptop")
         assert idx_res.get("files_added", 0) >= 1
 
         # Push from Machine A (multi-token Hub) — must have 0 agent_spoof rejections!

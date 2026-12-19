@@ -24,6 +24,19 @@ _ROOT_SCANNER_PREDS = frozenset(
         "build_backend",
         "license",
         "python_version_pin",
+        "go_version",
+        "go_toolchain",
+        "rust_edition",
+        "rust_requires",
+    }
+)
+_SUBPROJECT_OR_ROOT_PREDS = frozenset(
+    {
+        "python_requires",
+        "go_version",
+        "go_toolchain",
+        "rust_edition",
+        "rust_requires",
     }
 )
 _PREFIX_SCANNER_PREDS: dict[str, str] = {
@@ -51,10 +64,10 @@ def _is_scanner_subject(project_id: str, entity_id: str, predicate: str) -> bool
     else:
         return False
 
+    if predicate in _SUBPROJECT_OR_ROOT_PREDS:
+        return local == "" or (":" not in local and "/" not in local)
     if predicate in _ROOT_SCANNER_PREDS:
         return local == ""
-    if predicate == "python_requires":
-        return local == "" or (":" not in local and "/" not in local)
     if predicate == "entrypoint":
         return local.startswith("script:") or ":script:" in local
     if predicate == "tool_configured":

@@ -6,6 +6,7 @@ Supports both:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,7 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from memorymesh.core.config_loader import load_policy_config
 from memorymesh.core.engine import MemoryMesh
+from memorymesh.core.events import EventKind
+from memorymesh.core.hashing import compute_event_id
 from memorymesh.harness.ops import CLI_PREFIX, run_cli
 from memorymesh.workspace import Workspace, ensure_global_workspace, find_workspace, global_home_dir, resolve_runtime_db_path
 
@@ -237,18 +241,39 @@ def sync_via_http(
 
         pushed = 0
         if local_events:
-            push_req = urllib.request.Request(
-                hub.rstrip("/") + "/v1/push",
-                data=json.dumps({"events": local_events}).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {token}",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(push_req, timeout=timeout) as r:
-                resp = json.loads(r.read().decode("utf-8", "replace"))
-                pushed = int(resp.get("accepted", 0))
+            max_events = 100
+            max_bytes = 1_500_000
+            chunks: list[list[dict]] = []
+            current_chunk: list[dict] = []
+            current_bytes = 0
+            for item in local_events:
+                item_bytes = len(json.dumps(item).encode("utf-8"))
+                if current_chunk and (len(current_chunk) >= max_events or current_bytes + item_bytes > max_bytes):
+                    chunks.append(current_chunk)
+                    current_chunk = []
+                    current_bytes = 0
+                current_chunk.append(item)
+                current_bytes += item_bytes
+                if item_bytes > max_bytes and len(current_chunk) == 1:
+                    chunks.append(current_chunk)
+                    current_chunk = []
+                    current_bytes = 0
+            if current_chunk:
+                chunks.append(current_chunk)
+
+            for chunk in chunks:
+                push_req = urllib.request.Request(
+                    hub.rstrip("/") + "/v1/push",
+                    data=json.dumps({"events": chunk}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {token}",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(push_req, timeout=timeout) as r:
+                    resp = json.loads(r.read().decode("utf-8", "replace"))
+                    pushed += int(resp.get("accepted", 0))
 
         pull_url = hub.rstrip("/") + "/v1/pull"
         if since_iso:
@@ -260,6 +285,22 @@ def sync_via_http(
         )
         with urllib.request.urlopen(pull_req, timeout=timeout) as r:
             pull_resp = json.loads(r.read().decode("utf-8", "replace"))
+
+        local_policy_version = load_policy_config().policy_version
+        remote_policy_version = pull_resp.get("policy_version")
+        if remote_policy_version is not None and remote_policy_version != local_policy_version:
+            raise ValueError(
+                f"Policy version mismatch: local={local_policy_version!r}, remote={remote_policy_version!r}"
+            )
+
+        remote_blobs = pull_resp.get("blobs")
+        if isinstance(remote_blobs, dict):
+            for digest, val in remote_blobs.items():
+                if not isinstance(digest, str) or not isinstance(val, str):
+                    raise ValueError(f"Pulled blob entry invalid for digest {digest!r}")
+                if hashlib.sha256(val.encode("utf-8")).hexdigest() != digest:
+                    raise ValueError(f"Pulled blob hash mismatch for {digest!r}")
+
         remote_events = pull_resp.get("events") or []
 
         pulled_tombstones: set[str] = set()
@@ -272,7 +313,7 @@ def sync_via_http(
                     tombstoned_episodes.add(ep_t)
 
         existing_ids = {ev["event_id"] for ev in local_events}
-        pulled = 0
+        validated_pulled: list[tuple[str, str, dict, str, str, str, dict[str, str] | None]] = []
         for ev in remote_events:
             eid = str(ev["event_id"])
             if eid in existing_ids:
@@ -282,13 +323,48 @@ def sync_via_http(
             kind_str = str(ev["kind"])
             ep_ref = eid if kind_str == "EPISODE" else str(pl.get("episode_id") or "")
             safe_blobs = ev_blobs if isinstance(ev_blobs, dict) and ep_ref not in tombstoned_episodes else None
+            if safe_blobs is not None:
+                for digest, val in safe_blobs.items():
+                    if not isinstance(digest, str) or not isinstance(val, str):
+                        raise ValueError(f"Pulled blob entry invalid for digest {digest!r}")
+                    if hashlib.sha256(val.encode("utf-8")).hexdigest() != digest:
+                        raise ValueError(f"Pulled blob hash mismatch for {digest!r}")
+
+            redacted_marker = "[REDACTED BY TOMBSTONE]"
+            is_redacted_tombstone = (
+                (kind_str == EventKind.EPISODE.value and eid in tombstoned_episodes and pl.get("raw_text") == redacted_marker)
+                or (
+                    kind_str == EventKind.CLAIM.value
+                    and ep_ref in tombstoned_episodes
+                    and (pl.get("quote") == redacted_marker or pl.get("value") == redacted_marker)
+                )
+            )
+            if not is_redacted_tombstone:
+                expected_id = compute_event_id(EventKind(kind_str), pl)
+                if eid != expected_id:
+                    raise ValueError(f"Pulled event hash mismatch: expected {expected_id}, got {eid}")
+
+            validated_pulled.append(
+                (
+                    eid,
+                    kind_str,
+                    pl,
+                    str(ev.get("agent_id") or "sync"),
+                    str(ev["recorded_at"]),
+                    str(ev.get("origin") or "cloud"),
+                    safe_blobs,
+                )
+            )
+
+        pulled = 0
+        for eid, kind_str, pl, agent_id, recorded_at, origin, safe_blobs in validated_pulled:
             mm.store.append_event(
                 preserve_event_id=eid,
                 kind=kind_str,
                 payload=pl,
-                agent_id=str(ev.get("agent_id") or "sync"),
-                recorded_at=str(ev["recorded_at"]),
-                origin=str(ev.get("origin") or "cloud"),
+                agent_id=agent_id,
+                recorded_at=recorded_at,
+                origin=origin,
                 blobs=safe_blobs,
             )
             existing_ids.add(eid)

@@ -126,7 +126,7 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        background: "radial-gradient(circle at 50% 45%, rgba(0, 168, 232, 0.1), rgba(244, 250, 254, 0.4) 62%, transparent 88%)",
+        background: "radial-gradient(circle at 50% 45%, rgba(67, 56, 202, 0.1), rgba(248, 250, 252, 0.4) 62%, transparent 88%)",
       }}
     >
       <div
@@ -152,18 +152,18 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
           const isLinked = isRowActive || isColActive;
 
           const bg = isFocus
-            ? "#003459"
+            ? "#312e81"
             : isLinked
-            ? "rgba(0, 168, 232, 0.18)"
+            ? "rgba(67, 56, 202, 0.18)"
             : tile.role === "core"
-            ? "rgba(0, 126, 167, 0.1)"
+            ? "rgba(79, 70, 229, 0.1)"
             : "#ffffff";
 
           const border = isFocus
-            ? "1.5px solid #00a8e8"
+            ? "1.5px solid #4338ca"
             : isLinked
-            ? "1px solid #00a8e8"
-            : "1px dashed rgba(0, 52, 89, 0.28)";
+            ? "1px solid #4338ca"
+            : "1px dashed rgba(49, 46, 129, 0.28)";
 
           return (
             <button
@@ -183,7 +183,7 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
                 borderRadius: 3,
                 border,
                 background: bg,
-                color: isFocus ? "#ffffff" : isLinked ? "#003459" : "rgba(0, 52, 89, 0.72)",
+                color: isFocus ? "#ffffff" : isLinked ? "#312e81" : "rgba(49, 46, 129, 0.72)",
                 fontFamily: 'var(--font-mono, "Geist Mono", ui-monospace, monospace)',
                 fontSize: 9,
                 fontWeight: 700,
@@ -198,9 +198,9 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
                   ? "translateZ(4px)"
                   : "translateZ(0px)",
                 boxShadow: isFocus
-                  ? "0 8px 16px rgba(0, 168, 232, 0.32)"
+                  ? "0 8px 16px rgba(67, 56, 202, 0.32)"
                   : isLinked
-                  ? "0 4px 10px rgba(0, 52, 89, 0.12)"
+                  ? "0 4px 10px rgba(49, 46, 129, 0.12)"
                   : "none",
                 transition: "transform 220ms ease, background 220ms ease, border-color 220ms ease, box-shadow 220ms ease",
               }}
@@ -223,8 +223,8 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
                 width: 14,
                 height: 6,
                 borderRadius: 999,
-                background: "linear-gradient(90deg, rgba(0,52,89,0.2), #00a8e8)",
-                boxShadow: "0 0 10px #00a8e8",
+                background: "linear-gradient(90deg, rgba(49,46,129,0.2), #4338ca)",
+                boxShadow: "0 0 10px #4338ca",
                 pointerEvents: "none",
                 animation: "mmPacketH 1.5s linear infinite",
               }}
@@ -239,8 +239,8 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
                 width: 6,
                 height: 14,
                 borderRadius: 999,
-                background: "linear-gradient(180deg, rgba(0,168,232,0.25), #003459)",
-                boxShadow: "0 0 8px rgba(0, 52, 89, 0.65)",
+                background: "linear-gradient(180deg, rgba(67,56,202,0.25), #312e81)",
+                boxShadow: "0 0 8px rgba(49, 46, 129, 0.65)",
                 pointerEvents: "none",
                 animation: "mmPacketV 1.7s linear infinite",
               }}
@@ -260,12 +260,12 @@ export function IsometricTileGrid({ className }: VisualClassProps = {}) {
           alignItems: "center",
           fontFamily: 'var(--font-mono, "Geist Mono", ui-monospace, monospace)',
           fontSize: 10,
-          color: "rgba(0, 52, 89, 0.72)",
+          color: "rgba(49, 46, 129, 0.72)",
           pointerEvents: "none",
         }}
       >
         <span>LATTICE ROW {activeRow + 1} · COL {activeCol + 1}</span>
-        <span style={{ color: "#007ea7", fontWeight: 600 }}>
+        <span style={{ color: "#4f46e5", fontWeight: 600 }}>
           {hoveredIdx !== null ? `FOCUS: ${ISO_TILES[hoveredIdx].tag}` : "HOVER TILE TO TRACE"}
         </span>
       </div>
@@ -293,8 +293,8 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
           width="378"
           height="136"
           rx="6"
-          fill="#f4fafe"
-          stroke="rgba(0, 52, 89, 0.25)"
+          fill="#f8fafc"
+          stroke="rgba(49, 46, 129, 0.25)"
           strokeDasharray="4 4"
           strokeWidth="1.2"
         />
@@ -302,13 +302,13 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         <path
           d="M6 20 V10 H16 M374 10 H384 V20 M384 136 V146 H374 M16 146 H6 V136"
           fill="none"
-          stroke="#00a8e8"
+          stroke="#4338ca"
           strokeWidth="2"
         />
         <text
           x="16"
           y="26"
-          fill="#003459"
+          fill="#312e81"
           fontSize="10"
           fontWeight="700"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -319,7 +319,7 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
           x="372"
           y="26"
           textAnchor="end"
-          fill="#007ea7"
+          fill="#4f46e5"
           fontSize="9"
           fontWeight="600"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -328,12 +328,12 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         </text>
 
         {/* Left WAL Append Stream */}
-        <rect x="16" y="46" width="84" height="78" rx="4" fill="#ffffff" stroke="#003459" strokeWidth="1.3" />
+        <rect x="16" y="46" width="84" height="78" rx="4" fill="#ffffff" stroke="#312e81" strokeWidth="1.3" />
         <text
           x="58"
           y="67"
           textAnchor="middle"
-          fill="#00171f"
+          fill="#171717"
           fontSize="10.5"
           fontWeight="700"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -344,18 +344,18 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
           x="58"
           y="83"
           textAnchor="middle"
-          fill="#007ea7"
+          fill="#4f46e5"
           fontSize="9"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
         >
           events_log
         </text>
-        <rect x="24" y="94" width="68" height="18" rx="3" fill="rgba(0, 168, 232, 0.12)" stroke="rgba(0, 168, 232, 0.45)" />
+        <rect x="24" y="94" width="68" height="18" rx="3" fill="rgba(67, 56, 202, 0.12)" stroke="rgba(67, 56, 202, 0.45)" />
         <text
           x="58"
           y="106"
           textAnchor="middle"
-          fill="#003459"
+          fill="#312e81"
           fontSize="8.5"
           fontWeight="600"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -367,7 +367,7 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         <path
           d="M100 72 H146 C162 72 162 58 180 58 H196"
           fill="none"
-          stroke="#00a8e8"
+          stroke="#4338ca"
           strokeWidth="1.6"
           strokeDasharray="4 4"
           className={reducedMotion ? undefined : "mm-anim-dash"}
@@ -376,7 +376,7 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         <path
           d="M100 98 H146 C162 98 162 109 180 109 H196"
           fill="none"
-          stroke="#007ea7"
+          stroke="#4f46e5"
           strokeWidth="1.6"
           strokeDasharray="4 4"
           className={reducedMotion ? undefined : "mm-anim-dash"}
@@ -384,7 +384,7 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         />
 
         {/* Center Commit Gate Pulse Node */}
-        <circle cx="146" cy="85" r="11" fill="#003459" stroke="#00a8e8" strokeWidth="1.8" />
+        <circle cx="146" cy="85" r="11" fill="#312e81" stroke="#4338ca" strokeWidth="1.8" />
         <text
           x="146"
           y="88.5"
@@ -398,12 +398,12 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         </text>
 
         {/* Right Top: FTS5 */}
-        <rect x="196" y="38" width="178" height="40" rx="4" fill="#ffffff" stroke="#007ea7" strokeWidth="1.3" />
-        <circle cx="210" cy="58" r="4" fill="#00a8e8" />
+        <rect x="196" y="38" width="178" height="40" rx="4" fill="#ffffff" stroke="#4f46e5" strokeWidth="1.3" />
+        <circle cx="210" cy="58" r="4" fill="#4338ca" />
         <text
           x="220"
           y="54.5"
-          fill="#00171f"
+          fill="#171717"
           fontSize="10"
           fontWeight="700"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -421,8 +421,8 @@ export function LocalSqliteVisual({ className }: VisualClassProps = {}) {
         </text>
 
         {/* Right Bottom: ws_claim_vec */}
-        <rect x="196" y="88" width="178" height="42" rx="4" fill="#003459" stroke="#00a8e8" strokeWidth="1.4" />
-        <circle cx="210" cy="109" r="4" fill="#00a8e8" />
+        <rect x="196" y="88" width="178" height="42" rx="4" fill="#312e81" stroke="#4338ca" strokeWidth="1.4" />
+        <circle cx="210" cy="109" r="4" fill="#4338ca" />
         <text
           x="220"
           y="105.5"
@@ -494,10 +494,10 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           gap: 8,
           flexWrap: "wrap",
           padding: "8px 10px",
-          background: "#003459",
+          background: "#312e81",
           color: "#ffffff",
           borderRadius: 4,
-          border: "1px solid #00a8e8",
+          border: "1px solid #4338ca",
           fontFamily: 'var(--font-mono, "Geist Mono", ui-monospace, monospace)',
           fontSize: 11.5,
           fontWeight: 600,
@@ -516,9 +516,9 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
               style={{
                 padding: "2px 7px",
                 borderRadius: 3,
-                border: routeIdx === idx ? "1px solid #00a8e8" : "1px solid rgba(255,255,255,0.28)",
-                background: routeIdx === idx ? "#00a8e8" : "transparent",
-                color: routeIdx === idx ? "#00171f" : "#ffffff",
+                border: routeIdx === idx ? "1px solid #4338ca" : "1px solid rgba(255,255,255,0.28)",
+                background: routeIdx === idx ? "#4338ca" : "transparent",
+                color: routeIdx === idx ? "#171717" : "#ffffff",
                 fontSize: 10,
                 fontWeight: 700,
                 cursor: "pointer",
@@ -545,9 +545,9 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           style={{
             padding: "3px 7px",
             borderRadius: 3,
-            background: "rgba(0, 168, 232, 0.14)",
-            border: "1px solid rgba(0, 168, 232, 0.5)",
-            color: "#003459",
+            background: "rgba(67, 56, 202, 0.14)",
+            border: "1px solid rgba(67, 56, 202, 0.5)",
+            color: "#312e81",
           }}
         >
           {active.tokens}
@@ -556,8 +556,8 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           style={{
             padding: "3px 7px",
             borderRadius: 3,
-            background: "#003459",
-            border: "1px solid #007ea7",
+            background: "#312e81",
+            border: "1px solid #4f46e5",
             color: "#ffffff",
           }}
         >
@@ -567,9 +567,9 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           style={{
             padding: "3px 7px",
             borderRadius: 3,
-            background: "rgba(0, 126, 167, 0.1)",
-            border: "1px solid rgba(0, 126, 167, 0.45)",
-            color: "#007ea7",
+            background: "rgba(79, 70, 229, 0.1)",
+            border: "1px solid rgba(79, 70, 229, 0.45)",
+            color: "#4f46e5",
           }}
         >
           {active.trust}
@@ -583,7 +583,7 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           y1="11"
           x2="330"
           y2="11"
-          stroke="rgba(0, 52, 89, 0.22)"
+          stroke="rgba(49, 46, 129, 0.22)"
           strokeWidth="1.4"
         />
         <line
@@ -591,15 +591,15 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           y1="11"
           x2="280"
           y2="11"
-          stroke="#00a8e8"
+          stroke="#4338ca"
           strokeWidth="2"
           strokeDasharray="5 4"
           className={reducedMotion ? undefined : "mm-anim-dash"}
           style={reducedMotion ? undefined : { animation: "mmDashFlow 1.2s linear infinite" }}
         />
-        <circle cx="10" cy="11" r="4" fill="#003459" />
-        <circle cx="145" cy="11" r="4.5" fill="#007ea7" />
-        <circle cx="280" cy="11" r="5" fill="#00a8e8" stroke="#003459" strokeWidth="1.5" />
+        <circle cx="10" cy="11" r="4" fill="#312e81" />
+        <circle cx="145" cy="11" r="4.5" fill="#4f46e5" />
+        <circle cx="280" cy="11" r="5" fill="#4338ca" stroke="#312e81" strokeWidth="1.5" />
       </svg>
       <div
         style={{
@@ -612,8 +612,8 @@ export function QueryRoutingVisual({ className }: VisualClassProps = {}) {
           fontSize: 10,
         }}
       >
-        <span style={{ color: "#003459", overflowWrap: "anywhere" }}>{active.path}</span>
-        <span style={{ color: "#007ea7", fontWeight: 600, whiteSpace: "nowrap" }}>{active.latency}</span>
+        <span style={{ color: "#312e81", overflowWrap: "anywhere" }}>{active.path}</span>
+        <span style={{ color: "#4f46e5", fontWeight: 600, whiteSpace: "nowrap" }}>{active.latency}</span>
       </div>
     </div>
   );
@@ -650,7 +650,7 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
           rx="144"
           ry="62"
           fill="none"
-          stroke="rgba(0, 126, 167, 0.22)"
+          stroke="rgba(79, 70, 229, 0.22)"
           strokeDasharray="3 5"
           strokeWidth="1.2"
         />
@@ -668,7 +668,7 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
             cy={cy}
             r="38"
             fill="none"
-            stroke="rgba(0, 168, 232, 0.55)"
+            stroke="rgba(67, 56, 202, 0.55)"
             strokeDasharray="6 6"
             strokeWidth="1.5"
           />
@@ -684,7 +684,7 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
               y1={cy}
               x2={sat.x}
               y2={sat.y}
-              stroke={isHot ? "#00a8e8" : "rgba(0, 126, 167, 0.36)"}
+              stroke={isHot ? "#4338ca" : "rgba(79, 70, 229, 0.36)"}
               strokeWidth={isHot ? 2 : 1.2}
               strokeDasharray="4 4"
               className={reducedMotion ? undefined : "mm-anim-dash"}
@@ -698,7 +698,7 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
         })}
 
         {/* Central MCP Hub */}
-        <circle cx={cx} cy={cy} r="26" fill="#003459" stroke="#00a8e8" strokeWidth="2" />
+        <circle cx={cx} cy={cy} r="26" fill="#312e81" stroke="#4338ca" strokeWidth="2" />
         <text
           x={cx}
           y={cy - 2}
@@ -714,7 +714,7 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
           x={cx}
           y={cy + 11}
           textAnchor="middle"
-          fill="#00a8e8"
+          fill="#4338ca"
           fontSize="8"
           fontWeight="600"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -749,20 +749,20 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
                 width="112"
                 height="40"
                 rx="4"
-                fill={isHot ? "#003459" : "#ffffff"}
-                stroke={isHot ? "#00a8e8" : "rgba(0, 52, 89, 0.25)"}
+                fill={isHot ? "#312e81" : "#ffffff"}
+                stroke={isHot ? "#4338ca" : "rgba(49, 46, 129, 0.25)"}
                 strokeWidth={isHot ? 1.8 : 1.2}
               />
               <circle
                 cx={sat.x - 42}
                 cy={sat.y - 4}
                 r="3.5"
-                fill={isHot ? "#00a8e8" : "#007ea7"}
+                fill={isHot ? "#4338ca" : "#4f46e5"}
               />
               <text
                 x={sat.x - 33}
                 y={sat.y - 1}
-                fill={isHot ? "#ffffff" : "#00171f"}
+                fill={isHot ? "#ffffff" : "#171717"}
                 fontSize="10.5"
                 fontWeight="700"
                 fontFamily='var(--font-sans, "Geist", system-ui, sans-serif)'
@@ -772,7 +772,7 @@ export function McpOrbitVisual({ className }: VisualClassProps = {}) {
               <text
                 x={sat.x - 42}
                 y={sat.y + 12}
-                fill={isHot ? "rgba(255,255,255,0.78)" : "rgba(0,52,89,0.68)"}
+                fill={isHot ? "rgba(255,255,255,0.78)" : "rgba(49,46,129,0.68)"}
                 fontSize="8.5"
                 fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
               >
@@ -841,7 +841,7 @@ export function DriftSlideVisual({ className }: VisualClassProps = {}) {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span style={{ fontSize: 10.5, fontWeight: 700, color: "#003459" }}>
+        <span style={{ fontSize: 10.5, fontWeight: 700, color: "#312e81" }}>
           {entry.file}
         </span>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -865,9 +865,9 @@ export function DriftSlideVisual({ className }: VisualClassProps = {}) {
             style={{
               padding: "2px 6px",
               borderRadius: 3,
-              border: "1px solid rgba(0, 52, 89, 0.25)",
+              border: "1px solid rgba(49, 46, 129, 0.25)",
               background: "#ffffff",
-              color: "#003459",
+              color: "#312e81",
               fontSize: 9.5,
               fontWeight: 600,
               cursor: "pointer",
@@ -883,8 +883,8 @@ export function DriftSlideVisual({ className }: VisualClassProps = {}) {
         key={entry.file}
         style={{
           borderRadius: 4,
-          border: "1px dashed rgba(0, 52, 89, 0.26)",
-          background: "#f4fafe",
+          border: "1px dashed rgba(49, 46, 129, 0.26)",
+          background: "#f8fafc",
           padding: 8,
           display: "flex",
           flexDirection: "column",
@@ -921,8 +921,8 @@ export function DriftSlideVisual({ className }: VisualClassProps = {}) {
             gap: 8,
             padding: "5px 8px",
             borderRadius: 3,
-            background: "#003459",
-            borderLeft: "3px solid #00a8e8",
+            background: "#312e81",
+            borderLeft: "3px solid #4338ca",
             color: "#ffffff",
             fontSize: 10.5,
             fontWeight: 600,
@@ -934,7 +934,7 @@ export function DriftSlideVisual({ className }: VisualClassProps = {}) {
           <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
             + {entry.file} {index === 0 ? ">=3.12" : entry.live}
           </span>
-          <span style={{ fontSize: 9, color: "#00a8e8", fontWeight: 700, flexShrink: 0 }}>
+          <span style={{ fontSize: 9, color: "#4338ca", fontWeight: 700, flexShrink: 0 }}>
             LIVE
           </span>
         </div>
@@ -962,7 +962,7 @@ export function QuarantineFirewallVisual({ className }: VisualClassProps = {}) {
           y1="40"
           x2="238"
           y2="40"
-          stroke="#00a8e8"
+          stroke="#4338ca"
           strokeWidth="2"
           strokeDasharray="5 4"
           className={reducedMotion ? undefined : "mm-anim-dash"}
@@ -986,11 +986,11 @@ export function QuarantineFirewallVisual({ className }: VisualClassProps = {}) {
           y1="14"
           x2="178"
           y2="144"
-          stroke="#003459"
+          stroke="#312e81"
           strokeWidth="2"
           strokeDasharray="4 3"
         />
-        <rect x="148" y="64" width="60" height="22" rx="3" fill="#003459" stroke="#00a8e8" strokeWidth="1.3" />
+        <rect x="148" y="64" width="60" height="22" rx="3" fill="#312e81" stroke="#4338ca" strokeWidth="1.3" />
         <text
           x="178"
           y="78.5"
@@ -1004,11 +1004,11 @@ export function QuarantineFirewallVisual({ className }: VisualClassProps = {}) {
         </text>
 
         {/* Left Inputs */}
-        <rect x="6" y="22" width="116" height="36" rx="4" fill="#ffffff" stroke="#007ea7" strokeWidth="1.3" />
+        <rect x="6" y="22" width="116" height="36" rx="4" fill="#ffffff" stroke="#4f46e5" strokeWidth="1.3" />
         <text
           x="14"
           y="38"
-          fill="#00171f"
+          fill="#171717"
           fontSize="9.5"
           fontWeight="700"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
@@ -1018,7 +1018,7 @@ export function QuarantineFirewallVisual({ className }: VisualClassProps = {}) {
         <text
           x="14"
           y="50"
-          fill="#007ea7"
+          fill="#4f46e5"
           fontSize="8"
           fontFamily='var(--font-mono, "Geist Mono", ui-monospace, monospace)'
         >
@@ -1057,8 +1057,8 @@ export function QuarantineFirewallVisual({ className }: VisualClassProps = {}) {
         </text>
 
         {/* Right Outputs */}
-        <rect x="238" y="22" width="116" height="36" rx="4" fill="#003459" stroke="#00a8e8" strokeWidth="1.5" />
-        <circle cx="250" cy="40" r="3.5" fill="#00a8e8" />
+        <rect x="238" y="22" width="116" height="36" rx="4" fill="#312e81" stroke="#4338ca" strokeWidth="1.5" />
+        <circle cx="250" cy="40" r="3.5" fill="#4338ca" />
         <text
           x="260"
           y="38"
@@ -1129,33 +1129,33 @@ export function TrustGlyph({ kind, className }: TrustGlyphProps) {
       {/* Common delicate dashed guide corners */}
       <path
         d="M8 18 V8 H18 M78 8 H88 V18 M88 78 V88 H78 M18 88 H8 V78"
-        stroke="#00a8e8"
+        stroke="#4338ca"
         strokeWidth="1.5"
         strokeDasharray="4 4"
       />
 
       {kind === "sqlite" && (
         <>
-          <ellipse cx="48" cy="28" rx="26" ry="10" stroke="#003459" strokeWidth="1.6" strokeDasharray="4 4" />
-          <path d="M22 28 V68 C22 73.5 33.6 78 48 78 C62.4 78 74 73.5 74 68 V28" stroke="#003459" strokeWidth="1.6" strokeDasharray="4 4" />
-          <path d="M22 48 C22 53.5 33.6 58 48 58 C62.4 58 74 53.5 74 48" stroke="#00a8e8" strokeWidth="1.6" strokeDasharray="4 4" />
-          <ellipse cx="48" cy="28" rx="12" ry="4.5" stroke="#00a8e8" strokeWidth="1.5" />
-          <circle cx="48" cy="28" r="2.8" fill="#00a8e8" />
-          <circle cx="34" cy="61" r="2.5" fill="#003459" />
-          <circle cx="62" cy="61" r="2.5" fill="#00a8e8" />
+          <ellipse cx="48" cy="28" rx="26" ry="10" stroke="#312e81" strokeWidth="1.6" strokeDasharray="4 4" />
+          <path d="M22 28 V68 C22 73.5 33.6 78 48 78 C62.4 78 74 73.5 74 68 V28" stroke="#312e81" strokeWidth="1.6" strokeDasharray="4 4" />
+          <path d="M22 48 C22 53.5 33.6 58 48 58 C62.4 58 74 53.5 74 48" stroke="#4338ca" strokeWidth="1.6" strokeDasharray="4 4" />
+          <ellipse cx="48" cy="28" rx="12" ry="4.5" stroke="#4338ca" strokeWidth="1.5" />
+          <circle cx="48" cy="28" r="2.8" fill="#4338ca" />
+          <circle cx="34" cy="61" r="2.5" fill="#312e81" />
+          <circle cx="62" cy="61" r="2.5" fill="#4338ca" />
         </>
       )}
 
       {kind === "temporal" && (
         <>
-          <circle cx="38" cy="48" r="22" stroke="#003459" strokeWidth="1.6" strokeDasharray="4 4" />
-          <circle cx="58" cy="48" r="22" stroke="#00a8e8" strokeWidth="1.6" strokeDasharray="4 4" />
-          <line x1="22" y1="48" x2="74" y2="48" stroke="#003459" strokeWidth="1.4" strokeDasharray="4 4" />
-          <path d="M44 42 L52 48 L44 54" stroke="#00a8e8" strokeWidth="1.8" />
-          <circle cx="38" cy="48" r="3" fill="#003459" />
-          <circle cx="58" cy="48" r="3.5" fill="#00a8e8" />
-          <circle cx="48" cy="29" r="2.2" fill="#00a8e8" />
-          <circle cx="48" cy="67" r="2.2" fill="#003459" />
+          <circle cx="38" cy="48" r="22" stroke="#312e81" strokeWidth="1.6" strokeDasharray="4 4" />
+          <circle cx="58" cy="48" r="22" stroke="#4338ca" strokeWidth="1.6" strokeDasharray="4 4" />
+          <line x1="22" y1="48" x2="74" y2="48" stroke="#312e81" strokeWidth="1.4" strokeDasharray="4 4" />
+          <path d="M44 42 L52 48 L44 54" stroke="#4338ca" strokeWidth="1.8" />
+          <circle cx="38" cy="48" r="3" fill="#312e81" />
+          <circle cx="58" cy="48" r="3.5" fill="#4338ca" />
+          <circle cx="48" cy="29" r="2.2" fill="#4338ca" />
+          <circle cx="48" cy="67" r="2.2" fill="#312e81" />
         </>
       )}
 
@@ -1163,21 +1163,21 @@ export function TrustGlyph({ kind, className }: TrustGlyphProps) {
         <>
           <polygon
             points="48,14 80,34 80,62 48,82 16,62 16,34"
-            stroke="#003459"
+            stroke="#312e81"
             strokeWidth="1.6"
             strokeDasharray="4 4"
           />
           <polygon
             points="48,26 68,48 48,70 28,48"
-            stroke="#00a8e8"
+            stroke="#4338ca"
             strokeWidth="1.6"
             strokeDasharray="4 4"
           />
-          <line x1="16" y1="34" x2="80" y2="62" stroke="#003459" strokeWidth="1.2" strokeDasharray="4 4" />
-          <line x1="80" y1="34" x2="16" y2="62" stroke="#003459" strokeWidth="1.2" strokeDasharray="4 4" />
-          <circle cx="48" cy="48" r="5" fill="#ffffff" stroke="#00a8e8" strokeWidth="2" />
-          <circle cx="48" cy="14" r="2.5" fill="#00a8e8" />
-          <circle cx="48" cy="82" r="2.5" fill="#003459" />
+          <line x1="16" y1="34" x2="80" y2="62" stroke="#312e81" strokeWidth="1.2" strokeDasharray="4 4" />
+          <line x1="80" y1="34" x2="16" y2="62" stroke="#312e81" strokeWidth="1.2" strokeDasharray="4 4" />
+          <circle cx="48" cy="48" r="5" fill="#ffffff" stroke="#4338ca" strokeWidth="2" />
+          <circle cx="48" cy="14" r="2.5" fill="#4338ca" />
+          <circle cx="48" cy="82" r="2.5" fill="#312e81" />
         </>
       )}
 
@@ -1185,19 +1185,19 @@ export function TrustGlyph({ kind, className }: TrustGlyphProps) {
         <>
           <path
             d="M48 14 L76 26 V49 C76 66 64 78 48 84 C32 78 20 66 20 49 V26 Z"
-            stroke="#003459"
+            stroke="#312e81"
             strokeWidth="1.6"
             strokeDasharray="4 4"
           />
           <path
             d="M48 24 L66 32 V49 C66 60 58 69 48 73 C38 69 30 60 30 49 V32 Z"
-            stroke="#00a8e8"
+            stroke="#4338ca"
             strokeWidth="1.5"
             strokeDasharray="4 4"
           />
-          <line x1="36" y1="38" x2="60" y2="62" stroke="#003459" strokeWidth="1.6" strokeDasharray="4 4" />
-          <line x1="60" y1="38" x2="36" y2="62" stroke="#00a8e8" strokeWidth="1.6" />
-          <circle cx="48" cy="48" r="3" fill="#00a8e8" />
+          <line x1="36" y1="38" x2="60" y2="62" stroke="#312e81" strokeWidth="1.6" strokeDasharray="4 4" />
+          <line x1="60" y1="38" x2="36" y2="62" stroke="#4338ca" strokeWidth="1.6" />
+          <circle cx="48" cy="48" r="3" fill="#4338ca" />
         </>
       )}
     </svg>
@@ -1244,7 +1244,7 @@ export function CtaPerspectiveSvg({ className }: VisualClassProps = {}) {
           {/* Outer isometric receding frame */}
           <polygon
             points="40,260 220,24 980,24 1160,260"
-            stroke="#007ea7"
+            stroke="#4f46e5"
             strokeOpacity="0.45"
             strokeWidth="1.4"
             strokeDasharray="6 6"
@@ -1253,7 +1253,7 @@ export function CtaPerspectiveSvg({ className }: VisualClassProps = {}) {
           {/* Inner receding plane */}
           <polygon
             points="160,260 300,58 900,58 1040,260"
-            stroke="#00a8e8"
+            stroke="#4338ca"
             strokeOpacity="0.55"
             strokeWidth="1.3"
             strokeDasharray="5 5"
@@ -1266,16 +1266,16 @@ export function CtaPerspectiveSvg({ className }: VisualClassProps = {}) {
             y="92"
             width="440"
             height="140"
-            stroke="#003459"
+            stroke="#312e81"
             strokeOpacity="0.32"
             strokeWidth="1.2"
             strokeDasharray="4 6"
           />
           {/* Perspective grid convergence lines */}
-          <line x1="220" y1="24" x2="380" y2="92" stroke="#007ea7" strokeOpacity="0.35" strokeDasharray="4 4" />
-          <line x1="980" y1="24" x2="820" y2="92" stroke="#007ea7" strokeOpacity="0.35" strokeDasharray="4 4" />
-          <line x1="600" y1="0" x2="600" y2="280" stroke="#00a8e8" strokeOpacity="0.22" strokeDasharray="4 6" />
-          <line x1="0" y1="160" x2="1200" y2="160" stroke="#007ea7" strokeOpacity="0.2" strokeDasharray="4 6" />
+          <line x1="220" y1="24" x2="380" y2="92" stroke="#4f46e5" strokeOpacity="0.35" strokeDasharray="4 4" />
+          <line x1="980" y1="24" x2="820" y2="92" stroke="#4f46e5" strokeOpacity="0.35" strokeDasharray="4 4" />
+          <line x1="600" y1="0" x2="600" y2="280" stroke="#4338ca" strokeOpacity="0.22" strokeDasharray="4 6" />
+          <line x1="0" y1="160" x2="1200" y2="160" stroke="#4f46e5" strokeOpacity="0.2" strokeDasharray="4 6" />
         </g>
       </svg>
     </div>
@@ -1324,7 +1324,7 @@ export function FooterDottedWordmark({ className }: VisualClassProps = {}) {
             y1="142"
             x2="1172"
             y2="142"
-            stroke="#007ea7"
+            stroke="#4f46e5"
             strokeOpacity="0.25"
             strokeWidth="1"
             strokeDasharray="2 6"
@@ -1336,7 +1336,7 @@ export function FooterDottedWordmark({ className }: VisualClassProps = {}) {
             y="132"
             textAnchor="middle"
             fill="none"
-            stroke="#007ea7"
+            stroke="#4f46e5"
             strokeOpacity="0.68"
             strokeWidth="1.45"
             strokeDasharray="1 2.2"
@@ -1354,7 +1354,7 @@ export function FooterDottedWordmark({ className }: VisualClassProps = {}) {
             y="130.5"
             textAnchor="middle"
             fill="none"
-            stroke="#00a8e8"
+            stroke="#4338ca"
             strokeOpacity="0.82"
             strokeWidth="1.05"
             strokeDasharray="1 2.2"
@@ -1374,7 +1374,7 @@ export function FooterDottedWordmark({ className }: VisualClassProps = {}) {
             y="133.5"
             textAnchor="middle"
             fill="none"
-            stroke="#00a8e8"
+            stroke="#4338ca"
             strokeOpacity="0.26"
             strokeWidth="0.7"
             strokeDasharray="1 2.2"

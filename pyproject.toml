@@ -44,7 +44,10 @@ packages = [
     "memorymesh.core",
     "memorymesh.eval",
     "memorymesh.harness",
+    "memorymesh.integrations",
+    "memorymesh.integrations.skill",
     "memorymesh.mcp_server",
+    "memorymesh.routes",
     "memorymesh.scan",
     "memorymesh.scan.scanners",
     "memorymesh.search",
@@ -55,7 +58,8 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-memorymesh = ["config/*.yaml", "capture/snippets/*.md", "web_static/**"]
+memorymesh = ["config/*.yaml", "capture/snippets/*.md", "integrations/skill/*.md", "web_static/**"]
+"memorymesh.integrations.skill" = ["*.md"]
 "memorymesh.web_static" = ["*"]
 "memorymesh.web_static.assets" = ["*"]
 

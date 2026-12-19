@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from memorymesh.core.events import ensure_utc
+from memorymesh.core.retrieval import is_fact_expired
 from memorymesh.scope import parse_subject
 
 
@@ -41,7 +42,7 @@ def _norm_key(s: str) -> str:
 
 def _fact_valid_at(fact: dict[str, Any], as_of: datetime | None) -> bool:
     if as_of is None:
-        return fact.get("status") in {"ACTIVE", "DISPUTED"}
+        return fact.get("status") in {"ACTIVE", "DISPUTED"} and not is_fact_expired(fact)
     if fact.get("status") in {"RETRACTED", "REJECTED", "CONJECTURE", "PROPOSAL", "QUARANTINED"}:
         return False
     vf_raw = fact.get("valid_from")
@@ -103,7 +104,6 @@ def _build_hop_adjacency(
         if target_eid is None:
             target_eid = norm_to_entity.get(val_norm)
         tgt = target_eid if target_eid else f"val:{val}"
-        quote = resolve_quote(f) if resolve_quote else str(f.get("quote") or "")
         edge = {
             "fact_id": str(f["fact_id"]),
             "from": src,
@@ -113,7 +113,7 @@ def _build_hop_adjacency(
             "value": val,
             "status": str(f["status"]),
             "valid_from": f.get("valid_from"),
-            "quote": quote,
+            "quote": "",
         }
         fwd.setdefault(src, []).append(edge)
         rev.setdefault(tgt, []).append(edge)
@@ -166,8 +166,15 @@ def traverse_memory_graph(
     t_pred_norm = target_predicate.lower().strip() if target_predicate else None
     t_val_norm = _norm_key(target_value) if target_value else None
 
+    max_popped = 5000
+    max_queue = 10000
+    popped = 0
+
     while queue:
+        if popped >= max_popped:
+            break
         curr, trail, visited = queue.popleft()
+        popped += 1
         if len(trail) >= max_hops:
             continue
 
@@ -216,14 +223,33 @@ def traverse_memory_graph(
                 )
 
             # Continue exploring if next_node is an entity node
-            if direction == "reverse" or edge["to_is_entity"]:
+            if (direction == "reverse" or edge["to_is_entity"]) and len(queue) < max_queue:
                 queue.append((next_node, new_trail, visited | {next_node}))
 
     # Deduplicate by summary and sort shortest-hop first
     dedup: dict[str, dict[str, Any]] = {}
     for p in sorted(paths, key=lambda x: (x["hops"], x["summary"])):
         dedup.setdefault(p["summary"], p)
-    return list(dedup.values())[:20]
+    final_paths = list(dedup.values())[:20]
+
+    # Lazily resolve quotes only for edges present in the final returned paths
+    facts_by_id = {str(f["fact_id"]): f for f in facts}
+    quote_cache: dict[str, str] = {}
+    for p in final_paths:
+        for e in p["path"]:
+            fid = e["fact_id"]
+            if fid not in quote_cache:
+                raw_fact = facts_by_id.get(fid)
+                if raw_fact is not None:
+                    quote_cache[fid] = (
+                        resolve_quote(raw_fact)
+                        if resolve_quote is not None
+                        else str(raw_fact.get("quote") or "")
+                    )
+                else:
+                    quote_cache[fid] = str(e.get("quote") or "")
+            e["quote"] = quote_cache[fid]
+    return final_paths
 
 
 def answer_multihop_question(

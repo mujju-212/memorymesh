@@ -12,6 +12,16 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from memorymesh.codegraph.model import ClaimRef, CodeEdge, CodeNode, ImpactReport
+from memorymesh.codegraph.polyglot import (
+    extract_go_imports,
+    extract_js_imports,
+    extract_rust_targets,
+    is_polyglot_test_file,
+    load_go_modules,
+    load_ts_path_aliases,
+    resolve_go_targets,
+    resolve_js_target,
+)
 from memorymesh.codegraph.python_ast import FileParseResult, parse_python_file, resolve_import_edges
 from memorymesh.scan.walker import SkipFile, list_project_files, read_file
 from memorymesh.workspace import DEFAULT_IGNORE
@@ -46,6 +56,13 @@ CREATE TABLE IF NOT EXISTS ws_claim_refs (
     PRIMARY KEY (project_id, fact_id, node_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ws_claim_refs_node ON ws_claim_refs(project_id, node_id);
+
+CREATE TABLE IF NOT EXISTS ws_cg_file_hashes (
+    project_id TEXT NOT NULL REFERENCES ws_projects(project_id) ON DELETE CASCADE,
+    relpath    TEXT NOT NULL,
+    sha256     TEXT NOT NULL,
+    PRIMARY KEY (project_id, relpath)
+);
 """
 
 
@@ -171,6 +188,10 @@ def _index_polyglot_files(
         ".tsx": "typescript",
         ".js": "javascript",
         ".jsx": "javascript",
+        ".mts": "typescript",
+        ".cts": "typescript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
         ".go": "go",
         ".rs": "rust",
         ".java": "java",
@@ -182,6 +203,13 @@ def _index_polyglot_files(
         ".pdf": "pdf",
     }
     rel_set = set(relpaths)
+    ts_configs = load_ts_path_aliases(root, relpaths)
+    go_modules = load_go_modules(root, relpaths)
+    go_files_by_dir: dict[str, list[str]] = {}
+    for r in relpaths:
+        if r.endswith(".go") and not r.endswith("_test.go"):
+            d = "" if "/" not in r else r.rsplit("/", 1)[0]
+            go_files_by_dir.setdefault(d, []).append(r)
     nodes: list[CodeNode] = []
     edges: list[CodeEdge] = []
 
@@ -244,32 +272,40 @@ def _index_polyglot_files(
                 _add_sym("function", m.group(1))
             for m in _JS_METHOD_RE.finditer(content):
                 _add_sym("function", m.group(1))
-            for m in _JS_IMPORT_RE.finditer(content):
-                raw_target = m.group(1)
-                cand_base = (base_dir / raw_target).as_posix()
-                norm_parts: list[str] = []
-                for part in cand_base.split("/"):
-                    if part in {"", "."}:
-                        continue
-                    if part == ".." and norm_parts:
-                        norm_parts.pop()
-                    else:
-                        norm_parts.append(part)
-                norm = "/".join(norm_parts)
-                for trial in (norm, f"{norm}.ts", f"{norm}.tsx", f"{norm}.js", f"{norm}.jsx", f"{norm}/index.ts", f"{norm}/index.tsx", f"{norm}/index.js"):
-                    if trial in rel_set:
-                        edges.append(CodeEdge(project_id, fnid, f"file:{trial}", "imports"))
-                        break
+            is_test = is_polyglot_test_file(rel, lang)
+            for spec in extract_js_imports(content):
+                hit = resolve_js_target(rel, spec, rel_set, ts_configs)
+                if hit and hit != rel:
+                    edges.append(CodeEdge(project_id, fnid, f"file:{hit}", "imports"))
+                    if is_test:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{hit}", "tests"))
         elif lang == "go":
             for m in _GO_TYPE_RE.finditer(content):
                 _add_sym("class", m.group(1))
             for m in _GO_FUNC_RE.finditer(content):
                 _add_sym("function", m.group(1))
+            is_test = is_polyglot_test_file(rel, lang)
+            for spec in extract_go_imports(content):
+                for tgt in resolve_go_targets(spec, go_modules, go_files_by_dir):
+                    if tgt != rel:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "imports"))
+                        if is_test:
+                            edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "tests"))
+            if is_test:
+                pkg_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
+                for peer in go_files_by_dir.get(pkg_dir, []):
+                    if peer != rel:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{peer}", "tests"))
         elif lang == "rust":
             for m in _RUST_TYPE_RE.finditer(content):
                 _add_sym("class", m.group(1))
             for m in _RUST_FN_RE.finditer(content):
                 _add_sym("function", m.group(1))
+            is_test = is_polyglot_test_file(rel, lang)
+            for tgt in extract_rust_targets(rel, content, rel_set):
+                edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "imports"))
+                if is_test:
+                    edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "tests"))
         elif lang == "java":
             for m in _JAVA_CLASS_RE.finditer(content):
                 _add_sym("class", m.group(1))
@@ -305,10 +341,20 @@ class CodeGraphStore:
                 conn.execute("DELETE FROM ws_claim_refs WHERE project_id=?", (project_id,))
                 conn.execute("DELETE FROM ws_code_edges WHERE project_id=?", (project_id,))
                 conn.execute("DELETE FROM ws_code_nodes WHERE project_id=?", (project_id,))
+                conn.execute("DELETE FROM ws_cg_file_hashes WHERE project_id=?", (project_id,))
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
+
+    def _compute_file_sha(self, root: Path, rel: str) -> str | None:
+        try:
+            if rel.lower().endswith(".pdf"):
+                return hashlib.sha256((root / rel).read_bytes()).hexdigest()
+            data, _ = read_file(root, rel)
+            return hashlib.sha256(data).hexdigest()
+        except (SkipFile, OSError):
+            return None
 
     def build_project(
         self,
@@ -318,21 +364,177 @@ class CodeGraphStore:
         *,
         full_rebuild: bool = False,
     ) -> dict[str, int]:
-        """Build or rebuild the Python AST graph for a project."""
-        del full_rebuild  # derived tables are rebuilt cleanly from AST parse
+        """Build or incrementally rebuild the Python AST & polyglot code graph for a project."""
+        from datetime import datetime, timezone
+        from memorymesh.registry import ProjectRegistry
+
+        _POLY_EXTS = {
+            ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
+            ".go", ".rs", ".java", ".c", ".cpp", ".h", ".sql", ".md", ".pdf",
+        }
         root = Path(project_dir).resolve()
         all_rel_files = list_project_files(root, ignore)
-        py_files = [p for p in all_rel_files if p.endswith(".py")]
+        tracked_files = [
+            p for p in all_rel_files
+            if p.endswith(".py") or Path(p).suffix.lower() in _POLY_EXTS
+        ]
 
-        parsed: list[FileParseResult] = []
+        prior_hashes: dict[str, str] = {}
+        if not full_rebuild:
+            with _connect(self.db_path) as conn:
+                rows = conn.execute(
+                    "SELECT relpath, sha256 FROM ws_cg_file_hashes WHERE project_id=?",
+                    (project_id,),
+                ).fetchall()
+                prior_hashes = {str(r["relpath"]): str(r["sha256"]) for r in rows}
+
+        do_full = full_rebuild or not prior_hashes
+
+        current_hashes: dict[str, str] = {}
         skipped = 0
+        for rel in tracked_files:
+            sha = self._compute_file_sha(root, rel)
+            if sha is None:
+                skipped += 1
+                continue
+            current_hashes[rel] = sha
+
+        if not do_full:
+            deleted_files = sorted(set(prior_hashes) - set(current_hashes))
+            changed_files = sorted(
+                r for r, sha in current_hashes.items() if prior_hashes.get(r) != sha
+            )
+            unchanged_count = len(current_hashes) - len(changed_files)
+            if not deleted_files and not changed_files:
+                with _connect(self.db_path) as conn:
+                    node_cnt = conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=?", (project_id,)
+                    ).fetchone()[0]
+                    edge_cnt = conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_edges WHERE project_id=?", (project_id,)
+                    ).fetchone()[0]
+                return {
+                    "files_parsed": 0,
+                    "files_skipped": skipped,
+                    "files_unchanged": unchanged_count,
+                    "files_deleted": 0,
+                    "nodes": int(node_cnt),
+                    "edges": int(edge_cnt),
+                }
+
+            changed_set = set(changed_files)
+            stale_paths = set(deleted_files) | changed_set
+            changed_py = [r for r in changed_files if r.endswith(".py")]
+            parsed: list[FileParseResult] = []
+            for rel in changed_py:
+                try:
+                    data, text = read_file(root, rel)
+                except SkipFile:
+                    skipped += 1
+                    continue
+                sha = current_hashes.get(rel) or hashlib.sha256(data).hexdigest()
+                res = parse_python_file(project_id, rel, text, sha)
+                if res is None:
+                    skipped += 1
+                    continue
+                parsed.append(res)
+
+            new_nodes: list[CodeNode] = []
+            new_edges: list[CodeEdge] = []
+            for pf in parsed:
+                new_nodes.extend(pf.nodes)
+                new_edges.extend(pf.local_edges)
+
+            if parsed:
+                pkg_prefix = _detect_package_prefix(root)
+                src_roots = _detect_source_roots(root, all_rel_files)
+                new_edges.extend(
+                    resolve_import_edges(project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots)
+                )
+
+            changed_poly = [r for r in changed_files if not r.endswith(".py")]
+            if changed_poly:
+                poly_nodes, poly_edges = _index_polyglot_files(project_id, root, changed_poly)
+                new_nodes.extend(poly_nodes)
+                new_edges.extend(poly_edges)
+
+            with _connect(self.db_path) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for rel in stale_paths:
+                        old_nids = [
+                            str(r["node_id"])
+                            for r in conn.execute(
+                                "SELECT node_id FROM ws_code_nodes WHERE project_id=? AND path=?",
+                                (project_id, rel),
+                            ).fetchall()
+                        ]
+                        if old_nids:
+                            ph = ",".join("?" for _ in old_nids)
+                            conn.execute(
+                                f"DELETE FROM ws_code_edges WHERE project_id=? AND src IN ({ph})",
+                                (project_id, *old_nids),
+                            )
+                            if rel in deleted_files:
+                                conn.execute(
+                                    f"DELETE FROM ws_code_edges WHERE project_id=? AND dst IN ({ph})",
+                                    (project_id, *old_nids),
+                                )
+                                conn.execute(
+                                    f"DELETE FROM ws_claim_refs WHERE project_id=? AND node_id IN ({ph})",
+                                    (project_id, *old_nids),
+                                )
+                        conn.execute(
+                            "DELETE FROM ws_code_nodes WHERE project_id=? AND path=?",
+                            (project_id, rel),
+                        )
+                    for rel in deleted_files:
+                        conn.execute(
+                            "DELETE FROM ws_cg_file_hashes WHERE project_id=? AND relpath=?",
+                            (project_id, rel),
+                        )
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO ws_code_nodes(project_id,node_id,kind,path,name,sha,lang) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        [(n.project_id, n.node_id, n.kind, n.path, n.name, n.sha, n.lang) for n in new_nodes],
+                    )
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO ws_code_edges(project_id,src,dst,kind) VALUES(?,?,?,?)",
+                        [(e.project_id, e.src, e.dst, e.kind) for e in new_edges],
+                    )
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO ws_cg_file_hashes(project_id,relpath,sha256) VALUES(?,?,?)",
+                        [(project_id, rel, current_hashes[rel]) for rel in changed_files if rel in current_hashes],
+                    )
+                    node_cnt = conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=?", (project_id,)
+                    ).fetchone()[0]
+                    edge_cnt = conn.execute(
+                        "SELECT COUNT(*) FROM ws_code_edges WHERE project_id=?", (project_id,)
+                    ).fetchone()[0]
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+
+            return {
+                "files_parsed": len(parsed) + len(changed_poly),
+                "files_skipped": skipped,
+                "files_unchanged": unchanged_count,
+                "files_deleted": len(deleted_files),
+                "nodes": int(node_cnt),
+                "edges": int(edge_cnt),
+            }
+
+        # Full rebuild path
+        py_files = [p for p in all_rel_files if p.endswith(".py")]
+        parsed = []
         for rel in py_files:
             try:
                 data, text = read_file(root, rel)
             except SkipFile:
-                skipped += 1
                 continue
-            sha = hashlib.sha256(data).hexdigest()
+            sha = current_hashes.get(rel) or hashlib.sha256(data).hexdigest()
             res = parse_python_file(project_id, rel, text, sha)
             if res is None:
                 skipped += 1
@@ -351,9 +553,6 @@ class CodeGraphStore:
         all_nodes.extend(poly_nodes)
         all_edges.extend(poly_edges)
 
-        from datetime import datetime, timezone
-        from memorymesh.registry import ProjectRegistry
-
         ProjectRegistry(self.db_path)
         now_iso = datetime.now(timezone.utc).isoformat()
         rel_val = str(root)
@@ -364,7 +563,6 @@ class CodeGraphStore:
                     "SELECT 1 FROM ws_projects WHERE project_id=?", (project_id,)
                 ).fetchone()
                 if existing_proj is None:
-                    # Avoid UNIQUE(rel_path) collision if another project registered the same path
                     path_taken = conn.execute(
                         "SELECT 1 FROM ws_projects WHERE rel_path=?", (rel_val,)
                     ).fetchone()
@@ -376,6 +574,7 @@ class CodeGraphStore:
                     )
                 conn.execute("DELETE FROM ws_code_edges WHERE project_id=?", (project_id,))
                 conn.execute("DELETE FROM ws_code_nodes WHERE project_id=?", (project_id,))
+                conn.execute("DELETE FROM ws_cg_file_hashes WHERE project_id=?", (project_id,))
                 conn.executemany(
                     "INSERT OR REPLACE INTO ws_code_nodes(project_id,node_id,kind,path,name,sha,lang) "
                     "VALUES(?,?,?,?,?,?,?)",
@@ -385,6 +584,10 @@ class CodeGraphStore:
                     "INSERT OR IGNORE INTO ws_code_edges(project_id,src,dst,kind) VALUES(?,?,?,?)",
                     [(e.project_id, e.src, e.dst, e.kind) for e in all_edges],
                 )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO ws_cg_file_hashes(project_id,relpath,sha256) VALUES(?,?,?)",
+                    [(project_id, rel, sha) for rel, sha in current_hashes.items()],
+                )
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -393,12 +596,14 @@ class CodeGraphStore:
         return {
             "files_parsed": len(parsed),
             "files_skipped": skipped,
+            "files_unchanged": 0,
+            "files_deleted": 0,
             "nodes": len(all_nodes),
             "edges": len(all_edges),
         }
 
     def link_claims(self, project_id: str, facts: Iterable[dict]) -> int:
-        """Link MemoryMesh facts to code nodes when subject/value/quote references a file, module, or class."""
+        """Link MemoryMesh facts to code nodes in O(F + N) using an inverted token/path/module index."""
         with _connect(self.db_path) as conn:
             node_rows = conn.execute(
                 "SELECT node_id, kind, path, name FROM ws_code_nodes "
@@ -410,44 +615,43 @@ class CodeGraphStore:
         seen: set[tuple[str, str]] = set()
         prefix = f"project:{project_id}/"
 
-        # Precompute boundary-anchored path, module, and class regexes per node
-        prepared_nodes: list[tuple[str, str, list[re.Pattern[str]], list[re.Pattern[str]], re.Pattern[str] | None]] = []
+        # Build inverted maps once: variant -> list[node_id]
+        path_index: dict[str, list[str]] = {}
+        mod_index: dict[str, list[str]] = {}
+        class_index: dict[str, list[str]] = {}
+
         for nr in node_rows:
             nid = str(nr["node_id"])
             kind = str(nr["kind"])
-            path_l = str(nr["path"]).lower()
+            path_l = str(nr["path"]).lower().replace("\\", "/")
             name_l = str(nr["name"]).lower()
-            path_patterns: list[re.Pattern[str]] = []
             if kind == "file" and path_l:
-                path_variants = [path_l]
+                path_index.setdefault(path_l, []).append(nid)
                 if "/" in path_l:
-                    # e.g. backend/app/models/ai_documents.py -> also match app/models/ai_documents.py
                     parts = path_l.split("/")
                     for i in range(1, len(parts) - 1):
                         sub_p = "/".join(parts[i:])
                         if len(sub_p) >= 8:
-                            path_variants.append(sub_p)
-                path_patterns = [
-                    re.compile(rf"(?<![a-z0-9_./-])(?:\./)?{re.escape(pv)}(?![a-z0-9_/-]|\.[a-z0-9_])")
-                    for pv in path_variants
-                ]
-            mod_patterns: list[re.Pattern[str]] = []
-            if kind == "module" and name_l:
-                mod_variants = [name_l]
+                            path_index.setdefault(sub_p, []).append(nid)
+            elif kind == "module" and name_l:
+                if len(name_l) >= 4:
+                    mod_index.setdefault(name_l, []).append(nid)
                 mparts = name_l.split(".")
                 for i in range(1, len(mparts)):
                     sub_m = ".".join(mparts[i:])
                     if len(sub_m) >= 5 and "." in sub_m:
-                        mod_variants.append(sub_m)
-                mod_patterns = [
-                    re.compile(rf"(?<![a-z0-9_.]){re.escape(mv)}(?![a-z0-9_])")
-                    for mv in mod_variants
-                    if len(mv) >= 4
-                ]
-            class_pattern: re.Pattern[str] | None = None
-            if kind == "class" and len(name_l) >= 4:
-                class_pattern = re.compile(rf"\b{re.escape(name_l)}\b")
-            prepared_nodes.append((nid, kind, path_patterns, mod_patterns, class_pattern))
+                        mod_index.setdefault(sub_m, []).append(nid)
+            elif kind == "class" and len(name_l) >= 4:
+                class_index.setdefault(name_l, []).append(nid)
+
+        _PATH_TOK_RE = re.compile(r"(?:\./)?[a-z0-9_./-]+\.[a-z0-9_]+")
+        _MOD_TOK_RE = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)+")
+        _WORD_TOK_RE = re.compile(r"[a-z0-9_]{4,}")
+
+        def _add_ref(fid: str, nid: str, reason: str) -> None:
+            if (fid, nid) not in seen:
+                seen.add((fid, nid))
+                refs.append(ClaimRef(project_id, fid, nid, reason))
 
         for f in facts:
             ent = str(f.get("entity_id") or f.get("entity") or "")
@@ -457,18 +661,27 @@ class CodeGraphStore:
             if not fid:
                 continue
             local_ent = ent[len(prefix) :] if ent.startswith(prefix) else ("" if ent == f"project:{project_id}" else ent)
-            hay = f"{local_ent} {f.get('value', '')} {f.get('quote', '')}".lower()
-            for nid, kind, path_patterns, mod_patterns, class_pattern in prepared_nodes:
-                matched_reason: str | None = None
-                if path_patterns and any(pat.search(hay) for pat in path_patterns):
-                    matched_reason = "path_match"
-                elif mod_patterns and any(pat.search(hay) for pat in mod_patterns):
-                    matched_reason = "module_match"
-                elif class_pattern is not None and class_pattern.search(hay):
-                    matched_reason = "symbol_match"
-                if matched_reason and (fid, nid) not in seen:
-                    seen.add((fid, nid))
-                    refs.append(ClaimRef(project_id, fid, nid, matched_reason))
+            hay = f"{local_ent} {f.get('value', '')} {f.get('quote', '')}".lower().replace("\\", "/")
+
+            for tok in _PATH_TOK_RE.findall(hay):
+                norm = tok.lstrip("./").rstrip(".,:;)")
+                if norm in path_index:
+                    for nid in path_index[norm]:
+                        _add_ref(fid, nid, "path_match")
+
+            for tok in _MOD_TOK_RE.findall(hay):
+                norm = tok.strip(".")
+                if norm in mod_index:
+                    for nid in mod_index[norm]:
+                        _add_ref(fid, nid, "module_match")
+
+            for tok in _WORD_TOK_RE.findall(hay):
+                if tok in mod_index:
+                    for nid in mod_index[tok]:
+                        _add_ref(fid, nid, "module_match")
+                if tok in class_index:
+                    for nid in class_index[tok]:
+                        _add_ref(fid, nid, "symbol_match")
 
         with _connect(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")

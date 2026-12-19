@@ -27,14 +27,14 @@ Visualizes both memory entities and polyglot code nodes with Louvain community c
 ---
 
 ## 3. 3-Column Auto-Generated Knowledge Wiki
-Automatically synthesizes a living Wiki page for every entity and code subsystem—grouping **Living Narrative Overview**, **Open Conflicting Claims**, **Verified Beliefs**, **Key Symbols**, **Source Files**, and a right-hand **On This Page** table of contents with zero extra LLM API cost.
+Automatically synthesizes a living Wiki page for every entity and code subsystem—grouping **Living Narrative Overview**, **Open Conflicting Claims**, **Verified Beliefs**, **Key Symbols**, **Source Files**, and a right-hand **On This Page** table of contents with zero extra LLM API cost. Projects can also maintain a distilled **`SUMMARY.md`** briefing refreshed alongside wiki exports.
 
 ![3-Column Knowledge Wiki](assets/screenshots/knowledge-wiki.png)
 
 ---
 
 ## 4. Memory Vault & Bi-Temporal Time Travel
-- **Memory Vault:** Search and filter every fact by entity, predicate, status, or quote; use **Remember** / **Ingest** / **Connect Repo** modals; click **Explain** for the full JSON audit trail or **Forget** to retract and GDPR-tombstone an episode.
+- **Memory Vault:** Search and filter every fact by entity, predicate, status, or quote; use **Remember** (supporting optional `ttl_days` expiration) / **Ingest** / **Connect Repo** modals; click **Explain** for the full JSON audit trail, **Retract Claim** (`retract_claim`) to withdraw a single claim without tombstoning unrelated facts in the same episode, or **Forget** to retract and GDPR-tombstone an entire episode.
 - **Time Travel:** Replay the exact belief state at any `as_of` (world validity) or `known_at` (system knowledge) timestamp, or click **Compute Diff** to inspect every belief added, superseded, cascade-invalidated, or disputed between two dates.
 
 ![Memory Vault](assets/screenshots/memory-vault.png)

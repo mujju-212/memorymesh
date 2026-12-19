@@ -35,6 +35,27 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
   const [loadingVerify, setLoadingVerify] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [doctorReport, setDoctorReport] = useState<{
+    ok: boolean;
+    status: string;
+    summary: string;
+    checks: Array<{ name: string; status: string; summary: string; hint?: string | null }>;
+  } | null>(null);
+  const [pruneResult, setPruneResult] = useState<{
+    dry_run: boolean;
+    checked: number;
+    expired_count: number;
+    pruned_count: number;
+    expired: Array<{
+      fact_id?: string | null;
+      entity_id?: string | null;
+      predicate?: string | null;
+      value?: string | null;
+      expires_at?: string | null;
+    }>;
+  } | null>(null);
+  const [summaryMd, setSummaryMd] = useState<string | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
 
   const load = () => {
     setErr(null);
@@ -72,6 +93,49 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
       setErr(String(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const runDoctor = async () => {
+    setDiagBusy(true);
+    setErr(null);
+    try {
+      const res = await api.doctor();
+      setDoctorReport(res);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const runPrune = async (dryRun: boolean) => {
+    setDiagBusy(true);
+    setErr(null);
+    try {
+      const res = await api.prune(dryRun);
+      setPruneResult(res);
+      if (!dryRun && res.pruned_count > 0) {
+        setStatusMsg(`Pruned ${res.pruned_count} expired fact(s).`);
+        onMutated();
+      }
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const loadSummary = async () => {
+    setDiagBusy(true);
+    setErr(null);
+    try {
+      const res = await api.summary(project);
+      setSummaryMd(res.markdown);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setDiagBusy(false);
     }
   };
 
@@ -203,6 +267,106 @@ export function VerifyDisputesView({ mode, project, editMode, refreshKey, onMuta
             )}
           </>
         )}
+
+        <div className="bracket-card corner-marks" style={{ padding: 16, marginTop: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+            <div>
+              <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--deep-space-blue)" }}>
+                DIAGNOSTICS &amp; MAINTENANCE
+              </div>
+              <p style={{ margin: "2px 0 0", fontSize: 12.5, color: "var(--text-secondary)" }}>
+                Run workspace health checks, preview or prune expired TTL facts, and inspect the live <code>SUMMARY.md</code> snapshot.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" className="btn" disabled={diagBusy} onClick={runDoctor}>
+                Run Doctor
+              </button>
+              <button type="button" className="btn" disabled={diagBusy} onClick={() => runPrune(true)}>
+                Preview Prune (Dry-Run)
+              </button>
+              <button type="button" className="btn btn-primary" disabled={!editMode || diagBusy} onClick={() => runPrune(false)}>
+                Prune Expired
+              </button>
+              <button type="button" className="btn" disabled={diagBusy} onClick={loadSummary}>
+                View Summary (SUMMARY.md)
+              </button>
+            </div>
+          </div>
+
+          {doctorReport && (
+            <div style={{ marginTop: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                <span className={`pill-badge ${doctorReport.status === "fail" ? "pill-REJECTED" : doctorReport.status === "warn" ? "pill-DISPUTED" : "pill-ACTIVE"}`}>
+                  doctor: {doctorReport.status}
+                </span>
+                <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {doctorReport.summary}
+                </span>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {doctorReport.checks.map((chk) => (
+                  <div key={chk.name} className="bracket-card" style={{ padding: "8px 10px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                    <div>
+                      <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{chk.name}</span>
+                      <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>{chk.summary}</div>
+                      {chk.hint && (
+                        <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                          hint: {chk.hint}
+                        </div>
+                      )}
+                    </div>
+                    <span className={`pill-badge ${chk.status === "fail" ? "pill-REJECTED" : chk.status === "warn" ? "pill-DISPUTED" : "pill-ACTIVE"}`}>
+                      {chk.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {pruneResult && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+                <span className={`pill-badge ${pruneResult.dry_run ? "pill-neutral" : "pill-ACTIVE"}`}>
+                  {pruneResult.dry_run ? "Dry-Run Preview" : "Prune Completed"}
+                </span>
+                <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  checked={pruneResult.checked} · expired={pruneResult.expired_count} · pruned={pruneResult.pruned_count}
+                </span>
+              </div>
+              {pruneResult.expired.length > 0 && (
+                <div className="quote-box mono" style={{ fontSize: 11.5 }}>
+                  {pruneResult.expired.map((item, idx) => (
+                    <div key={item.fact_id || idx}>
+                      {item.entity_id}.{item.predicate} = {item.value} (expires_at={item.expires_at || "unknown"})
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {summaryMd !== null && (
+            <div style={{ marginTop: 12 }}>
+              <div className="mono" style={{ fontSize: 11, marginBottom: 4, color: "var(--text-muted)" }}>
+                SUMMARY.md SNAPSHOT
+              </div>
+              <pre
+                className="quote-box mono"
+                style={{
+                  fontSize: 11.5,
+                  whiteSpace: "pre-wrap",
+                  maxHeight: 280,
+                  overflowY: "auto",
+                  margin: 0,
+                }}
+              >
+                {summaryMd}
+              </pre>
+            </div>
+          )}
+        </div>
       </div>
     );
   }

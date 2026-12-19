@@ -16,7 +16,57 @@ agents:
       - UNVERIFIED_CHAT
       - AGENT_INFERRED
       - EXTERNAL_UNTRUSTED
+  claude-code@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
   codex-cli@laptop:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  codex@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  codex-cli@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  cursor@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  cursor@laptop:
     max_trust: 0.80
     can_resolve: false
     allowed_source_classes:
@@ -36,7 +86,37 @@ agents:
       - UNVERIFIED_CHAT
       - AGENT_INFERRED
       - EXTERNAL_UNTRUSTED
+  gemini-cli@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
   antigravity@laptop:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  antigravity@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  windsurf@local:
     max_trust: 0.80
     can_resolve: false
     allowed_source_classes:

@@ -81,12 +81,12 @@ export function useBlurRevealContainer() {
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
+          if (!entry.isIntersecting && entry.boundingClientRect.top > window.innerHeight) continue;
           entry.target.classList.add("in");
           io.unobserve(entry.target);
         }
       },
-      { threshold: 0.14 }
+      { threshold: 0.04, rootMargin: "0px 0px -20px 0px" }
     );
 
     targets.forEach((t) => io.observe(t));

@@ -186,10 +186,10 @@ export function PlaygroundView({ project }: PlaygroundViewProps) {
         {res && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18 }}>
             {/* MemoryMesh Column */}
-            <section className="bracket-card" style={{ padding: 20, borderColor: "#00a8e8", background: "#ffffff" }}>
+            <section className="bracket-card" style={{ padding: 20, borderColor: "#4338ca", background: "#ffffff" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--deep-space-blue)" }}>
-                  <CheckCircle2 size={18} style={{ color: "#00a8e8" }} /> MemoryMesh (Verified)
+                  <CheckCircle2 size={18} style={{ color: "#4338ca" }} /> MemoryMesh (Verified)
                 </div>
                 <span className="pill-badge pill-ACTIVE">
                   {res.memorymesh.abstain ? "ABSTAINED (DISPUTE)" : "0 stale leaked"}

@@ -279,7 +279,6 @@ predicates:
     cardinality: multi
     type: string
     aliases:
-      - dependency
       - requires_package
   rationale_note:
     cardinality: multi
@@ -287,6 +286,27 @@ predicates:
     aliases:
       - design_note
       - code_note
+  config_constant:
+    cardinality: multi
+    type: string
+    aliases:
+      - constant
+      - config_value
+  config_setting:
+    cardinality: multi
+    type: string
+    aliases:
+      - setting
+      - compiler_version
+  service_image:
+    cardinality: multi
+    type: string
+    aliases:
+      - docker_service_image
+      - container_image
+  base_image:
+    cardinality: multi
+    type: string
 
   # Phase 2 deterministic project scanner predicates
   project_name:
@@ -324,7 +344,6 @@ predicates:
     type: string
     aliases:
       - python_image
-      - base_image
       - docker_container
   exposes_port:
     cardinality: multi
@@ -526,7 +545,6 @@ predicates:
     type: string
     aliases:
       - docker_service
-      - container_image
   security_policy:
     cardinality: multi
     type: string
@@ -554,3 +572,16 @@ predicates:
     aliases:
       - login_flow
       - session_flow
+
+  go_version:
+    cardinality: single
+    type: string
+  go_toolchain:
+    cardinality: single
+    type: string
+  rust_edition:
+    cardinality: single
+    type: string
+  rust_requires:
+    cardinality: single
+    type: string

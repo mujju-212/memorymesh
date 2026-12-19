@@ -17,10 +17,10 @@ interface PositionedNode extends WikiDiagramNode {
 function roleStyles(role: string): { fill: string; stroke: string; badge: string; text: string } {
   switch (role) {
     case "focus":
-      return { fill: "#0c3559", stroke: "#0c3559", badge: "#38bdf8", text: "#ffffff" };
+      return { fill: "#171717", stroke: "#171717", badge: "#818cf8", text: "#ffffff" };
     case "core":
     case "foundation":
-      return { fill: "#e8f4fc", stroke: "#0284c7", badge: "#0284c7", text: "#0c3559" };
+      return { fill: "#eef2ff", stroke: "#4338ca", badge: "#4338ca", text: "#171717" };
     default:
       return { fill: "#f8fafc", stroke: "#64748b", badge: "#475569", text: "#0f172a" };
   }
@@ -135,7 +135,7 @@ export function WikiDiagramSvg({ diagram, onSelectNodeId }: Props) {
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
             </marker>
             <marker id="wiki-arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7" />
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#4338ca" />
             </marker>
           </defs>
 
@@ -169,14 +169,14 @@ export function WikiDiagramSvg({ diagram, onSelectNodeId }: Props) {
                 <path
                   d={d}
                   fill="none"
-                  stroke={isActive ? "#0284c7" : "#94a3b8"}
+                  stroke={isActive ? "#4338ca" : "#94a3b8"}
                   strokeWidth={isActive ? 2.2 : Math.min(2.2, 1 + edge.count * 0.2)}
                   markerEnd={isActive ? "url(#wiki-arrow-active)" : "url(#wiki-arrow)"}
                 />
                 {edge.count > 1 && (
                   <g transform={`translate(${mx}, ${my})`}>
-                    <rect x={-11} y={-8} width={22} height={16} rx={4} fill="#ffffff" stroke={isActive ? "#0284c7" : "#cbd5e1"} />
-                    <text textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={600} fill={isActive ? "#0284c7" : "#475569"}>
+                    <rect x={-11} y={-8} width={22} height={16} rx={4} fill="#ffffff" stroke={isActive ? "#4338ca" : "#cbd5e1"} />
+                    <text textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={600} fill={isActive ? "#4338ca" : "#475569"}>
                       {edge.count}
                     </text>
                   </g>
@@ -207,13 +207,13 @@ export function WikiDiagramSvg({ diagram, onSelectNodeId }: Props) {
                   height={node.h}
                   rx={8}
                   fill={st.fill}
-                  stroke={isHovered ? "#0ea5e9" : st.stroke}
+                  stroke={isHovered ? "#6366f1" : st.stroke}
                   strokeWidth={isHovered ? 2.2 : 1.3}
                 />
                 <text x={11} y={20} fontSize={12} fontWeight={700} fill={st.text} style={{ fontFamily: "ui-monospace, monospace" }}>
                   {shortLabel}
                 </text>
-                <text x={11} y={38} fontSize={10} fill={node.role === "focus" ? "#bae6fd" : "#475569"}>
+                <text x={11} y={38} fontSize={10} fill={node.role === "focus" ? "#c7d2fe" : "#475569"}>
                   {node.files} file{node.files === 1 ? "" : "s"} · {node.symbols} sym
                 </text>
                 <rect x={node.w - 64} y={30} width={54} height={14} rx={3} fill={st.badge} opacity={0.16} />
@@ -224,7 +224,7 @@ export function WikiDiagramSvg({ diagram, onSelectNodeId }: Props) {
                   dominantBaseline="central"
                   fontSize={8.5}
                   fontWeight={700}
-                  fill={node.role === "focus" ? "#bae6fd" : st.badge}
+                  fill={node.role === "focus" ? "#c7d2fe" : st.badge}
                 >
                   {node.role.toUpperCase()}
                 </text>
@@ -237,10 +237,10 @@ export function WikiDiagramSvg({ diagram, onSelectNodeId }: Props) {
       {/* Legend */}
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11, color: "var(--text-muted)" }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 10, height: 10, borderRadius: 2, background: "#0c3559", display: "inline-block" }} /> Focus
+          <span style={{ width: 10, height: 10, borderRadius: 2, background: "#171717", display: "inline-block" }} /> Focus
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <span style={{ width: 10, height: 10, borderRadius: 2, background: "#e8f4fc", border: "1px solid #0284c7", display: "inline-block" }} /> Core / Foundation
+          <span style={{ width: 10, height: 10, borderRadius: 2, background: "#eef2ff", border: "1px solid #4338ca", display: "inline-block" }} /> Core / Foundation
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
           <span style={{ width: 10, height: 10, borderRadius: 2, background: "#f8fafc", border: "1px solid #64748b", display: "inline-block" }} /> Caller / Module

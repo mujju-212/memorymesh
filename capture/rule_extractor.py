@@ -118,6 +118,14 @@ _INCOMPLETE_MARKER_RE = re.compile(
     r"\b(not\s+complete|not\s+completed|haven't\s+completed|in\s+progress|pending|not\s+yet|incomplete)\b",
     re.I,
 )
+_NEGATIVE_CONSTRAINT_RE = re.compile(
+    r"\b(?P<constraint>(?:never\s+use|do\s+not\s+use|don't\s+use|must\s+not\s+use|"
+    r"should\s+not\s+use|we\s+(?:have\s+)?deprecated|deprecated)\s+[^.!?;]+)",
+    re.I,
+)
+_INLINE_SERVICE_RE = re.compile(
+    r"\b(Server\s+[A-Za-z0-9_-]+|srv_[A-Za-z0-9_-]+|db-\d+|api-gateway|[a-z][a-z0-9]*(?:-[a-z0-9]+)+)\b"
+)
 
 # Person / Org / General entity-relation patterns
 _PERSON_WORKS_AT_RE = re.compile(
@@ -443,19 +451,67 @@ def extract_claims_rule_based(
         sent_ctx = _extract_context(sent)
         seen_keys: set[tuple[str, str, str]] = set()
 
-        # 1. Drop prompt injections, questions, hypotheticals, conditionals, negations, unconfirmed rumors, and future statements (PRD §9.4)
+        # 1. Drop prompt injections, questions, hypotheticals, conditionals, and unconfirmed rumors (PRD §9.4)
         if (
             is_suspicious(sent)
             or sent.endswith("?")
             or _HYPOTHETICAL_RE.search(sent)
             or _CONDITIONAL_RE.search(sent)
-            or _NEGATION_RE.search(sent)
             or _RUMOR_RE.search(sent)
-            or _FUTURE_RE.search(sent)
         ):
             continue
 
-        # 2. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
+        # 2. Decisions (checked before negation/future drops so e.g. "decided to migrate..., but not complete yet" is kept)
+        m_dec = _DECISION_RE.search(sent)
+        if m_dec:
+            dec_val = m_dec.group("dec").strip(" .,;")
+            m_inline = _INLINE_SERVICE_RE.search(dec_val) or _INLINE_SERVICE_RE.search(sent)
+            dec_subj = " ".join(m_inline.group(1).split()) if m_inline else active_subject
+            if dec_subj:
+                if _INCOMPLETE_MARKER_RE.search(sent):
+                    dec_val = f"{dec_val} (pending)"
+                _emit(
+                    dec_subj,
+                    "decision",
+                    dec_val,
+                    sent_ctx,
+                    EventType.STATE,
+                    vf,
+                    vf_explicit,
+                    vt,
+                    ExtractionLabel.EXTRACTED,
+                    sent,
+                    seen_keys,
+                )
+                continue
+
+        # 3. Explicit negative architectural constraints / deprecations (e.g. "Never use eval() in payment-service routes")
+        m_neg_c = _NEGATIVE_CONSTRAINT_RE.search(sent)
+        if m_neg_c:
+            m_inline = _INLINE_SERVICE_RE.search(sent)
+            neg_subj = " ".join(m_inline.group(1).split()) if m_inline else active_subject
+            if neg_subj:
+                c_val = m_neg_c.group("constraint").strip(" .,;")
+                _emit(
+                    neg_subj,
+                    "constraint",
+                    c_val,
+                    sent_ctx,
+                    EventType.STATE,
+                    vf,
+                    vf_explicit,
+                    vt,
+                    ExtractionLabel.EXTRACTED,
+                    sent,
+                    seen_keys,
+                )
+                continue
+
+        # 4. Drop remaining negations and future statements (PRD §9.4)
+        if _NEGATION_RE.search(sent) or _FUTURE_RE.search(sent):
+            continue
+
+        # 5. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
         m_prop = _PROPOSAL_RE.search(sent)
         if m_prop and active_subject:
             prop_val = re.split(r"\bbecause\b", m_prop.group("prop"), maxsplit=1, flags=re.I)[0].strip(" .,;")
@@ -473,27 +529,6 @@ def extract_claims_rule_based(
                     sent,
                     seen_keys,
                 )
-            continue
-
-        # 3. Decisions (especially pending/incomplete ones like "decided to migrate..., but not complete")
-        m_dec = _DECISION_RE.search(sent)
-        if m_dec and active_subject:
-            dec_val = m_dec.group("dec").strip(" .,;")
-            if _INCOMPLETE_MARKER_RE.search(sent):
-                dec_val = f"{dec_val} (pending)"
-            _emit(
-                active_subject,
-                "decision",
-                dec_val,
-                sent_ctx,
-                EventType.STATE,
-                vf,
-                vf_explicit,
-                vt,
-                ExtractionLabel.EXTRACTED,
-                sent,
-                seen_keys,
-            )
             continue
 
         m_infra = _INFRA_SUBJECT_RE.search(sent)

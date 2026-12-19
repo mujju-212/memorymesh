@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -52,10 +53,42 @@ def _structured_errors(fn: Any) -> Any:
     return wrapper
 
 
+SERVER_INSTRUCTIONS = (
+    "Call get_context at task start for non-trivial project work (skip trivial single-line edits).\n"
+    "Call impact(file_path=...) before editing shared or architectural files.\n"
+    "Never resolve DISPUTED facts yourself; present both sides with source, timestamp, and quote.\n"
+    "Use remember_note for high-salience decisions and conventions (especially on harnesses without Stop hooks).\n"
+    "Never store secrets, credentials, API keys, or tokens in MemoryMesh."
+)
+
+CORE_MCP_TOOLS: frozenset[str] = frozenset({
+    "get_context",
+    "ask",
+    "recall",
+    "remember",
+    "remember_note",
+    "history",
+    "explain",
+    "list_disputes",
+    "init_project",
+    "update_project",
+    "impact",
+    "verify_project",
+    "retract_claim",
+})
+
+
+def _normalize_predicate(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-]+", "_", (raw or "").strip().lower()).strip("_")
+    return cleaned or raw
+MCP_PROFILES: frozenset[str] = frozenset({"core", "full"})
+
+
 def create_mcp_server(
     db_path: str | None = None,
     agent_id: str | None = None,
     hub_url: str | None = None,
+    profile: str | None = None,
 ) -> tuple[Any, MemoryMesh]:
     ws_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd())
     explicit_db = db_path is not None or bool(os.environ.get("MEMORYMESH_DB"))
@@ -63,6 +96,9 @@ def create_mcp_server(
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
     resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
+    resolved_profile = (profile or os.environ.get("MEMORYMESH_MCP_PROFILE", "full")).strip().lower()
+    if resolved_profile not in MCP_PROFILES:
+        raise ValueError(f"Invalid MCP profile {resolved_profile!r}; expected one of {sorted(MCP_PROFILES)}")
 
     mm = MemoryMesh(db_path=resolved_db)
     db_cache: dict[str, MemoryMesh] = {}
@@ -216,12 +252,12 @@ def create_mcp_server(
         server = _MCPServerBase(
             name="memorymesh",
             title="MemoryMesh Conflict-Aware Long-Term Memory",
-            instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+            instructions=SERVER_INSTRUCTIONS,
         )
     else:
         server = _MCPServerBase(
             name="memorymesh",
-            instructions="Shared event-sourced, conflict-aware memory for AI agents.",
+            instructions=SERVER_INSTRUCTIONS,
         )
 
     _UNREGISTERED_ALLOWED_CLASSES = {
@@ -230,15 +266,27 @@ def create_mcp_server(
         SourceClass.EXTERNAL_UNTRUSTED,
     }
 
+    _orig_server_tool = server.tool
+
+    def _filtered_tool(*t_args: Any, **t_kwargs: Any):
+        def _decorator(fn: Any) -> Any:
+            tool_name = t_kwargs.get("name") or fn.__name__
+            if resolved_profile == "full" or tool_name in CORE_MCP_TOOLS:
+                return _orig_server_tool(*t_args, **t_kwargs)(fn)
+            return fn
+        return _decorator
+
+    server.tool = _filtered_tool  # type: ignore[method-assign]
+
     @server.tool(description="Commit a structured factual claim and get the deterministic merge decision.")
     @_structured_errors
     def remember(
         subject: str,
         predicate: str,
         value: str,
-        quote: str,
+        quote: str | None = None,
         evidence_basis: str = "OBSERVED",
-        source_id: str = "eng-alice",
+        source_id: str | None = None,
         source_class: str = "AUTHORITATIVE_USER",
         context: dict[str, str] | None = None,
         valid_from: str | None = None,
@@ -260,7 +308,9 @@ def create_mcp_server(
 
         require_ws = bool(project is not None or level is not None)
         target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
-        suspicious_hits = detect_injections(f"{quote}\n{value}\n{subject}")
+        norm_predicate = _normalize_predicate(predicate)
+        raw_quote = quote if quote is not None else f"{subject} {norm_predicate}: {value}"
+        suspicious_hits = detect_injections(f"{raw_quote}\n{value}\n{subject}")
         if suspicious_hits:
             sc = SourceClass.EXTERNAL_UNTRUSTED
         is_registered = resolved_agent in target_mm.trust_engine._agents_cfg
@@ -305,14 +355,14 @@ def create_mcp_server(
             )
         )
         scrubber = load_scrubber()
-        clean_quote = scrub_secrets(scrubber(quote))
+        clean_quote = scrub_secrets(scrubber(raw_quote))
         clean_value = scrub_secrets(scrubber(value))
         return target_mm.remember(
             subject=qualified_subject,
-            predicate=predicate,
+            predicate=norm_predicate,
             value=clean_value,
             quote=clean_quote,
-            source_id=source_id,
+            source_id=source_id or resolved_agent,
             source_class=sc,
             agent_id=resolved_agent,
             role=role,
@@ -326,6 +376,141 @@ def create_mcp_server(
             depends_on=depends_on,
             polarity=bool(polarity),
         )
+
+    @server.tool(
+        description=(
+            "Low-friction write: save a concise natural-language decision, convention, or preference "
+            "with automatic secret scrubbing, predicate normalization, and rule extraction."
+        )
+    )
+    @_structured_errors
+    def remember_note(
+        note: str,
+        subject: str | None = None,
+        predicate: str | None = None,
+        context: dict[str, str] | None = None,
+        event_type: str = "STATE",
+        source_class: str = "AUTHORITATIVE_USER",
+        path: str | None = None,
+        project: str | None = None,
+        level: str | None = None,
+        ttl_days: int | None = None,
+    ) -> dict[str, Any]:
+        text = (note or "").strip()
+        if not text:
+            raise ValueError("note must be non-empty")
+
+        scrubber = load_scrubber()
+        clean_note = scrub_secrets(scrubber(text))
+        eff_context = dict(context) if context else None
+        if ttl_days is not None:
+            if isinstance(ttl_days, bool) or not isinstance(ttl_days, int) or ttl_days <= 0:
+                raise ValueError("ttl_days must be a positive integer")
+            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+            try:
+                expires_at = (_dt.now(_tz.utc) + _td(days=int(ttl_days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except OverflowError as exc:
+                raise ValueError("ttl_days exceeds supported date range") from exc
+            eff_context = dict(eff_context or {})
+            eff_context["expires_at"] = expires_at
+
+        # Resolve a sensible default subject if omitted
+        target_mm = None
+        proj_id: str | None = None
+        eff_subject = (subject or "").strip()
+        if not eff_subject:
+            require_ws = bool(project is not None or level is not None)
+            target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+            if ws is not None:
+                try:
+                    proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+                except Exception:
+                    proj_id = None
+            if proj_id:
+                eff_subject = f"project:{proj_id}"
+            elif ws is not None:
+                eff_subject = f"workspace:{ws.workspace_id}"
+            else:
+                eff_subject = "general"
+
+        def _refresh_summary() -> None:
+            try:
+                from memorymesh.context.summary import write_summary_file
+                smm = target_mm
+                if smm is None:
+                    smm, _, _ = _resolve_target(path, require_ws_if_missing=False)
+                db_p = getattr(smm, "_db_path_str", None)
+                if db_p and db_p != ":memory:" and Path(db_p).parent.name == ".memorymesh":
+                    write_summary_file(smm, Path(db_p).parent.parent, project_id=proj_id, create_dir=False)
+            except Exception:
+                pass
+
+        # Try deterministic rule extraction when caller didn't specify a predicate
+        if predicate is None:
+            from datetime import datetime, timezone
+            from memorymesh.capture.rule_extractor import extract_claims_rule_based
+
+            extracted = extract_claims_rule_based(
+                clean_note,
+                occurred_at=datetime.now(timezone.utc),
+                role=Role.USER,
+                known_subjects=[eff_subject] if eff_subject else None,
+            )
+            if extracted:
+                results = []
+                for c in extracted[:5]:
+                    c_subj = subject.strip() if (subject and subject.strip()) else (c.get("subject") or eff_subject)
+                    c_pred = _normalize_predicate(c.get("predicate") or "decision_note")
+                    c_val = str(c.get("value") or clean_note)
+                    c_ctx = {**(c.get("context") or {}), **(eff_context or {})} or None
+                    c_ev = c.get("event_type") or event_type
+                    r = remember(
+                        subject=c_subj,
+                        predicate=c_pred,
+                        value=c_val,
+                        quote=clean_note,
+                        source_class=source_class,
+                        context=c_ctx,
+                        event_type=c_ev if isinstance(c_ev, str) else c_ev.value,
+                        path=path,
+                        project=project,
+                        level=level,
+                    )
+                    results.append(r)
+                saved = sum(1 for r in results if not (isinstance(r, dict) and "error" in r))
+                errors = [r for r in results if isinstance(r, dict) and "error" in r]
+                if saved > 0:
+                    _refresh_summary()
+                return {
+                    "mode": "extracted",
+                    "saved": saved,
+                    "failed": len(errors),
+                    "errors": errors,
+                    "scrubbed_note": clean_note,
+                    "results": results,
+                }
+
+        res = remember(
+            subject=eff_subject,
+            predicate=_normalize_predicate(predicate or "decision_note"),
+            value=clean_note,
+            quote=clean_note,
+            source_class=source_class,
+            context=eff_context,
+            event_type=event_type,
+            path=path,
+            project=project,
+            level=level,
+        )
+        if isinstance(res, dict) and "error" in res:
+            return res
+        _refresh_summary()
+        return {
+            "mode": "note",
+            "saved": 1,
+            "scrubbed_note": clean_note,
+            "result": res,
+        }
 
     @server.tool(description="Query memory with intent routing (current, as_of, history, disputes, impact).")
     @_structured_errors
@@ -418,6 +603,21 @@ def create_mcp_server(
         target_mm, _, _ = _resolve_target(path)
         return target_mm.retract_episode(episode_id=episode_id, reason=reason, retracted_by=resolved_agent)
 
+    @server.tool(description="Retract a single claim by claim_id without affecting other claims in the same episode.")
+    @_structured_errors
+    def retract_claim(claim_id: str, reason: str, path: str | None = None) -> dict[str, Any]:
+        target_mm, _, _ = _resolve_target(path)
+        res = target_mm.retract_claim(claim_id=claim_id, reason=reason, retracted_by=resolved_agent)
+        try:
+            from memorymesh.context.summary import write_summary_file
+
+            db_p = getattr(target_mm, "_db_path_str", None)
+            if db_p and db_p != ":memory:" and Path(db_p).parent.name == ".memorymesh":
+                write_summary_file(target_mm, Path(db_p).parent.parent, create_dir=False)
+        except Exception:
+            pass
+        return res
+
     @server.tool(description="Admin-only: tombstone an episode (redact raw text while preserving audit hash).")
     @_structured_errors
     def forget_episode(episode_id: str, reason: str, path: str | None = None) -> dict[str, Any]:
@@ -489,35 +689,6 @@ def create_mcp_server(
             dest.write_text(content, encoding="utf-8")
             return {"format": fmt, "output_path": str(dest), "bytes": len(content.encode("utf-8"))}
         return {"format": fmt, "content": content}
-
-    @server.tool(description="Initialize or incrementally index a codebase into bi-temporal memory.")
-    @_structured_errors
-    def index_codebase(
-        path: str = ".",
-        update_only: bool = True,
-        include_docs: bool = True,
-        git_history: int = 0,
-        exclude: list[str] | None = None,
-        workspace_path: str | None = None,
-    ) -> dict[str, Any]:
-        ws_arg = workspace_path
-        if ws_arg is None and not explicit_db and find_workspace(Path(path).expanduser().resolve()) is not None:
-            ws_arg = path
-        target_mm, _, _ = _resolve_target(ws_arg)
-        if update_only and target_mm.store.list_code_manifest(include_deleted=False):
-            return target_mm.update_codebase(
-                path,
-                include_docs=include_docs,
-                exclude=exclude,
-                agent_id=resolved_agent,
-            )
-        return target_mm.init_codebase(
-            path,
-            include_docs=include_docs,
-            exclude=exclude,
-            git_history=git_history,
-            agent_id=resolved_agent,
-        )
 
     @server.tool(description="Analyze graph communities, god nodes, code-chat bridges, and k-hop neighborhood.")
     @_structured_errors
@@ -610,7 +781,11 @@ def create_mcp_server(
             admin_agent_id=resolved_agent,
         )
 
-    register_workspace_tools(server, on_workspace=_on_workspace)
+    register_workspace_tools(
+        server,
+        on_workspace=_on_workspace,
+        allowed_tools=CORE_MCP_TOOLS if resolved_profile == "core" else None,
+    )
     return server, mm
 
 

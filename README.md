@@ -6,14 +6,14 @@
 
 <p align="center">
   <strong>Conflict-aware, bi-temporal, event-sourced long-term memory &amp; polyglot code graph for AI agents.</strong><br/>
-  One central hidden brain (<code>~/.memorymesh/memory.db</code>) shared across Antigravity, Claude Code, Cursor, and Codex — with optional Vercel + Supabase multi-machine cloud sync.
+  One central hidden brain (<code>~/.memorymesh/memory.db</code>) shared across Antigravity, Claude Code, Cursor, Codex, Gemini CLI, and Windsurf — with optional Vercel + Supabase multi-machine cloud sync.
 </p>
 
 <p align="center">
   <a href="docs/07-benchmarks-and-comparison.md"><img src="https://img.shields.io/badge/Conflict_Accuracy-100%25_(320%2F320)-00a8e8?style=flat-square&labelColor=00171f" alt="100% Conflict Accuracy" /></a>
   <a href="docs/07-benchmarks-and-comparison.md"><img src="https://img.shields.io/badge/Stale_Leakage-0.0%25-007ea7?style=flat-square&labelColor=00171f" alt="0.0% Stale Leakage" /></a>
   <a href="docs/07-benchmarks-and-comparison.md"><img src="https://img.shields.io/badge/p95_Recall_Latency-4.26_ms-003459?style=flat-square&labelColor=00171f" alt="4.26 ms p95" /></a>
-  <a href="docs/06-cli-and-mcp-reference.md"><img src="https://img.shields.io/badge/MCP_Tools-24-00a8e8?style=flat-square&labelColor=00171f" alt="24 MCP Tools" /></a>
+  <a href="docs/06-cli-and-mcp-reference.md"><img src="https://img.shields.io/badge/MCP_Tools-13_core_%2F_26_full-00a8e8?style=flat-square&labelColor=00171f" alt="13 core / 26 full MCP Tools" /></a>
   <a href="docs/05-cloud-sync-and-deployment.md"><img src="https://img.shields.io/badge/Storage-Local_SQLite_%2B_Optional_Cloud-007ea7?style=flat-square&labelColor=00171f" alt="Local SQLite + Optional Cloud" /></a>
 </p>
 
@@ -72,7 +72,7 @@ memorymesh setup antigravity --global
 memorymesh setup claude-code --global
 memorymesh setup cursor --global
 ```
-This initializes `~/.memorymesh/memory.db`, installs the Global MemoryMesh Skill (`SKILL.md`), and merges the 24-tool MCP server config—so all your agents share one brain across every repository with zero extra LLM API keys.
+This initializes `~/.memorymesh/memory.db`, installs the Global MemoryMesh Skill (`SKILL.md`), and merges the MCP server config (**13 `core`** tools by default, or **26 `full`** with `--profile full`)—so all your agents share one brain across every repository with zero extra LLM API keys.
 
 <p align="center">
   <img src="docs/assets/diagrams/central-home-harnesses.svg" alt="Central ~/.memorymesh/ Home & Multi-Harness Architecture" width="100%" />
@@ -160,11 +160,11 @@ All numbers below are reproducible via `python3 -m memorymesh.eval.report` and r
 | Guide | What You’ll Learn |
 |---|---|
 | **[01 · Overview & Architecture](docs/01-overview-and-architecture.md)** | Event-sourced SQLite design, 5 unified pillars, data model (`events`, `blobs`, `facts`, `ws_claim_vec`), and core architecture diagrams. |
-| **[02 · Quickstart & Agent Harnesses](docs/02-quickstart-and-harnesses.md)** | Installing once, central `~/.memorymesh/` home, wiring Antigravity / Claude Code / Cursor / Codex, Global `SKILL.md`, git hooks, and `watch` daemon. |
+| **[02 · Quickstart & Agent Harnesses](docs/02-quickstart-and-harnesses.md)** | Installing once, central `~/.memorymesh/` home, wiring Antigravity / Claude Code / Cursor / Codex / Gemini CLI / Windsurf, Global `SKILL.md`, git hooks, and `watch` daemon. |
 | **[03 · The 5 Pillars Deep Dive](docs/03-five-pillars-deep-dive.md)** | Conflict ladder rules, cross-predicate semantic engine, post-gen draft verifier, 2–3-hop bi-temporal traversal, query rewriting, and ONNX contextual vectors. |
 | **[04 · Web UI & Knowledge Wiki Guide](docs/04-web-ui-and-wiki-guide.md)** | Complete visual walkthrough of all 12 Web UI views with screenshots and tips. |
 | **[05 · Multi-Machine Cloud Sync & Deployment](docs/05-cloud-sync-and-deployment.md)** | Vercel + Supabase architecture, RLS security model, revocable `mm_tok_...` tokens, and `memorymesh cloud` CLI commands. |
-| **[06 · CLI, MCP & REST API Reference](docs/06-cli-and-mcp-reference.md)** | Full command manual for every CLI subcommand, all 24 MCP tools, and every FastAPI `/api/*` + `/v1/*` endpoint. |
+| **[06 · CLI, MCP & REST API Reference](docs/06-cli-and-mcp-reference.md)** | Full command manual for every CLI subcommand (`doctor`, `prune`, `retract-claim`, `ttl_days`), all 13 `core` / 26 `full` MCP tools, and every FastAPI `/api/*` + `/v1/*` endpoint. |
 | **[07 · Benchmarks & Verification](docs/07-benchmarks-and-comparison.md)** | Reproducing the `320/320` + `64/64` conflict suite, extractor eval, 2-laptop CLI sync E2E, and 5-pillar test suite. |
 | **[08 · Configuration & Schema Customization](docs/08-configuration-and-schema-customization.md)** | Customizing `predicates.yaml`, `aliases.yaml`, `trust.yaml` authority tiers, and all environment variables. |
 | **[09 · Security, Privacy & Prompt-Injection Defense](docs/09-security-and-privacy.md)** | Local vs. cloud data boundary, GDPR `TOMBSTONE` redaction, prompt-injection scanning, and Supabase RLS. |

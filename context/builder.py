@@ -24,12 +24,19 @@ DEAD_STATUSES = {
     "INVALIDATED_BY_CASCADE",
 }
 MORE_COST = 10
+_FILE_MENTION_RE = re.compile(
+    r"(?<![\w./@-])(?:(?:\.\.?/)+|/)?(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:py|tsx|ts|jsx|js|mjs|cjs|go|rs)\b(?!\.\w)"
+)
 
 _PROFILE = [
     ("project_name", "name", "v"),
     ("project_version", "version", "v"),
     ("python_requires", "python", "v"),
     ("python_version_pin", "python pin", "v"),
+    ("go_version", "go", "v"),
+    ("go_toolchain", "go toolchain", "v"),
+    ("rust_edition", "rust edition", "v"),
+    ("rust_requires", "rust msrv", "v"),
     ("build_backend", "build", "v"),
     ("license", "license", "v"),
     ("entrypoint", "entrypoints", "lv"),
@@ -341,18 +348,33 @@ def gather(
                             from memorymesh.codegraph.store import CodeGraphStore
                             from memorymesh.search.hybrid import VectorIndex, hybrid_search
 
-                            file_mentions = re.findall(r"[\w./-]+\.py\b", query)
+                            file_mentions = _FILE_MENTION_RE.findall(query)
                             nearby = CodeGraphStore(loc.db_path).nearby_fact_ids(pid, file_mentions) if file_mentions else []
                             vi = VectorIndex(loc.db_path)
-                            vi.sync_from_facts(mesh.store.list_facts(), store=mesh.store)
-                            hyb = hybrid_search(
-                                mesh,
-                                vi,
-                                query,
-                                limit=fact_limit * 2,
-                                scope_filter=sf,
-                                extra_fact_ids=nearby,
-                            )
+                            if hasattr(vi, "has_vectors"):
+                                has_vec = bool(vi.has_vectors())
+                            else:
+                                try:
+                                    import sqlite3
+
+                                    with sqlite3.connect(str(loc.db_path), timeout=5.0) as _conn:
+                                        has_vec = (
+                                            _conn.execute("SELECT 1 FROM ws_claim_vec LIMIT 1").fetchone()
+                                            is not None
+                                        )
+                                except Exception:
+                                    has_vec = False
+                            if has_vec:
+                                hyb = hybrid_search(
+                                    mesh,
+                                    vi,
+                                    query,
+                                    limit=fact_limit * 2,
+                                    scope_filter=sf,
+                                    extra_fact_ids=nearby,
+                                )
+                            else:
+                                hyb = []
                             hyb_facts = [
                                 Fact(
                                     subject=str(f["entity_id"]),

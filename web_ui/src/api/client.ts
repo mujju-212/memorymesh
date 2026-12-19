@@ -213,6 +213,7 @@ export const api = {
     source_class: string;
     context?: Record<string, string>;
     project?: string | null;
+    ttl_days?: number;
   }) =>
     req<Record<string, unknown>>("/api/remember", {
       method: "POST",
@@ -242,6 +243,54 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ episode_id: episodeId, reason }),
     }),
+
+  retractClaim: (claimId: string, reason: string) =>
+    req<Record<string, unknown>>("/api/retract-claim", {
+      method: "POST",
+      body: JSON.stringify({ claim_id: claimId, reason }),
+    }),
+
+  doctor: () =>
+    req<{
+      ok: boolean;
+      status: string;
+      target: string;
+      counts: { ok: number; warn: number; fail: number };
+      summary: string;
+      checks: Array<{
+        name: string;
+        status: string;
+        summary: string;
+        details?: Record<string, unknown>;
+        hint?: string | null;
+      }>;
+    }>("/api/doctor"),
+
+  prune: (dryRun = false, reason?: string) =>
+    req<{
+      dry_run: boolean;
+      db_path: string;
+      checked: number;
+      expired_count: number;
+      pruned_count: number;
+      expired: Array<{
+        fact_id?: string | null;
+        episode_id?: string | null;
+        entity_id?: string | null;
+        predicate?: string | null;
+        value?: string | null;
+        expires_at?: string | null;
+      }>;
+    }>("/api/prune", {
+      method: "POST",
+      body: JSON.stringify({
+        dry_run: dryRun,
+        ...(reason ? { reason } : {}),
+      }),
+    }),
+
+  summary: (project?: string | null) =>
+    req<{ project: string | null; markdown: string }>(`/api/summary${qs({ project })}`),
 
   compare: (question: string, project?: string | null) =>
     req<Record<string, unknown>>("/api/compare", {

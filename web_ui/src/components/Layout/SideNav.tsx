@@ -152,14 +152,14 @@ export function SideNav({
         <button
           type="button"
           className="btn"
-          style={{ width: "100%", justifyContent: "space-between" }}
+          style={{ width: "100%", justifyContent: "space-between", gap: 6, padding: "6px 8px" }}
           onClick={copyMcpCmd}
           title="Copy: memorymesh setup antigravity --global"
         >
-          <span className="mono" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {copied ? "Copied!" : "$ memorymesh setup --global"}
+          <span className="mono" style={{ fontSize: 10, letterSpacing: "-0.02em", whiteSpace: "nowrap" }}>
+            {copied ? "Copied!" : "memorymesh setup --global"}
           </span>
-          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? <Check size={12} style={{ flexShrink: 0 }} /> : <Copy size={12} style={{ flexShrink: 0 }} />}
         </button>
       </div>
     </aside>

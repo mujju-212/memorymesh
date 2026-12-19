@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 
 from memorymesh.cli_cloud import register_cloud_commands
+from memorymesh.cli_doctor import register_doctor_command
+from memorymesh.cli_prune import register_prune_command
 from memorymesh.cli_harness import register_harness_commands
 from memorymesh.cli_init import register_init_command
 from memorymesh.cli_phase5 import register_phase5_commands
@@ -260,6 +262,30 @@ def cmd_retract(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_retract_claim(args: argparse.Namespace) -> int:
+    db_path = _db(args)
+    mm = MemoryMesh(db_path=db_path)
+    try:
+        res = mm.retract_claim(
+            args.claim_id,
+            reason=args.reason,
+            retracted_by=_admin_agent(args),
+        )
+        if db_path and str(db_path) != ":memory:":
+            try:
+                p = Path(db_path)
+                if p.parent.name == ".memorymesh":
+                    from memorymesh.context.summary import write_summary_file
+
+                    write_summary_file(mm, p.parent.parent, create_dir=False)
+            except Exception:
+                pass
+    finally:
+        mm.close()
+    print(json.dumps(res, indent=2, default=str))
+    return 0
+
+
 def cmd_forget(args: argparse.Namespace) -> int:
     mm = MemoryMesh(db_path=_db(args))
     try:
@@ -359,7 +385,7 @@ def cmd_promote_predicate(args: argparse.Namespace) -> int:
             value_type=args.value_type,
             aliases=args.alias or [],
             half_life_days=args.half_life_days,
-            admin_agent_id=_agent(args),
+            admin_agent_id=_admin_agent(args),
         )
     finally:
         mm.close()
@@ -374,7 +400,7 @@ def cmd_register_alias(args: argparse.Namespace) -> int:
             canonical_entity=args.entity,
             alias=args.alias,
             entity_type=args.entity_type,
-            admin_agent_id=_agent(args),
+            admin_agent_id=_admin_agent(args),
         )
     finally:
         mm.close()
@@ -471,7 +497,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("brief", help="Print session-start briefing (PRD §9.3)")
     add_db(p)
-    p.add_argument("--subjects", nargs="+", default=["Server A", "db-1", "api-gateway"])
+    p.add_argument("--subjects", nargs="+", default=None)
     p.add_argument("--env", default=None, help="Optional env context filter")
     p.add_argument("--max-tokens", type=int, default=800)
     p.add_argument("--refresh-codebase", default=None, help="Incremental repo refresh path before printing brief")
@@ -567,6 +593,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", required=True)
     p.set_defaults(func=cmd_retract)
 
+    p = sub.add_parser("retract-claim", help="Admin-only: retract a single claim by claim_id")
+    add_db(p)
+    p.add_argument("--claim-id", required=True)
+    p.add_argument("--reason", required=True)
+    p.set_defaults(func=cmd_retract_claim)
+
     p = sub.add_parser("forget", help="Admin-only: tombstone/redact an episode")
     add_db(p)
     p.add_argument("--episode-id", required=True)
@@ -659,6 +691,8 @@ def build_parser() -> argparse.ArgumentParser:
     register_harness_commands(sub)
     register_cloud_commands(sub)
     register_phase5_commands(sub)
+    register_doctor_command(sub)
+    register_prune_command(sub)
 
     return parser
 
@@ -670,12 +704,15 @@ def cmd_watch(args: argparse.Namespace) -> int:
     import time as _time
     from memorymesh.codegraph.store import CodeGraphStore
     from memorymesh.locate import locate
+    from memorymesh.registry import ProjectRegistry
+    from memorymesh.scan.emit import MemoryMeshGateway
     from memorymesh.scan.update import update_project
     from memorymesh.scan.walker import list_project_files
     from memorymesh.workspace import DEFAULT_IGNORE
 
     loc = locate(path=args.path or ".", project_id=args.project)
     root = loc.project_dir
+    reg = ProjectRegistry(loc.db_path)
 
     def _snapshot() -> dict[str, float]:
         snap: dict[str, float] = {}
@@ -696,7 +733,13 @@ def cmd_watch(args: argparse.Namespace) -> int:
             if cur != prev:
                 changed = len(set(cur.items()) ^ set(prev.items()))
                 print(f"[watch] Detected {changed} file change(s) -> syncing memory & code graph...")
-                update_project(loc.project_dir, loc.project_id, loc.db_path)
+                update_project(
+                    loc.project_dir,
+                    loc.project_id,
+                    DEFAULT_IGNORE,
+                    gateway_factory=lambda: MemoryMeshGateway(MemoryMesh(db_path=loc.db_path)),
+                    registry=reg,
+                )
                 cg = CodeGraphStore(loc.db_path)
                 stats = cg.build_project(loc.project_id, loc.project_dir)
                 print(f"[watch] Synced cleanly ({stats.get('nodes', 0)} code nodes, {stats.get('edges', 0)} edges)")

@@ -16,6 +16,7 @@ export function RememberModal({ open, project, onClose, onSaved }: RememberModal
   const [quote, setQuote] = useState("");
   const [sourceClass, setSourceClass] = useState("AUTHORITATIVE_USER");
   const [contextJson, setContextJson] = useState("");
+  const [ttlDays, setTtlDays] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [resultNote, setResultNote] = useState<string | null>(null);
@@ -38,6 +39,8 @@ export function RememberModal({ open, project, onClose, onSaved }: RememberModal
     setResultNote(null);
     try {
       const ctx = contextJson.trim() ? JSON.parse(contextJson) : undefined;
+      const parsedTtl = ttlDays.trim() ? Number(ttlDays.trim()) : NaN;
+      const hasValidTtl = Number.isInteger(parsedTtl) && parsedTtl > 0;
       const res = await api.remember({
         subject,
         predicate,
@@ -46,12 +49,14 @@ export function RememberModal({ open, project, onClose, onSaved }: RememberModal
         source_class: sourceClass,
         context: ctx,
         project,
+        ...(hasValidTtl ? { ttl_days: parsedTtl } : {}),
       });
       if (res.injection_detected) {
         setResultNote(
           `Prompt injection pattern detected (${(res.injection_rules as string[]).join(", ")}). Claim was stored as QUARANTINED.`
         );
       } else {
+        setTtlDays("");
         onSaved();
         onClose();
       }
@@ -119,10 +124,24 @@ export function RememberModal({ open, project, onClose, onSaved }: RememberModal
             <textarea className="textarea-ctl mono" required rows={3} value={quote} onChange={(e) => setQuote(e.target.value)} placeholder="Exact source snippet supporting this claim..." />
           </label>
 
-          <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <span className="mono" style={{ fontSize: 11 }}>Context JSON (optional)</span>
-            <input className="input-ctl mono" value={contextJson} onChange={(e) => setContextJson(e.target.value)} placeholder='{"env": "prod"}' />
-          </label>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: 10 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="mono" style={{ fontSize: 11 }}>Context JSON (optional)</span>
+              <input className="input-ctl mono" value={contextJson} onChange={(e) => setContextJson(e.target.value)} placeholder='{"env": "prod"}' />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="mono" style={{ fontSize: 11 }}>TTL (days)</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                className="input-ctl mono"
+                value={ttlDays}
+                onChange={(e) => setTtlDays(e.target.value)}
+                placeholder="Optional (e.g. 7)"
+              />
+            </label>
+          </div>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
             <button type="button" className="btn" onClick={onClose}>Cancel</button>

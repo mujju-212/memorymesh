@@ -39,6 +39,7 @@ class UpdateReport:
     errors: list[str] = field(default_factory=list)
     issues: list = field(default_factory=list)
     pending: list[dict] = field(default_factory=list)
+    codebase_summary: Optional[dict] = None
 
     def summary(self) -> str:
         if self.up_to_date:
@@ -240,6 +241,7 @@ def update_project(
     scanners: Sequence[Scanner] = SCANNERS,
     scrubber: Optional[Callable[[str], str]] = None,
     backfill_history: int = 0,
+    include_codebase: bool = False,
 ) -> UpdateReport:
     if gateway is None and gateway_factory is None and not plan:
         raise ValueError("a gateway or gateway_factory is required unless plan=True")
@@ -283,6 +285,7 @@ def update_project(
     # Fast path: clean git tree at the exact already-scanned commit + scanner versions.
     if (
         not force
+        and not include_codebase
         and (already_backfilled or backfill_history <= 0)
         and head
         and entry.last_commit == head
@@ -350,7 +353,7 @@ def update_project(
     owns_gateway = False
     active_gw = gateway
     before = None
-    if (work or gone) and active_gw is None:
+    if (work or gone or include_codebase) and active_gw is None:
         assert gateway_factory is not None
         active_gw = gateway_factory()
         owns_gateway = True
@@ -393,10 +396,47 @@ def update_project(
             report.facts_removed += len(rows)
             report.files_deleted.append(_label(*pair))
 
+        if include_codebase and active_gw is not None:
+            eng = getattr(active_gw, "mesh", None) or getattr(active_gw, "engine", None)
+            if eng is not None and hasattr(eng, "update_codebase"):
+                try:
+                    if eng.store.list_code_manifest(include_deleted=False):
+                        report.codebase_summary = eng.update_codebase(root, include_docs=True)
+                    else:
+                        report.codebase_summary = eng.init_codebase(root, include_docs=True)
+                except Exception as exc:
+                    report.codebase_summary = {"error": f"{type(exc).__name__}: {exc}"}
+
         if active_gw is not None and (work or gone):
             after = active_gw.dispute_count()
             if before is not None and after is not None:
                 report.new_disputes = max(0, after - before)
+
+        mesh_obj = (
+            (getattr(active_gw, "mesh", None) or getattr(active_gw, "engine", None))
+            if active_gw is not None
+            else None
+        )
+        # Keep CodeGraphStore synced when backed by a file DB (before closing active_gw)
+        db_str = str(getattr(registry, "db_path", "") or "")
+        if db_str and db_str != ":memory:" and (work or gone or include_codebase):
+            try:
+                from memorymesh.codegraph.store import CodeGraphStore
+
+                cg = CodeGraphStore(db_str)
+                cg.build_project(project_id, root, ignore=ignore)
+                if mesh_obj is not None and getattr(mesh_obj, "store", None) is not None:
+                    cg.link_claims(project_id, mesh_obj.store.list_facts())
+            except Exception:
+                pass
+
+        if mesh_obj is not None:
+            try:
+                from memorymesh.context.summary import write_summary_file
+
+                write_summary_file(mesh_obj, root, project_id=entry.project_id, create_dir=False)
+            except Exception:
+                pass
     finally:
         if owns_gateway and active_gw is not None:
             close_fn = getattr(active_gw, "close", None)
@@ -414,18 +454,6 @@ def update_project(
         commit=None if report.errors else commit,
         scanner_version=version,
     )
-    # Keep CodeGraphStore synced when backed by a file DB
-    db_str = str(getattr(registry, "db_path", "") or "")
-    if db_str and db_str != ":memory:" and (work or gone):
-        try:
-            from memorymesh.codegraph.store import CodeGraphStore
-
-            cg = CodeGraphStore(db_str)
-            cg.build_project(project_id, root, ignore=ignore)
-            if active_gw is not None and getattr(active_gw, "engine", None) is not None:
-                cg.link_claims(project_id, active_gw.engine.store.list_facts())
-        except Exception:
-            pass
     if (
         not report.errors
         and not report.files_added

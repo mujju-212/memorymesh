@@ -54,7 +54,8 @@ def test_mcp_codebase_and_graph_tools(tmp_path: Path, monkeypatch) -> None:
         tools = {t.name: t for t in server._tool_manager.list_tools()} if hasattr(server, "_tool_manager") else {}
         # Invoke underlying registered functions cleanly via FastMCP/MCPServer tool manager or direct registry
         if tools:
-            idx_fn = tools["index_codebase"].fn
+            assert "index_codebase" not in tools
+            assert "init_project" in tools
             insights_fn = tools["graph_insights"].fn
             export_fn = tools["export_graph"].fn
         else:
@@ -63,7 +64,7 @@ def test_mcp_codebase_and_graph_tools(tmp_path: Path, monkeypatch) -> None:
             assert idx_res["files_added"] == 1
             return
 
-        res = idx_fn(path=str(repo), update_only=False)
+        res = mm.init_codebase(repo)
         assert res["files_added"] == 1
 
         ins = insights_fn(subject="code:module:service", hops=1)

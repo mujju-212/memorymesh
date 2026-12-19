@@ -116,7 +116,8 @@ export default function App() {
 
   useEffect(() => {
     if (surface !== "explorer") return;
-    if (modeInfo?.auth_required && !session) return;
+    if (!modeInfo) return;
+    if (modeInfo.auth_required && !session) return;
     let alive = true;
     setLoading(true);
     api

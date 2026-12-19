@@ -12,6 +12,7 @@ import networkx as nx
 
 from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import ensure_utc, iso_utc
+from memorymesh.core.retrieval import is_fact_expired
 from memorymesh.core.store import MemoryStore
 
 MAX_NODES_FOR_VIZ = 5_000
@@ -117,6 +118,8 @@ def _fact_visible_at(
         return False, status
 
     if status == "HISTORICAL" and not include_historical:
+        return False, status
+    if is_fact_expired(fact):
         return False, status
     return True, status
 
@@ -365,36 +368,62 @@ def build_unified_graph(
                 )
 
     # Connect cross-entity mentions in chat/doc facts (e.g., value/quote referencing another known entity)
-    entity_search_keys: list[tuple[str, str]] = []
+    # Use O(total tokens) inverted-index word matching instead of O(facts * entities) uncompiled regex scans.
+    import re as _re
+
+    _word_re = _re.compile(r"\w+")
+    simple_token_map: dict[str, list[str]] = {}
+    complex_anchor_map: dict[str, list[tuple[str, _re.Pattern[str]]]] = {}
     for eid in nodes_meta:
         if nodes_meta[eid]["layer"] in {"external", "config"}:
             continue
         short = _short_label(eid).strip()
         if len(short) >= 5 and "/" not in short and not short.startswith("<"):
-            entity_search_keys.append((eid, short.lower()))
-    if entity_search_keys:
-        import re as _re
+            token_l = short.lower()
+            parts = _word_re.findall(token_l)
+            if not parts:
+                continue
+            if len(parts) == 1 and parts[0] == token_l:
+                simple_token_map.setdefault(token_l, []).append(eid)
+            else:
+                anchor = max(parts, key=len)
+                pat = _re.compile(rf"(?<!\w){_re.escape(token_l)}(?!\w)")
+                complex_anchor_map.setdefault(anchor, []).append((eid, pat))
+
+    if simple_token_map or complex_anchor_map:
         for f in visible_facts:
             src_eid = str(f["entity_id"])
             if src_eid not in nodes_meta:
                 continue
             blob = f"{f.get('value', '')} {quote_by_claim.get(f['fact_id'], '')}".lower()
-            for tgt_eid, token_l in entity_search_keys:
+            blob_words = set(_word_re.findall(blob))
+            if not blob_words:
+                continue
+            matched_targets: list[str] = []
+            for w in blob_words:
+                eids = simple_token_map.get(w)
+                if eids:
+                    matched_targets.extend(eids)
+                complex_cands = complex_anchor_map.get(w)
+                if complex_cands:
+                    for tgt_eid, pat in complex_cands:
+                        if tgt_eid != src_eid and (src_eid, tgt_eid) not in linked_pairs and pat.search(blob):
+                            matched_targets.append(tgt_eid)
+            for tgt_eid in matched_targets:
                 if tgt_eid == src_eid or (src_eid, tgt_eid) in linked_pairs:
                     continue
-                if _re.search(rf"(?<!\w){_re.escape(token_l)}(?!\w)", blob):
-                    linked_pairs.add((src_eid, tgt_eid))
-                    linked_pairs.add((tgt_eid, src_eid))
-                    graph_edges.append(
-                        {
-                            "source": src_eid,
-                            "target": tgt_eid,
-                            "type": "REFERENCES",
-                            "status": str(f.get("_effective_status", "ACTIVE")),
-                            "confidence": "INFERRED",
-                            "fact_id": f["fact_id"],
-                        }
-                    )
+                linked_pairs.add((src_eid, tgt_eid))
+                linked_pairs.add((tgt_eid, src_eid))
+                graph_edges.append(
+                    {
+                        "source": src_eid,
+                        "target": tgt_eid,
+                        "type": "REFERENCES",
+                        "status": str(f.get("_effective_status", "ACTIVE")),
+                        "confidence": "INFERRED",
+                        "fact_id": f["fact_id"],
+                    }
+                )
 
     # Merge CodeGraphStore AST nodes/edges and claim bridges when present
     try:

@@ -35,16 +35,24 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1[REDACTED]",
     ),
     # Connection strings: scheme://user:pass@host -> scheme://[REDACTED]@host
+    # Require ':pass' so passwordless URLs like ssh://git@github.com/org/repo.git are preserved.
     (
-        re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s@/]+@"),
+        re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s@/:]+:[^\s@/]+@"),
         r"\1[REDACTED]@",
     ),
+    (re.compile(r"(?i)\b(authorization\s*:\s*basic\s+)[A-Za-z0-9+/=-]{8,}"), r"\1[REDACTED_TOKEN]"),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._+/=-]{8,}"), r"\1[REDACTED_TOKEN]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:pk|rk)_live_[0-9A-Za-z]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bSG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bhf_[0-9A-Za-z]{20,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bnpm_[0-9A-Za-z]{20,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bpypi-[0-9A-Za-z_-]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
     # Generic key=value / "key": "value" (JSON) forms for secret-ish keys
     (
         re.compile(
-            r"(?i)([\"']?(?:[a-z0-9_-]*?(?:password|passwd|secret(?:[_-]?key)?|api[_-]?key|token))[\"']?)"
+            r"(?i)([\"']?(?:[a-z0-9_-]*?(?:password|passwd|client[_-]?secret|secret(?:[_-]?key)?|api[_-]?key|token))[\"']?)"
             r"\s*[:=]\s*(?:['\"](?!\[REDACTED)[^\s'\"]{6,}['\"]|(?!\[REDACTED)[^\s'\",}]{5,}[^\s'\",}.;)])"
         ),
         r"\1=[REDACTED]",

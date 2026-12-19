@@ -188,10 +188,12 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
         const c = item.ctx;
         c.clearRect(0, 0, 112, 112);
         c.lineWidth = 1.0 + item.glow * 0.35;
-        c.setLineDash([2.2, 2.2]);
+        c.setLineDash([]);
+        c.lineCap = "round";
 
-        const gCol = Math.round(52 + item.glow * 116);
-        const bCol = Math.round(89 + item.glow * 143);
+        const rCol = Math.round(55 + item.glow * 24);
+        const gCol = Math.round(48 + item.glow * 22);
+        const bCol = Math.round(163 + item.glow * 66);
 
         for (const [a, b] of item.segs) {
           const ax1 = a[0] * cosY + a[2] * sinY;
@@ -207,7 +209,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
           const fb = (4.8 / Math.max(0.5, 4.8 - bz2)) * 35;
 
           const d = Math.max(0, Math.min(1, ((az2 + bz2) * 0.5 + 1.1) / 2.2));
-          c.strokeStyle = `rgba(0, ${gCol}, ${bCol}, ${(0.24 + d * 0.66 + item.glow * 0.1).toFixed(2)})`;
+          c.strokeStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${(0.22 + d * 0.68 + item.glow * 0.12).toFixed(2)})`;
           c.beginPath();
           c.moveTo(56 + ax1 * fa, 56 - ay2 * fa);
           c.lineTo(56 + bx1 * fb, 56 - by2 * fb);
@@ -261,7 +263,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
         <div className="mm-soc2-bar mm-blur-reveal">
           <span className="mm-soc2-left">SHA-256 Content-Addressed Quotes · Append-Only Event Log</span>
           <button type="button" className="mm-soc2-right" onClick={onOpenDocs}>
-            ○ 100% Conflict Accuracy (320/320) ↗
+            ○ Deterministic Replay & Provenance Docs ↗
           </button>
         </div>
       </div>

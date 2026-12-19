@@ -25,10 +25,10 @@ interface SimNode extends GraphNode {
 }
 
 const LAYER_COLORS: Record<string, string> = {
-  code: "#003459",
-  config: "#007ea7",
-  doc: "#00a8e8",
-  chat: "#00171f",
+  code: "#0f172a",
+  config: "#4338ca",
+  doc: "#6366f1",
+  chat: "#334155",
   external: "#64748b",
 };
 
@@ -100,10 +100,13 @@ export function GraphCanvas({
           const dx = a.x - b.x;
           const dy = a.y - b.y;
           const d2 = dx * dx + dy * dy + 0.01;
-          if (d2 < 48000) {
-            const f = 3400 / d2;
-            const fx = (dx / Math.sqrt(d2)) * f;
-            const fy = (dy / Math.sqrt(d2)) * f;
+          if (d2 < 80000) {
+            const dist = Math.sqrt(d2);
+            const f = 5600 / d2;
+            const minSep = 54;
+            const collide = dist < minSep ? (minSep - dist) * 0.25 : 0;
+            const fx = (dx / dist) * (f + collide);
+            const fy = (dy / dist) * (f + collide);
             a.vx += fx;
             a.vy += fy;
             b.vx -= fx;
@@ -118,7 +121,7 @@ export function GraphCanvas({
         const dx = dst.x - src.x;
         const dy = dst.y - src.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const targetLen = e.graph_kind === "hierarchy" ? 110 : 155;
+        const targetLen = e.graph_kind === "hierarchy" ? 130 : 175;
         const pull = (dist - targetLen) * 0.04;
         src.vx += (dx / dist) * pull;
         src.vy += (dy / dist) * pull;
@@ -165,6 +168,19 @@ export function GraphCanvas({
     };
     setTick((t) => t + 1);
   };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (canvas.clientWidth > 0 && canvas.clientHeight > 0) {
+        fitCamera();
+      }
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -215,6 +231,7 @@ export function GraphCanvas({
         const k = `${e.source}|${String(e.type || "").replace(/^unmapped:/, "")}`;
         siblingCount.set(k, (siblingCount.get(k) ?? 0) + 1);
       }
+      const edgeLabelCandidates: Array<{ mx: number; my: number; labelText: string; isDisputed: boolean; touchingFocus: boolean }> = [];
       for (const e of edges) {
         const src = byId.get(e.source);
         const dst = byId.get(e.target);
@@ -231,7 +248,7 @@ export function GraphCanvas({
         ctx.moveTo(src.x, src.y);
         ctx.lineTo(dst.x, dst.y);
         if (touchingFocus) {
-          ctx.strokeStyle = "#00a8e8";
+          ctx.strokeStyle = "#4338ca";
           ctx.lineWidth = 2 / cam.scale;
           ctx.globalAlpha = 0.95;
         } else {
@@ -239,8 +256,8 @@ export function GraphCanvas({
             String(e.type || "").replace(/^unmapped:/, "") === "CONTRADICTS" || e.status === "DISPUTED"
               ? "#d97706"
               : e.graph_kind === "code"
-              ? "#007ea7"
-              : "#003459";
+              ? "#4f46e5"
+              : "#312e81";
           ctx.lineWidth = 1.1 / cam.scale;
           ctx.globalAlpha = visiblePair ? (focusId ? 0.18 : 0.34) : 0.06;
         }
@@ -261,32 +278,48 @@ export function GraphCanvas({
           const mx = src.x + edx * tPos + (-edy / elen) * perpShift;
           const my = src.y + edy * tPos + (edx / elen) * perpShift;
           const labelText = e.status === "DISPUTED" ? `${String(e.type || "").replace(/^unmapped:/, "")} [DISPUTED]` : String(e.type || "").replace(/^unmapped:/, "");
-          ctx.save();
-          ctx.setLineDash([]);
-          ctx.globalAlpha = touchingFocus ? 1 : 0.85;
-          ctx.font = `600 ${Math.max(8.5, 9.5 / Math.max(0.85, cam.scale))}px ui-monospace, monospace`;
-          const tw = ctx.measureText(labelText).width;
-          ctx.fillStyle = e.status === "DISPUTED" ? "#fffbeb" : "rgba(255, 255, 255, 0.9)";
-          ctx.fillRect(mx - tw / 2 - 4, my - 7, tw + 8, 13);
-          ctx.fillStyle = e.status === "DISPUTED" ? "#92400e" : "#007ea7";
-          ctx.fillText(labelText, mx - tw / 2, my + 3);
-          ctx.restore();
+          edgeLabelCandidates.push({
+            mx,
+            my,
+            labelText,
+            isDisputed: e.status === "DISPUTED",
+            touchingFocus: Boolean(touchingFocus),
+          });
         }
       }
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
 
+      // Track placed label bounding boxes in world space to prevent overlaps
+      const placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+      const padWorld = 4 / cam.scale;
+      const overlapsPlaced = (x1: number, y1: number, x2: number, y2: number) =>
+        placedLabels.some((r) => !(x2 + padWorld < r.x1 || x1 - padWorld > r.x2 || y2 + padWorld < r.y1 || y1 - padWorld > r.y2));
+
       // Cluster tags anchored cleanly above cluster top edge
-      ctx.font = `600 ${Math.max(10, 11 / cam.scale)}px ui-monospace, monospace`;
+      const clusterFontPx = Math.max(10, 11 / cam.scale);
+      ctx.font = `600 ${clusterFontPx}px ui-monospace, monospace`;
       clusterBounds.forEach((b, cname) => {
         if (b.n < 2) return;
+        const tag = `[${cname}]`;
+        const tw = ctx.measureText(tag).width;
         const cx = b.x / b.n;
-        const cy = b.minY - 26;
-        ctx.fillStyle = "rgba(0, 52, 89, 0.65)";
-        ctx.fillText(`[${cname}]`, cx - 22, cy);
+        const tx = cx - tw / 2;
+        const ty = b.minY - 34 / Math.max(0.75, cam.scale);
+        ctx.fillStyle = "rgba(49, 46, 129, 0.72)";
+        ctx.fillText(tag, tx, ty);
+        placedLabels.push({ x1: tx, y1: ty - clusterFontPx, x2: tx + tw, y2: ty + 3 });
       });
 
-      // Nodes
+      // Nodes (draw circles first, then labels prioritized by selection/hover/degree)
+      const labelCandidates: Array<{
+        n: SimNode;
+        radius: number;
+        isSelected: boolean;
+        isHovered: boolean;
+        shortLabel: string;
+        activeMatch: boolean;
+      }> = [];
       for (const n of nodes) {
         const activeMatch = matchesNode(n);
         const isSelected = n.id === selectedNodeId;
@@ -299,21 +332,21 @@ export function GraphCanvas({
             ? "#d97706"
             : n.cascade_count > 0
             ? "#b91c1c"
-            : LAYER_COLORS[n.layer] ?? "#003459";
+            : LAYER_COLORS[n.layer] ?? "#312e81";
 
         ctx.beginPath();
         ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = isSelected ? "#00a8e8" : fill;
+        ctx.fillStyle = isSelected ? "#4338ca" : fill;
         ctx.fill();
         ctx.lineWidth = (isSelected || isHovered ? 2.2 : 1.2) / cam.scale;
-        ctx.strokeStyle = isSelected ? "#00171f" : "#ffffff";
+        ctx.strokeStyle = isSelected ? "#171717" : "#ffffff";
         ctx.stroke();
 
         // Draw signature 4 L-shaped Fresh Sky brackets around selected/hovered node
         if (isSelected || isHovered) {
           const pad = radius + 6;
           const arm = 5;
-          ctx.strokeStyle = "#00a8e8";
+          ctx.strokeStyle = "#4338ca";
           ctx.lineWidth = 2 / cam.scale;
           ctx.beginPath();
           // TL
@@ -347,10 +380,68 @@ export function GraphCanvas({
           const shortLabel = denseGraph && !isSelected && !isHovered && n.label.includes("/")
             ? n.label.split("/").pop() || n.label
             : n.label;
-          ctx.fillStyle = "#00171f";
-          ctx.font = `${isSelected ? "600" : "500"} ${Math.max(10, 11.5 / Math.max(0.85, cam.scale))}px "Space Grotesk", sans-serif`;
-          ctx.fillText(shortLabel, n.x + radius + 5, n.y + 4);
+          labelCandidates.push({ n, radius, isSelected, isHovered, shortLabel, activeMatch });
         }
+      }
+
+      labelCandidates.sort((a, b) => {
+        const pa = a.isSelected || a.isHovered ? 1 : 0;
+        const pb = b.isSelected || b.isHovered ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        return b.n.degree - a.n.degree;
+      });
+
+      const labelFontPx = Math.max(10, 11.5 / Math.max(0.85, cam.scale));
+      for (const c of labelCandidates) {
+        ctx.globalAlpha = c.activeMatch ? 1 : 0.14;
+        ctx.font = `${c.isSelected ? "600" : "500"} ${labelFontPx}px "Space Grotesk", sans-serif`;
+        const tw = ctx.measureText(c.shortLabel).width;
+        const th = labelFontPx;
+        const gap = c.radius + 5;
+        const slots = [
+          { x: c.n.x + gap, y: c.n.y + 4 }, // right
+          { x: c.n.x - tw / 2, y: c.n.y + gap + th * 0.85 }, // below
+          { x: c.n.x - tw / 2, y: c.n.y - gap }, // above
+          { x: c.n.x - gap - tw, y: c.n.y + 4 }, // left
+        ];
+        const chosen =
+          slots.find((s) => !overlapsPlaced(s.x, s.y - th, s.x + tw, s.y + 2)) ??
+          (c.isSelected || c.isHovered ? slots[0] : null);
+        if (!chosen) continue;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.86)";
+        ctx.fillRect(chosen.x - 2, chosen.y - th + 1, tw + 4, th + 2);
+        ctx.fillStyle = "#171717";
+        ctx.fillText(c.shortLabel, chosen.x, chosen.y);
+        placedLabels.push({ x1: chosen.x - 2, y1: chosen.y - th + 1, x2: chosen.x + tw + 2, y2: chosen.y + 3 });
+      }
+
+      // Draw edge labels with collision avoidance (prioritize disputed & focused edges)
+      edgeLabelCandidates.sort((a, b) => {
+        const pa = (a.isDisputed ? 2 : 0) + (a.touchingFocus ? 1 : 0);
+        const pb = (b.isDisputed ? 2 : 0) + (b.touchingFocus ? 1 : 0);
+        return pb - pa;
+      });
+      const edgeFontPx = Math.max(8.5, 9.5 / Math.max(0.85, cam.scale));
+      for (const el of edgeLabelCandidates) {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.font = `600 ${edgeFontPx}px ui-monospace, monospace`;
+        const tw = ctx.measureText(el.labelText).width;
+        const bx1 = el.mx - tw / 2 - 4;
+        const by1 = el.my - 7;
+        const bx2 = el.mx + tw / 2 + 4;
+        const by2 = el.my + 6;
+        if (overlapsPlaced(bx1, by1, bx2, by2) && !el.isDisputed) {
+          ctx.restore();
+          continue;
+        }
+        ctx.globalAlpha = el.touchingFocus ? 1 : 0.85;
+        ctx.fillStyle = el.isDisputed ? "#fffbeb" : "rgba(255, 255, 255, 0.9)";
+        ctx.fillRect(bx1, by1, tw + 8, 13);
+        ctx.fillStyle = el.isDisputed ? "#92400e" : "#4f46e5";
+        ctx.fillText(el.labelText, el.mx - tw / 2, el.my + 3);
+        placedLabels.push({ x1: bx1, y1: by1, x2: bx2, y2: by2 });
+        ctx.restore();
       }
       ctx.restore();
     };

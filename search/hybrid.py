@@ -92,24 +92,55 @@ class VectorIndex:
         with _connect(self.db_path) as conn:
             conn.executescript(_VEC_SCHEMA)
 
+    def has_vectors(self) -> bool:
+        """Return True if ws_claim_vec contains at least one vector row."""
+        with _connect(self.db_path) as conn:
+            return bool(conn.execute("SELECT 1 FROM ws_claim_vec LIMIT 1").fetchone())
+
     def sync_from_facts(self, facts: Iterable[dict], *, store: object | None = None) -> dict[str, int]:
         """Incrementally embed new/changed indexable facts (with contextual quote headers) and prune inactive ones."""
+        indexable = [f for f in facts if f.get("status") in _INDEXABLE_STATUSES]
+        events_by_id: dict[str, Any] = {}
+        blobs_by_hash: dict[str, str] = {}
+        if store is not None:
+            missing_quote_ids = [str(f["fact_id"]) for f in indexable if not f.get("quote")]
+            if missing_quote_ids:
+                try:
+                    if hasattr(store, "get_events_by_ids"):
+                        events_by_id = store.get_events_by_ids(missing_quote_ids)  # type: ignore[attr-defined]
+                    else:
+                        for fid in missing_quote_ids:
+                            ev = store.get_event(fid)  # type: ignore[attr-defined]
+                            if ev is not None:
+                                events_by_id[fid] = ev
+                    q_shas = [
+                        str(ev.payload["quote_sha256"])
+                        for ev in events_by_id.values()
+                        if ev.payload.get("quote_sha256")
+                    ]
+                    if q_shas:
+                        if hasattr(store, "get_blobs_by_hashes"):
+                            blobs_by_hash = store.get_blobs_by_hashes(q_shas)  # type: ignore[attr-defined]
+                        else:
+                            for sha in dict.fromkeys(q_shas):
+                                content = store.get_blob(sha)  # type: ignore[attr-defined]
+                                if content is not None:
+                                    blobs_by_hash[sha] = content
+                except Exception:
+                    events_by_id = {}
+                    blobs_by_hash = {}
+
         live: dict[str, tuple[str, str, str]] = {}
-        for f in facts:
-            if f.get("status") not in _INDEXABLE_STATUSES:
-                continue
+        for f in indexable:
             quote = str(f.get("quote") or "")
             source_id = str(f.get("source_id") or "")
-            if store is not None and not quote:
-                try:
-                    ev = store.get_event(f["fact_id"])  # type: ignore[attr-defined]
-                    if ev is not None:
-                        q_sha = ev.payload.get("quote_sha256")
-                        if q_sha:
-                            quote = store.get_blob(q_sha) or ""  # type: ignore[attr-defined]
-                        source_id = source_id or str(ev.payload.get("source_id") or "")
-                except Exception:
-                    pass
+            if not quote and store is not None:
+                ev = events_by_id.get(str(f["fact_id"]))
+                if ev is not None:
+                    q_sha = ev.payload.get("quote_sha256")
+                    if q_sha:
+                        quote = blobs_by_hash.get(str(q_sha), "")
+                    source_id = source_id or str(ev.payload.get("source_id") or "")
             txt = _fact_text(f, quote=quote, source_id=source_id)
             sha = hashlib.sha256(txt.encode("utf-8")).hexdigest()
             live[str(f["fact_id"])] = (str(f["entity_id"]), txt, sha)
@@ -278,11 +309,15 @@ def hybrid_search(
     if extra_fact_ids:
         rankings.append(list(extra_fact_ids))
 
+    from memorymesh.core.retrieval import is_fact_expired
+
     fused = rrf_fuse(rankings, k=60, limit=limit * 2)
     out: list[dict] = []
     for fid, score in fused:
         fact = mesh.store.get_fact(fid)
         if fact is None or fact.get("status") not in _INDEXABLE_STATUSES:
+            continue
+        if is_fact_expired(fact):
             continue
         if scope_filter and not subject_visible(str(fact["entity_id"]), *scope_filter):
             continue

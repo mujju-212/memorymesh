@@ -4,11 +4,18 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 from fastapi import HTTPException
+
+_ORIG_HTTPX_GET = httpx.get
+_ORIG_HTTPX_POST = httpx.post
+_ORIG_HTTPX_PATCH = httpx.patch
+_ORIG_HTTPX_DELETE = httpx.delete
+_TOKEN_TOUCH_INTERVAL_SEC = 300.0
 
 
 def hash_token(raw_token: str) -> str:
@@ -35,6 +42,28 @@ class SupabaseCloudStore:
         self.service_role_key = service_role_key or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ""
         self.anon_key = anon_key or os.environ.get("SUPABASE_ANON_KEY") or ""
         self.timeout = timeout
+        self._client = httpx.Client(timeout=self.timeout)
+        self._token_last_touch: dict[str, float] = {}
+
+    def close(self) -> None:
+        """Close the underlying pooled httpx.Client."""
+        try:
+            self._client.close()
+        except Exception:
+            pass
+
+    def _req(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        m = method.lower()
+        orig_map = {
+            "get": _ORIG_HTTPX_GET,
+            "post": _ORIG_HTTPX_POST,
+            "patch": _ORIG_HTTPX_PATCH,
+            "delete": _ORIG_HTTPX_DELETE,
+        }
+        fn = getattr(httpx, m)
+        if fn is not orig_map.get(m):
+            return fn(url, **kwargs)
+        return self._client.request(m.upper(), url, **kwargs)
 
     @property
     def configured(self) -> bool:
@@ -53,7 +82,8 @@ class SupabaseCloudStore:
         if not self.configured or not jwt_token:
             return None
         try:
-            r = httpx.get(
+            r = self._req(
+                "get",
                 f"{self.url}/auth/v1/user",
                 headers={"apikey": self.anon_key or self.service_role_key, "Authorization": f"Bearer {jwt_token}"},
                 timeout=self.timeout,
@@ -71,7 +101,8 @@ class SupabaseCloudStore:
             return None
         th = hash_token(raw_token)
         try:
-            r = httpx.get(
+            r = self._req(
+                "get",
                 f"{self.url}/rest/v1/mm_tokens",
                 headers=self._admin_headers(),
                 params={"token_hash": f"eq.{th}", "revoked_at": "is.null", "select": "id,user_id,label"},
@@ -85,22 +116,28 @@ class SupabaseCloudStore:
         if not rows:
             return None
         row = rows[0]
-        # Update last_used_at asynchronously / best-effort
-        try:
-            httpx.patch(
-                f"{self.url}/rest/v1/mm_tokens",
-                headers=self._admin_headers(),
-                params={"id": f"eq.{row['id']}"},
-                json={"last_used_at": datetime.now(timezone.utc).isoformat()},
-                timeout=5.0,
-            )
-        except Exception:
-            pass
+        # Update last_used_at at most once per 300s per token hash (best-effort)
+        now_m = time.monotonic()
+        last_touch = self._token_last_touch.get(th)
+        if last_touch is None or (now_m - last_touch) >= _TOKEN_TOUCH_INTERVAL_SEC:
+            try:
+                self._req(
+                    "patch",
+                    f"{self.url}/rest/v1/mm_tokens",
+                    headers=self._admin_headers(),
+                    params={"id": f"eq.{row['id']}"},
+                    json={"last_used_at": datetime.now(timezone.utc).isoformat()},
+                    timeout=5.0,
+                )
+                self._token_last_touch[th] = now_m
+            except Exception:
+                pass
         return row
 
     def create_token(self, user_id: str, label: str = "Laptop") -> dict[str, Any]:
         raw, prefix, th = generate_sync_token()
-        r = httpx.post(
+        r = self._req(
+            "post",
             f"{self.url}/rest/v1/mm_tokens",
             headers=self._admin_headers(),
             json={"user_id": user_id, "label": label.strip() or "Laptop", "token_prefix": prefix, "token_hash": th},
@@ -117,7 +154,8 @@ class SupabaseCloudStore:
         }
 
     def list_tokens(self, user_id: str) -> list[dict[str, Any]]:
-        r = httpx.get(
+        r = self._req(
+            "get",
             f"{self.url}/rest/v1/mm_tokens",
             headers=self._admin_headers(),
             params={
@@ -132,7 +170,8 @@ class SupabaseCloudStore:
         return r.json()
 
     def revoke_token(self, user_id: str, token_id: str) -> bool:
-        r = httpx.patch(
+        r = self._req(
+            "patch",
             f"{self.url}/rest/v1/mm_tokens",
             headers=self._admin_headers(),
             params={"id": f"eq.{token_id}", "user_id": f"eq.{user_id}"},
@@ -146,7 +185,46 @@ class SupabaseCloudStore:
                 return False
         return r.status_code == 204
 
-    def fetch_events(self, user_id: str, since_iso: str | None = None, page_size: int = 1000) -> list[dict[str, Any]]:
+    def fetch_watermark(self, user_id: str) -> tuple[int, str | None, str | None]:
+        """Return (total_count, latest_recorded_at, latest_event_id) in one lightweight request."""
+        r = self._req(
+            "get",
+            f"{self.url}/rest/v1/mm_events",
+            headers={**self._admin_headers(), "Prefer": "count=exact"},
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "recorded_at,event_id",
+                "order": "recorded_at.desc,event_id.desc",
+                "limit": "1",
+            },
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        total_count = 0
+        content_range = r.headers.get("content-range") or r.headers.get("Content-Range") or ""
+        if "/" in content_range:
+            total_part = content_range.rsplit("/", 1)[1].strip()
+            if total_part.isdigit():
+                total_count = int(total_part)
+        rows = r.json()
+        if isinstance(rows, list) and rows:
+            latest = rows[0]
+            if total_count == 0:
+                total_count = len(rows)
+            return (
+                total_count,
+                str(latest["recorded_at"]) if latest.get("recorded_at") is not None else None,
+                str(latest["event_id"]) if latest.get("event_id") is not None else None,
+            )
+        return (total_count, None, None)
+
+    def fetch_events(
+        self,
+        user_id: str,
+        since_iso: str | None = None,
+        since_event_id: str | None = None,
+        page_size: int = 1000,
+    ) -> list[dict[str, Any]]:
         """Fetch all user events from Supabase PostgREST with offset pagination."""
         all_rows: list[dict[str, Any]] = []
         offset = 0
@@ -159,9 +237,15 @@ class SupabaseCloudStore:
                 "limit": str(limit),
                 "offset": str(offset),
             }
-            if since_iso:
-                params["recorded_at"] = f"gt.{since_iso}"
-            r = httpx.get(
+            if since_iso and since_event_id:
+                params["or"] = (
+                    f"(recorded_at.gt.{since_iso},"
+                    f"and(recorded_at.eq.{since_iso},event_id.gt.{since_event_id}))"
+                )
+            elif since_iso:
+                params["recorded_at"] = f"gte.{since_iso}"
+            r = self._req(
+                "get",
                 f"{self.url}/rest/v1/mm_events",
                 headers=self._admin_headers(),
                 params=params,
@@ -198,32 +282,75 @@ class SupabaseCloudStore:
                 }
                 for ev in chunk
             ]
-            r = httpx.post(f"{self.url}/rest/v1/mm_events", headers=headers, json=rows, timeout=self.timeout)
+            r = self._req("post", f"{self.url}/rest/v1/mm_events", headers=headers, json=rows, timeout=self.timeout)
             r.raise_for_status()
             total_inserted += len(r.json())
         return total_inserted
 
-    def fetch_tombstoned_episodes(self, user_id: str) -> set[str]:
-        """Return all tombstoned episode_ids currently stored for a user."""
+    def fetch_tombstoned_episodes(self, user_id: str, page_size: int = 1000) -> set[str]:
+        """Return all tombstoned episode_ids currently stored for a user (paginated)."""
         if not self.configured:
             return set()
-        r = httpx.get(
-            f"{self.url}/rest/v1/mm_events",
-            headers=self._admin_headers(),
-            params={
-                "user_id": f"eq.{user_id}",
-                "kind": "eq.TOMBSTONE",
-                "select": "payload",
-            },
-            timeout=self.timeout,
-        )
-        r.raise_for_status()
         out: set[str] = set()
-        for row in r.json():
-            pl = row.get("payload")
-            if isinstance(pl, dict) and pl.get("episode_id"):
-                out.add(str(pl["episode_id"]))
+        offset = 0
+        limit = max(1, int(page_size))
+        while True:
+            r = self._req(
+                "get",
+                f"{self.url}/rest/v1/mm_events",
+                headers=self._admin_headers(),
+                params={
+                    "user_id": f"eq.{user_id}",
+                    "kind": "eq.TOMBSTONE",
+                    "select": "payload",
+                    "limit": str(limit),
+                    "offset": str(offset),
+                },
+                timeout=self.timeout,
+            )
+            r.raise_for_status()
+            page = r.json()
+            if not page:
+                break
+            for row in page:
+                pl = row.get("payload")
+                if isinstance(pl, dict) and pl.get("episode_id"):
+                    out.add(str(pl["episode_id"]))
+            if len(page) < limit:
+                break
+            offset += len(page)
         return out
+
+    def fetch_existing_event_ids(
+        self, user_id: str, event_ids: list[str], chunk_size: int = 100
+    ) -> set[str]:
+        """Return the subset of event_ids already stored for a user in chunked PostgREST IN queries."""
+        if not self.configured or not event_ids:
+            return set()
+        unique_ids = list(dict.fromkeys(str(eid) for eid in event_ids if eid))
+        if not unique_ids:
+            return set()
+        existing: set[str] = set()
+        step = max(1, int(chunk_size))
+        for i in range(0, len(unique_ids), step):
+            chunk = unique_ids[i : i + step]
+            r = self._req(
+                "get",
+                f"{self.url}/rest/v1/mm_events",
+                headers=self._admin_headers(),
+                params={
+                    "user_id": f"eq.{user_id}",
+                    "event_id": f"in.({','.join(chunk)})",
+                    "select": "event_id",
+                },
+                timeout=self.timeout,
+            )
+            r.raise_for_status()
+            for row in r.json():
+                eid = row.get("event_id")
+                if eid:
+                    existing.add(str(eid))
+        return existing
 
     def scrub_tombstoned_blobs(self, user_id: str, episode_ids: set[str]) -> int:
         """Physically strip _blobs and inline PII from persisted mm_events rows for tombstoned episodes."""
@@ -256,7 +383,8 @@ class SupabaseCloudStore:
                     dirty = True
             if not dirty:
                 continue
-            r = httpx.patch(
+            r = self._req(
+                "patch",
                 f"{self.url}/rest/v1/mm_events",
                 headers=self._admin_headers(),
                 params={"user_id": f"eq.{user_id}", "event_id": f"eq.{ev['event_id']}"},

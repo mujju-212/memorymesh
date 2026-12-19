@@ -128,6 +128,50 @@ def _build_episode_text(relpath: str, findings: Sequence[Finding]) -> str:
 episode_text = _build_episode_text
 
 
+def _batch_git_commit_times(root: Path, relpaths: Iterable[str]) -> dict[str, str]:
+    """Fetch most recent git commit timestamp per file using a single `git log` call."""
+    import subprocess
+    from datetime import datetime, timezone
+
+    wanted = {p.replace("\\", "/") for p in relpaths}
+    if not wanted:
+        return {}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "log", "--format=__MM_COMMIT__%cI", "--name-only"],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+
+    out = proc.stdout.decode("utf-8", "replace")
+    result: dict[str, str] = {}
+    current_ts: str | None = None
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("__MM_COMMIT__"):
+            stamp_raw = line[len("__MM_COMMIT__"):].strip()
+            try:
+                dt = datetime.fromisoformat(stamp_raw).astimezone(timezone.utc)
+                current_ts = iso_utc(dt)
+            except ValueError:
+                current_ts = None
+            continue
+        if current_ts is None:
+            continue
+        norm = line.replace("\\", "/")
+        if norm in wanted and norm not in result:
+            result[norm] = current_ts
+            if len(result) == len(wanted):
+                break
+    return result
+
+
 def scan_project(
     root: Path,
     project_id: str,
@@ -142,18 +186,24 @@ def scan_project(
     scrubber = scrub or load_scrubber()
     walked = list_project_files(root, ignore)
 
+    matched_files: list[tuple[str, Sequence[Scanner]]] = []
+    for relpath in walked:
+        matched = scanners_for(relpath, scanners)
+        if not matched:
+            continue
+        if max_files is not None and len(matched_files) >= max_files:
+            break
+        matched_files.append((relpath, matched))
+
+    commit_times = _batch_git_commit_times(root, [r for r, _ in matched_files])
+
     file_scans: list[FileScan] = []
     empty_scans: list[FileScan] = []
     issues: list[ScanIssue] = []
     considered = 0
     skipped = 0
 
-    for relpath in walked:
-        matched = scanners_for(relpath, scanners)
-        if not matched:
-            continue
-        if max_files is not None and considered >= max_files:
-            break
+    for relpath, matched in matched_files:
         considered += 1
 
         try:
@@ -165,8 +215,12 @@ def scan_project(
 
         digest = hashlib.sha256(raw_bytes).hexdigest()
         size = len(raw_bytes)
-        stamp = file_commit_time(root, relpath) or file_mtime(root, relpath)
-        valid_from = iso_utc(stamp)
+        norm_rel = relpath.replace("\\", "/")
+        if norm_rel in commit_times:
+            valid_from = commit_times[norm_rel]
+        else:
+            stamp = file_commit_time(root, relpath) or file_mtime(root, relpath)
+            valid_from = iso_utc(stamp)
 
         for scanner in matched:
             try:

@@ -115,8 +115,8 @@ memorymesh cloud sync`;
           </div>
 
           {newToken && (
-            <div style={{ padding: 14, borderRadius: 8, background: "#00171f", color: "#e0f2fe", marginBottom: 14 }}>
-              <div className="mono" style={{ fontSize: 11, color: "#7dd3fc", marginBottom: 6 }}>
+            <div style={{ padding: 14, borderRadius: 8, background: "#171717", color: "#eef2ff", marginBottom: 14 }}>
+              <div className="mono" style={{ fontSize: 11, color: "#a5b4fc", marginBottom: 6 }}>
                 NEW SECRET TOKEN (COPY NOW — SHOWN ONLY ONCE)
               </div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
@@ -124,7 +124,7 @@ memorymesh cloud sync`;
                 <button
                   type="button"
                   onClick={() => copy("tok", newToken)}
-                  style={{ background: "#00a8e8", color: "#00171f", border: "none", borderRadius: 5, padding: "5px 10px", fontWeight: 700, fontSize: 11.5, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}
+                  style={{ background: "#4338ca", color: "#171717", border: "none", borderRadius: 5, padding: "5px 10px", fontWeight: 700, fontSize: 11.5, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}
                 >
                   {copiedKey === "tok" ? <Check size={12} /> : <Copy size={12} />} {copiedKey === "tok" ? "Copied" : "Copy"}
                 </button>

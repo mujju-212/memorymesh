@@ -155,7 +155,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
         const z = (fp[i][2] + fp[j][2]) * 0.5;
         const a = lit ? 0.94 : 0.16 + Math.max(0, Math.min(1, (z + 1.2) / 2.4)) * 0.34;
         ctx.lineWidth = lit ? 1.6 : 0.9;
-        ctx.strokeStyle = lit ? `rgba(0, 168, 232, ${a})` : `rgba(0, 52, 89, ${a.toFixed(3)})`;
+        ctx.strokeStyle = lit ? `rgba(67, 56, 202, ${a})` : `rgba(49, 46, 129, ${a.toFixed(3)})`;
         ctx.beginPath();
         ctx.moveTo(fp[i][0], fp[i][1]);
         ctx.lineTo(fp[j][0], fp[j][1]);
@@ -170,13 +170,13 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
         const rad = isMain ? 5.2 : isNbr ? 3.8 : (nodes[i][3] ? 3.2 : 2.1) + depth * 0.8;
         ctx.fillStyle =
           isMain || isNbr || nodes[i][3]
-            ? `rgba(0, 168, 232, ${(isMain ? 1 : 0.62 + depth * 0.38).toFixed(2)})`
-            : `rgba(0, 52, 89, ${(0.38 + depth * 0.58).toFixed(2)})`;
+            ? `rgba(67, 56, 202, ${(isMain ? 1 : 0.62 + depth * 0.38).toFixed(2)})`
+            : `rgba(49, 46, 129, ${(0.38 + depth * 0.58).toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(fp[i][0], fp[i][1], rad, 0, Math.PI * 2);
         ctx.fill();
         if (isMain) {
-          ctx.strokeStyle = "rgba(0, 168, 232, 0.35)";
+          ctx.strokeStyle = "rgba(67, 56, 202, 0.35)";
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(fp[i][0], fp[i][1], 9, 0, Math.PI * 2);
@@ -190,9 +190,9 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
         const tw = ctx.measureText(label).width + 14;
         const lx = Math.max(8, Math.min(fw - tw - 8, fp[hovered][0] + 12));
         const ly = Math.max(24, fp[hovered][1] - 12);
-        ctx.fillStyle = "#00171f";
+        ctx.fillStyle = "#171717";
         ctx.fillRect(lx, ly - 16, tw, 22);
-        ctx.fillStyle = "#7dd3fc";
+        ctx.fillStyle = "#a5b4fc";
         ctx.fillText(label, lx + 7, ly - 2);
       }
     };
@@ -247,16 +247,16 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <svg viewBox="0 0 200 130" width="180" height="118" aria-hidden="true">
-                <polygon points="100,14 146,36 146,98 100,120 54,98 54,36" fill="#ffffff" stroke="#003459" strokeWidth="1.2" strokeDasharray="3 2.5" />
-                <polyline points="54,36 100,58 146,36" fill="none" stroke="#003459" strokeWidth="1.1" strokeDasharray="3 2.5" />
-                <line x1="100" y1="58" x2="100" y2="120" stroke="#003459" strokeWidth="1.1" strokeDasharray="3 2.5" />
-                <polygon points="106,62 140,46 140,86 106,102" fill="rgba(0,168,232,0.14)" stroke="#00a8e8" strokeWidth="1.2" />
-                <circle cx="116" cy="80" r="2.6" fill="#00a8e8" />
-                <circle cx="129" cy="66" r="2.6" fill="#00a8e8" />
-                <circle cx="131" cy="83" r="2.4" fill="#007ea7" />
-                <line x1="116" y1="80" x2="129" y2="66" stroke="#007ea7" strokeWidth="1" />
-                <line x1="116" y1="80" x2="131" y2="83" stroke="#007ea7" strokeWidth="1" />
-                <line x1="129" y1="66" x2="131" y2="83" stroke="#007ea7" strokeWidth="1" />
+                <polygon points="100,14 146,36 146,98 100,120 54,98 54,36" fill="#ffffff" stroke="#312e81" strokeWidth="1.2" strokeDasharray="3 2.5" />
+                <polyline points="54,36 100,58 146,36" fill="none" stroke="#312e81" strokeWidth="1.1" strokeDasharray="3 2.5" />
+                <line x1="100" y1="58" x2="100" y2="120" stroke="#312e81" strokeWidth="1.1" strokeDasharray="3 2.5" />
+                <polygon points="106,62 140,46 140,86 106,102" fill="rgba(67,56,202,0.14)" stroke="#4338ca" strokeWidth="1.2" />
+                <circle cx="116" cy="80" r="2.6" fill="#4338ca" />
+                <circle cx="129" cy="66" r="2.6" fill="#4338ca" />
+                <circle cx="131" cy="83" r="2.4" fill="#4f46e5" />
+                <line x1="116" y1="80" x2="129" y2="66" stroke="#4f46e5" strokeWidth="1" />
+                <line x1="116" y1="80" x2="131" y2="83" stroke="#4f46e5" strokeWidth="1" />
+                <line x1="129" y1="66" x2="131" y2="83" stroke="#4f46e5" strokeWidth="1" />
               </svg>
             </div>
             <div className="mm-bento-copy">
@@ -290,20 +290,20 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
             </div>
           </article>
 
-          {/* 4. 24 MCP Tools · Multi-Agent (Wide Row 2) */}
+          {/* 4. 25 MCP Tools · Multi-Agent (Wide Row 2) */}
           <article className="mm-bento-card wide mm-blur-reveal" onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <div className="mm-iso-diamonds" aria-hidden="true">
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#d97757" }} />Claude</div>
-                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#00171f" }} />Cursor</div>
-                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#00a8e8" }} />Antigrav</div>
-                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#007ea7" }} />Codex</div>
+                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#171717" }} />Cursor</div>
+                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4338ca" }} />Antigrav</div>
+                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4f46e5" }} />Codex</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4f46e5" }} />Gemini</div>
-                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#003459" }} />24 MCP</div>
+                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#312e81" }} />25 MCP</div>
               </div>
             </div>
             <div className="mm-bento-copy">
-              <h3>24 MCP Tools · Shared Across Agents</h3>
+              <h3>25 MCP Tools · Shared Across Agents</h3>
               <p>Wire Claude Code, Cursor, Antigravity, and Codex once globally. What one agent verifies is immediately queryable with provenance by every other agent.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "sync")}>
                 Connect & Sync <ArrowRight size={12} />
@@ -315,18 +315,18 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <svg viewBox="0 0 240 130" width="224" height="122" aria-hidden="true">
-                <line className="mm-flow-dash" x1="52" y1="62" x2="120" y2="86" stroke="#00a8e8" strokeWidth="1.4" strokeDasharray="3.5 3" />
-                <line className="mm-flow-dash" x1="120" y1="86" x2="188" y2="48" stroke="#00a8e8" strokeWidth="1.4" strokeDasharray="3.5 3" />
+                <line className="mm-flow-dash" x1="52" y1="62" x2="120" y2="86" stroke="#4338ca" strokeWidth="1.4" strokeDasharray="3.5 3" />
+                <line className="mm-flow-dash" x1="120" y1="86" x2="188" y2="48" stroke="#4338ca" strokeWidth="1.4" strokeDasharray="3.5 3" />
                 <line x1="52" y1="62" x2="188" y2="48" stroke="#7c96a8" strokeWidth="1" strokeDasharray="3 3" />
-                <circle cx="52" cy="62" r="22" fill="#f4fafe" stroke="#003459" strokeDasharray="3 2.5" />
-                <circle cx="52" cy="62" r="3" fill="#003459" />
-                <text x="52" y="100" textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#003459">Jan · as_of</text>
-                <circle cx="120" cy="86" r="22" fill="rgba(0,168,232,0.12)" stroke="#00a8e8" strokeDasharray="3 2.5" />
-                <circle cx="120" cy="86" r="3.2" fill="#00a8e8" />
-                <text x="120" y="122" textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#007ea7" fontWeight="600">diff()</text>
-                <circle cx="188" cy="48" r="22" fill="#f4fafe" stroke="#003459" strokeDasharray="3 2.5" />
-                <circle cx="188" cy="48" r="3" fill="#003459" />
-                <text x="188" y="86" textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#003459">Now · active</text>
+                <circle cx="52" cy="62" r="22" fill="#f8fafc" stroke="#312e81" strokeDasharray="3 2.5" />
+                <circle cx="52" cy="62" r="3" fill="#312e81" />
+                <text x="52" y="100" textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#312e81">Jan · as_of</text>
+                <circle cx="120" cy="86" r="22" fill="rgba(67,56,202,0.12)" stroke="#4338ca" strokeDasharray="3 2.5" />
+                <circle cx="120" cy="86" r="3.2" fill="#4338ca" />
+                <text x="120" y="122" textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#4f46e5" fontWeight="600">diff()</text>
+                <circle cx="188" cy="48" r="22" fill="#f8fafc" stroke="#312e81" strokeDasharray="3 2.5" />
+                <circle cx="188" cy="48" r="3" fill="#312e81" />
+                <text x="188" y="86" textAnchor="middle" fontFamily="monospace" fontSize="10" fill="#312e81">Now · active</text>
               </svg>
             </div>
             <div className="mm-bento-copy">
@@ -360,10 +360,10 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <svg viewBox="0 0 220 130" width="210" height="122" aria-hidden="true">
-                <path className="mm-flow-dash" d="M24,96 Q62,96 76,65 T128,65" fill="none" stroke="#00a8e8" strokeWidth="1.6" strokeDasharray="3 3" />
-                <polygon points="76,57 84,65 76,73 68,65" fill="#007ea7" />
-                <path d="M132,32 L176,44 L176,74 C176,94 154,106 154,106 C154,106 132,94 132,74 Z" fill="rgba(0,168,232,0.12)" stroke="#00a8e8" strokeWidth="1.3" strokeDasharray="3.5 2.5" />
-                <polyline points="145,69 152,76 164,61" fill="none" stroke="#003459" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                <path className="mm-flow-dash" d="M24,96 Q62,96 76,65 T128,65" fill="none" stroke="#4338ca" strokeWidth="1.6" strokeDasharray="3 3" />
+                <polygon points="76,57 84,65 76,73 68,65" fill="#4f46e5" />
+                <path d="M132,32 L176,44 L176,74 C176,94 154,106 154,106 C154,106 132,94 132,74 Z" fill="rgba(67,56,202,0.12)" stroke="#4338ca" strokeWidth="1.3" strokeDasharray="3.5 2.5" />
+                <polyline points="145,69 152,76 164,61" fill="none" stroke="#312e81" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
             <div className="mm-bento-copy">

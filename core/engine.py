@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from memorymesh.capture.scrub import scrub_secrets
 from memorymesh.core.config_loader import PolicyConfig, load_policy_config
 from memorymesh.core.entities import EntityResolver
 from memorymesh.core.events import (
@@ -28,9 +31,11 @@ from memorymesh.core.nl_query import parse_nl_query
 from memorymesh.core.semantic_contradiction import detect_semantic_contradictions, verify_draft_against_memory
 from memorymesh.core.predicates import PredicateRegistry
 from memorymesh.core.replay import replay_incremental, replay_store
-from memorymesh.core.retrieval import execute_recall
+from memorymesh.core.retrieval import execute_recall, is_fact_expired
 from memorymesh.core.store import MemoryStore
 from memorymesh.core.trust import TrustEngine
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryMesh:
@@ -207,6 +212,7 @@ class MemoryMesh:
         extractor_version: str = "direct-v1",
         auto_replay: bool = True,
         enforce_source_class: bool = False,
+        scrub: bool = True,
     ) -> dict[str, Any]:
         """Submit a structured claim (creating an Episode if needed) and replay deterministically."""
         self._sync_runtime_schema_if_needed()
@@ -215,6 +221,13 @@ class MemoryMesh:
             raise PermissionError(
                 f"Agent {agent_id!r} is not allowed to assert source_class {sc_enum.value!r}"
             )
+
+        if scrub:
+            quote = scrub_secrets(quote)
+            if isinstance(value, str):
+                value = scrub_secrets(value)
+            if raw_text is not None:
+                raw_text = scrub_secrets(raw_text)
 
         now_utc = datetime.now(timezone.utc)
         occ = ensure_utc(occurred_at) if occurred_at is not None else (
@@ -299,6 +312,7 @@ class MemoryMesh:
         *,
         auto_replay: bool = True,
         enforce_source_class: bool = False,
+        scrub: bool = True,
     ) -> dict[str, Any]:
         """Atomically ingest multiple episodes and claims inside one SQLite transaction."""
         if not episodes_with_claims:
@@ -322,8 +336,11 @@ class MemoryMesh:
                         )
                     occ = ensure_utc(ep_item["occurred_at"]) if ep_item.get("occurred_at") is not None else now_utc
                     rec = ensure_utc(ep_item["recorded_at"]) if ep_item.get("recorded_at") is not None else occ
+                    ep_raw_text = str(ep_item["raw_text"])
+                    if scrub:
+                        ep_raw_text = scrub_secrets(ep_raw_text)
                     ep_id = self.add_episode(
-                        raw_text=str(ep_item["raw_text"]),
+                        raw_text=ep_raw_text,
                         source_id=str(ep_item["source_id"]),
                         source_class=ep_sc,
                         agent_id=ep_agent,
@@ -341,12 +358,18 @@ class MemoryMesh:
                                 f"Agent {ep_agent!r} is not allowed to assert source_class {c_sc.value!r}"
                             )
                         vf = ensure_utc(c["valid_from"]) if c.get("valid_from") is not None else occ
+                        c_value = c["value"]
+                        if scrub and isinstance(c_value, str):
+                            c_value = scrub_secrets(c_value)
+                        else:
+                            c_value = str(c_value)
+                        c_quote = scrub_secrets(str(c["quote"])) if scrub else str(c["quote"])
                         claim = self._prepare_claim_payload(
                             episode_id=ep_id,
                             subject=str(c["subject"]),
                             predicate=str(c["predicate"]),
-                            value=str(c["value"]),
-                            quote=str(c["quote"]),
+                            value=c_value,
+                            quote=c_quote,
                             source_id=str(c.get("source_id", ep_item["source_id"])),
                             source_class=c_sc,
                             agent_id=ep_agent,
@@ -384,14 +407,40 @@ class MemoryMesh:
                     self.store.conn.rollback()
                 raise
 
+        if auto_replay and touched_partitions and self._db_path_str != ":memory:":
+            try:
+                if len(touched_partitions) > 25:
+                    self.sync_vectors()
+                else:
+                    for ent_id, pred_name in touched_partitions:
+                        self.sync_vectors(entity_id=ent_id, predicate=pred_name)
+            except Exception:
+                pass
         if auto_replay and self.alert_dispatcher is not None:
             self._emit_alerts_for_current_state()
+        if auto_replay and touched_partitions:
+            self._refresh_summary_if_workspace()
         return {
             "episode_ids": episode_ids,
             "claim_ids": claim_ids,
             "duplicates": duplicates,
             "touched_partitions": len(touched_partitions),
         }
+
+    def _refresh_summary_if_workspace(self) -> None:
+        """Fail-safely refresh `.memorymesh/SUMMARY.md` when backed by a workspace DB file."""
+        db_p = getattr(self, "_db_path_str", None)
+        if not db_p or db_p == ":memory:":
+            return
+        try:
+            p = Path(db_p)
+            if p.parent.name != ".memorymesh":
+                return
+            from memorymesh.context.summary import write_summary_file
+
+            write_summary_file(self, p.parent.parent, create_dir=False)
+        except Exception:
+            pass
 
     def init_codebase(
         self,
@@ -483,13 +532,25 @@ class MemoryMesh:
     def replay(self) -> dict[str, Any]:
         with self.store._write_lock:
             self._sync_runtime_schema_if_needed()
-            return replay_store(self.store, self.cfg, persist=True)
+            res = replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                self.sync_vectors()
+            except Exception:
+                pass
+        return res
 
     def rebuild(self) -> dict[str, Any]:
         with self.store._write_lock:
             self._sync_runtime_schema_if_needed()
             self.store.clear_derived_tables()
-            return replay_store(self.store, self.cfg, persist=True)
+            res = replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                self.sync_vectors()
+            except Exception:
+                pass
+        return res
 
     def recall(
         self,
@@ -715,9 +776,25 @@ class MemoryMesh:
             )
             touched = self._partitions_for_claim_ids([winner_claim_id, *loser_claim_ids])
             if touched:
-                replay_incremental(self.store, self.cfg, touched)
+                try:
+                    replay_incremental(self.store, self.cfg, touched)
+                except Exception as exc:
+                    logger.warning(
+                        "replay_incremental failed during resolve_dispute (%s); falling back to full replay_store",
+                        exc,
+                    )
+                    replay_store(self.store, self.cfg, persist=True)
             else:
-                self.replay()
+                replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                if touched and len(touched) <= 10:
+                    for e, p in touched:
+                        self.sync_vectors(entity_id=e, predicate=p)
+                else:
+                    self.sync_vectors()
+            except Exception:
+                pass
         return {"resolution_id": env.event_id, "winner_claim_id": winner_claim_id, "loser_claim_ids": loser_claim_ids}
 
     def retract_episode(
@@ -745,8 +822,66 @@ class MemoryMesh:
                 recorded_at=ts,
             )
             touched = self._partitions_for_episode(episode_id)
-            replay_incremental(self.store, self.cfg, touched)
+            try:
+                replay_incremental(self.store, self.cfg, touched)
+            except Exception as exc:
+                logger.warning(
+                    "replay_incremental failed during retract_episode (%s); falling back to full replay_store",
+                    exc,
+                )
+                replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:":
+            try:
+                if touched and len(touched) <= 10:
+                    for e, p in touched:
+                        self.sync_vectors(entity_id=e, predicate=p)
+                else:
+                    self.sync_vectors()
+            except Exception:
+                pass
         return {"retraction_id": env.event_id, "episode_id": episode_id}
+
+    def retract_claim(
+        self,
+        claim_id: str,
+        reason: str,
+        retracted_by: str = "admin@local",
+        retracted_at: datetime | str | None = None,
+    ) -> dict[str, Any]:
+        if not self.trust_engine.can_resolve(retracted_by):
+            raise PermissionError(f"Agent {retracted_by!r} is not authorized to retract claims")
+        ts = ensure_utc(retracted_at) if retracted_at is not None else datetime.now(timezone.utc)
+        payload = {
+            "target_kind": "CLAIM",
+            "target_id": claim_id,
+            "reason": reason,
+            "retracted_by": retracted_by,
+            "retracted_at": ts.isoformat(),
+        }
+        with self.store._write_lock:
+            env, _ = self.store.append_event(
+                EventKind.RETRACTION,
+                payload,
+                agent_id=retracted_by,
+                recorded_at=ts,
+            )
+            touched = self._partitions_for_claim_ids([claim_id])
+            try:
+                replay_incremental(self.store, self.cfg, touched)
+            except Exception as exc:
+                logger.warning(
+                    "replay_incremental failed during retract_claim (%s); falling back to full replay_store",
+                    exc,
+                )
+                replay_store(self.store, self.cfg, persist=True)
+        if self._db_path_str != ":memory:" and touched:
+            try:
+                for e, p in touched:
+                    self.sync_vectors(entity_id=e, predicate=p)
+            except Exception:
+                pass
+        self._refresh_summary_if_workspace()
+        return {"retraction_id": env.event_id, "claim_id": claim_id}
 
     def forget_episode(
         self,
@@ -775,8 +910,20 @@ class MemoryMesh:
             self.store.delete_blobs_for_episode(episode_id)
             self.store.delete_fts_for_episode(episode_id)
             touched = self._partitions_for_episode(episode_id)
-            replay_incremental(self.store, self.cfg, touched)
+            try:
+                replay_incremental(self.store, self.cfg, touched)
+            except Exception as exc:
+                logger.warning(
+                    "replay_incremental failed during forget_episode (%s); falling back to full replay_store",
+                    exc,
+                )
+                replay_store(self.store, self.cfg, persist=True)
             self.store.scrub_wal_and_vacuum()
+        if self._db_path_str != ":memory:":
+            try:
+                self.sync_vectors()
+            except Exception:
+                pass
         return {"tombstone_id": env.event_id, "episode_id": episode_id}
 
     def brief(
@@ -1128,7 +1275,8 @@ class MemoryMesh:
             if not entity_ids:
                 return []
             facts = [f for f in facts if f["entity_id"] in entity_ids]
-        active_facts = [f for f in facts if f.get("status") == "ACTIVE"]
+        now_dt = datetime.now(timezone.utc)
+        active_facts = [f for f in facts if f.get("status") == "ACTIVE" and not is_fact_expired(f, now_dt)]
         return detect_semantic_contradictions(
             active_facts,
             resolve_quote=self._batch_quote_resolver(active_facts),
@@ -1155,7 +1303,8 @@ class MemoryMesh:
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]
-        active = [f for f in facts if f["status"] == "ACTIVE"]
+        now_dt = datetime.now(timezone.utc)
+        active = [f for f in facts if f["status"] == "ACTIVE" and not is_fact_expired(f, now_dt)]
         hist = [f for f in facts if f["status"] in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}]
         return verify_draft_against_memory(
             draft_text,

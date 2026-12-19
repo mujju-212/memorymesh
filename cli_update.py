@@ -93,6 +93,7 @@ def cmd_update(args: argparse.Namespace) -> int:
             plan=args.plan,
             force=args.force,
             backfill_history=int(getattr(args, "backfill_history", 0)),
+            include_codebase=bool(getattr(args, "include_codebase", False)),
         )
 
     try:
@@ -209,6 +210,7 @@ def register_update_commands(subparsers) -> None:
         help="replay up to N recent manifest-changing commits since last scan",
     )
     u.add_argument("--quiet", action="store_true", help="print nothing unless something failed")
+    u.add_argument("--include-codebase", action="store_true", help="Also update AST symbol & markdown codebase index")
     u.add_argument("--json", action="store_true")
     u.add_argument(
         "--wait",
