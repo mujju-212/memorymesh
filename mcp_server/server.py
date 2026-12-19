@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ CORE_MCP_TOOLS: frozenset[str] = frozenset({
     "ask",
     "recall",
     "remember",
+    "remember_note",
     "history",
     "explain",
     "list_disputes",
@@ -65,6 +67,11 @@ CORE_MCP_TOOLS: frozenset[str] = frozenset({
     "impact",
     "verify_project",
 })
+
+
+def _normalize_predicate(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-]+", "_", (raw or "").strip().lower()).strip("_")
+    return cleaned or raw
 MCP_PROFILES: frozenset[str] = frozenset({"core", "full"})
 
 
@@ -268,7 +275,7 @@ def create_mcp_server(
         subject: str,
         predicate: str,
         value: str,
-        quote: str,
+        quote: str | None = None,
         evidence_basis: str = "OBSERVED",
         source_id: str | None = None,
         source_class: str = "AUTHORITATIVE_USER",
@@ -292,7 +299,9 @@ def create_mcp_server(
 
         require_ws = bool(project is not None or level is not None)
         target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
-        suspicious_hits = detect_injections(f"{quote}\n{value}\n{subject}")
+        norm_predicate = _normalize_predicate(predicate)
+        raw_quote = quote if quote is not None else f"{subject} {norm_predicate}: {value}"
+        suspicious_hits = detect_injections(f"{raw_quote}\n{value}\n{subject}")
         if suspicious_hits:
             sc = SourceClass.EXTERNAL_UNTRUSTED
         is_registered = resolved_agent in target_mm.trust_engine._agents_cfg
@@ -337,11 +346,11 @@ def create_mcp_server(
             )
         )
         scrubber = load_scrubber()
-        clean_quote = scrub_secrets(scrubber(quote))
+        clean_quote = scrub_secrets(scrubber(raw_quote))
         clean_value = scrub_secrets(scrubber(value))
         return target_mm.remember(
             subject=qualified_subject,
-            predicate=predicate,
+            predicate=norm_predicate,
             value=clean_value,
             quote=clean_quote,
             source_id=source_id or resolved_agent,
@@ -358,6 +367,109 @@ def create_mcp_server(
             depends_on=depends_on,
             polarity=bool(polarity),
         )
+
+    @server.tool(
+        description=(
+            "Low-friction write: save a concise natural-language decision, convention, or preference "
+            "with automatic secret scrubbing, predicate normalization, and rule extraction."
+        )
+    )
+    @_structured_errors
+    def remember_note(
+        note: str,
+        subject: str | None = None,
+        predicate: str | None = None,
+        context: dict[str, str] | None = None,
+        event_type: str = "STATE",
+        source_class: str = "AUTHORITATIVE_USER",
+        path: str | None = None,
+        project: str | None = None,
+        level: str | None = None,
+    ) -> dict[str, Any]:
+        text = (note or "").strip()
+        if not text:
+            raise ValueError("note must be non-empty")
+
+        scrubber = load_scrubber()
+        clean_note = scrub_secrets(scrubber(text))
+
+        # Resolve a sensible default subject if omitted
+        eff_subject = (subject or "").strip()
+        if not eff_subject:
+            require_ws = bool(project is not None or level is not None)
+            target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+            proj_id = None
+            if ws is not None:
+                try:
+                    proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+                except Exception:
+                    proj_id = None
+            if proj_id:
+                eff_subject = f"project:{proj_id}"
+            elif ws is not None:
+                eff_subject = f"workspace:{ws.workspace_id}"
+            else:
+                eff_subject = "general"
+
+        # Try deterministic rule extraction when caller didn't specify a predicate
+        if predicate is None:
+            from datetime import datetime, timezone
+            from memorymesh.capture.rule_extractor import extract_claims_rule_based
+
+            extracted = extract_claims_rule_based(
+                clean_note,
+                occurred_at=datetime.now(timezone.utc),
+                role=Role.USER,
+                known_subjects=[eff_subject] if eff_subject else None,
+            )
+            if extracted:
+                results = []
+                for c in extracted[:5]:
+                    c_subj = subject.strip() if (subject and subject.strip()) else (c.get("subject") or eff_subject)
+                    c_pred = _normalize_predicate(c.get("predicate") or "decision_note")
+                    c_val = str(c.get("value") or clean_note)
+                    c_ctx = {**(c.get("context") or {}), **(context or {})} or None
+                    c_ev = c.get("event_type") or event_type
+                    r = remember(
+                        subject=c_subj,
+                        predicate=c_pred,
+                        value=c_val,
+                        quote=clean_note,
+                        source_class=source_class,
+                        context=c_ctx,
+                        event_type=c_ev if isinstance(c_ev, str) else c_ev.value,
+                        path=path,
+                        project=project,
+                        level=level,
+                    )
+                    results.append(r)
+                return {
+                    "mode": "extracted",
+                    "saved": len(results),
+                    "scrubbed_note": clean_note,
+                    "results": results,
+                }
+
+        res = remember(
+            subject=eff_subject,
+            predicate=_normalize_predicate(predicate or "decision_note"),
+            value=clean_note,
+            quote=clean_note,
+            source_class=source_class,
+            context=context,
+            event_type=event_type,
+            path=path,
+            project=project,
+            level=level,
+        )
+        if isinstance(res, dict) and "error" in res:
+            return res
+        return {
+            "mode": "note",
+            "saved": 1,
+            "scrubbed_note": clean_note,
+            "result": res,
+        }
 
     @server.tool(description="Query memory with intent routing (current, as_of, history, disputes, impact).")
     @_structured_errors

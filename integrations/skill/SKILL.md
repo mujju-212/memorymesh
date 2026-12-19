@@ -5,7 +5,7 @@ description: Persistent temporal project memory via MemoryMesh MCP. Use to load 
 
 # MemoryMesh
 
-Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. Works uniformly across Claude Code, OpenAI Codex CLI, Cursor, and Antigravity.
+Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. Works uniformly across Claude Code, OpenAI Codex CLI, Cursor, Gemini CLI, and Antigravity.
 
 ## Core Rules
 
@@ -15,7 +15,7 @@ Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. 
    - Stop and do not pick a side silently.
    - Present both conflicting values with their **source**, **timestamp**, and **quote**.
    - Direct the user to resolve via `memorymesh resolve` (CLI) or the MemoryMesh Web UI.
-4. **Write selectively mid-session**: `Stop` and `PreCompact` hooks auto-capture full transcripts at session end/compaction. Do **not** manually log routine steps—only call `remember()` for high-salience items:
+4. **Write selectively mid-session**: `Stop` and `PreCompact` hooks auto-capture full transcripts at session end/compaction. Do **not** manually log routine steps—call `remember_note(note=...)` (fastest) or `remember(...)` for high-salience items:
    - Durable decisions or user preferences (`event_type="STATE"`, default)
    - Migrations or superseded choices (`event_type="UPDATE"`)
    - Factual fixes to prior memory (`event_type="CORRECTION"`)
@@ -27,17 +27,18 @@ Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. 
 1. **Start**: `get_context(query="<task>", budget_tokens=2000, scope="project")`
 2. **Targeted lookup**: `recall(subject, predicate, intent="current")` or `ask(question="<q>")`
 3. **Pre-edit check**: `impact(file_path="<path>")`
-4. **Key moment**: `remember(subject, predicate, value, quote, event_type="STATE"|"UPDATE"|"CORRECTION")`
+4. **Key moment**: `remember_note(note="<decision/convention>")` or `remember(subject, predicate, value, event_type="STATE"|"UPDATE"|"CORRECTION")`
 5. **Verify / maintain** (when asked or stale): `list_disputes()`, `verify_project()`, `update_project(plan=True)`, `init_project()`
 
-## Tool Reference (`core` — 11 tools)
+## Tool Reference (`core` — 12 tools)
 
 | Tool | Use when | Key parameters |
 | :--- | :--- | :--- |
 | `get_context` | Session start or broad task briefing | `query`, `budget_tokens=2000`, `path`, `project`, `scope="project"`, `refresh=False` |
 | `ask` | Natural-language question over memory | `question`, `path`, `project`, `scope` |
 | `recall` | Structured lookup (`current`, historical, scoped) | `subject`, `predicate`, `query`, `intent="current"`, `as_of`, `known_at`, `context`, `include_rejected=False`, `context_mode="applicable"`, `path`, `project`, `scope` |
-| `remember` | High-salience mid-session write | `subject`, `predicate`, `value`, `quote`, `evidence_basis="OBSERVED"`, `source_id=None`, `source_class="AUTHORITATIVE_USER"`, `context`, `valid_from`, `valid_to`, `event_type="STATE"` |
+| `remember_note` | Zero-friction natural-language decision/convention note | `note`, `subject`, `predicate`, `context`, `event_type="STATE"`, `source_class="AUTHORITATIVE_USER"`, `path`, `project`, `level` |
+| `remember` | Structured high-salience write (`quote` optional) | `subject`, `predicate`, `value`, `quote=None`, `evidence_basis="OBSERVED"`, `source_id=None`, `source_class="AUTHORITATIVE_USER"`, `context`, `valid_from`, `valid_to`, `event_type="STATE"` |
 | `history` | Full evolution of a fact over time | `subject`, `predicate`, `path`, `project`, `scope` |
 | `explain` | Evidence, quote, and confidence for a fact | `fact_id`, `path` |
 | `list_disputes` | Inspect unresolved conflicting facts | `path` |

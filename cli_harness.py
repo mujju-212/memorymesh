@@ -126,7 +126,7 @@ def register_harness_commands(sub) -> None:
     s = sub.add_parser(
         "setup", help="wire this project into a harness (Claude Code / Antigravity)"
     )
-    s.add_argument("harness", choices=["claude-code", "antigravity", "cursor", "codex"])
+    s.add_argument("harness", choices=["claude-code", "antigravity", "cursor", "codex", "gemini-cli"])
     s.add_argument("--root", default=None, help="project root (default: cwd)")
     s.add_argument("--global", dest="global_skill", action="store_true", help="install the cross-project global MemoryMesh SKILL.md for this harness")
     s.add_argument(

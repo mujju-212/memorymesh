@@ -412,6 +412,23 @@ def setup_harness(
         agents_path = Path(rules_path) if rules_path else pdir / "AGENTS.md"
         astatus = _upsert_agents_md(agents_path, pdir, pid, dry_run=dry_run)
         out.append(f"{agents_path.name}: {astatus}")
+    elif harness == "gemini-cli":
+        mcp_path = pdir / ".gemini" / "settings.json"
+        data, status = merge_mcp_json(
+            _read_json(mcp_path),
+            mcp_entry(python, root=pdir, agent_id="gemini-cli@local", profile=profile),
+            overwrite,
+        )
+        out.append(f".gemini/settings.json: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+        gemini_md = Path(rules_path) if rules_path else pdir / "GEMINI.md"
+        gstatus = _upsert_agents_md(gemini_md, pdir, pid, dry_run=dry_run)
+        out.append(f"{gemini_md.name}: {gstatus}")
     elif harness == "antigravity":
         rp = Path(rules_path) if rules_path else pdir / ".agent" / "rules" / "memorymesh.md"
         _write(rp, render_rules(pdir, pid), dry_run, out)
@@ -443,6 +460,10 @@ def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, 
         "codex": (
             h / ".codex" / "skills" / "memorymesh" / "SKILL.md",
             h / ".codex" / "config.toml",
+        ),
+        "gemini-cli": (
+            h / ".gemini" / "skills" / "memorymesh" / "SKILL.md",
+            h / ".gemini" / "settings.json",
         ),
     }
     if harness not in mapping:

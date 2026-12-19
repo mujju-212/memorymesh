@@ -59,6 +59,19 @@ def session_start(
         _log(f"[{cwd}] {n}")
     if ready.loc is None:
         return None
+    try:
+        from memorymesh.sync.auto import auto_sync
+
+        sync_res = auto_sync(
+            ready.loc.db_path,
+            direction="pull",
+            agent_id=os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@local"),
+            ws_mm_dir=ready.loc.ws.mm_dir,
+        )
+        if sync_res.get("status") == "error":
+            _log(f"[{cwd}] auto_sync pull failed: {sync_res.get('error')}")
+    except Exception:
+        pass
     text = build(ready.loc, budget_tokens=budget).text
     if ready.notes:
         text += (

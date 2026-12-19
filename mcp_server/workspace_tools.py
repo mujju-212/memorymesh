@@ -221,7 +221,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
         path: Optional[str] = None,
         project: Optional[str] = None,
     ) -> dict:
-        """Impact analysis for a Python file: direct/transitive importers, tests, and linked facts."""
+        """Impact analysis for a source file (Python, TS/JS, Go, Rust): direct/transitive importers, tests, and linked facts."""
         import dataclasses
         from memorymesh.codegraph.store import CodeGraphStore
         from memorymesh.core.engine import MemoryMesh
@@ -241,7 +241,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
                         "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=?", (loc.project_id,)
                     ).fetchone()[0]
                     py_cnt = mm.store.conn.execute(
-                        "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=? AND kind='file' AND lang='python'",
+                        "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=? AND kind='file' AND lang IN ('python','typescript','javascript','go','rust')",
                         (loc.project_id,),
                     ).fetchone()[0]
                     e_cnt = mm.store.conn.execute(

@@ -12,6 +12,16 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from memorymesh.codegraph.model import ClaimRef, CodeEdge, CodeNode, ImpactReport
+from memorymesh.codegraph.polyglot import (
+    extract_go_imports,
+    extract_js_imports,
+    extract_rust_targets,
+    is_polyglot_test_file,
+    load_go_modules,
+    load_ts_path_aliases,
+    resolve_go_targets,
+    resolve_js_target,
+)
 from memorymesh.codegraph.python_ast import FileParseResult, parse_python_file, resolve_import_edges
 from memorymesh.scan.walker import SkipFile, list_project_files, read_file
 from memorymesh.workspace import DEFAULT_IGNORE
@@ -171,6 +181,10 @@ def _index_polyglot_files(
         ".tsx": "typescript",
         ".js": "javascript",
         ".jsx": "javascript",
+        ".mts": "typescript",
+        ".cts": "typescript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
         ".go": "go",
         ".rs": "rust",
         ".java": "java",
@@ -182,6 +196,13 @@ def _index_polyglot_files(
         ".pdf": "pdf",
     }
     rel_set = set(relpaths)
+    ts_configs = load_ts_path_aliases(root, relpaths)
+    go_modules = load_go_modules(root, relpaths)
+    go_files_by_dir: dict[str, list[str]] = {}
+    for r in relpaths:
+        if r.endswith(".go") and not r.endswith("_test.go"):
+            d = "" if "/" not in r else r.rsplit("/", 1)[0]
+            go_files_by_dir.setdefault(d, []).append(r)
     nodes: list[CodeNode] = []
     edges: list[CodeEdge] = []
 
@@ -244,32 +265,40 @@ def _index_polyglot_files(
                 _add_sym("function", m.group(1))
             for m in _JS_METHOD_RE.finditer(content):
                 _add_sym("function", m.group(1))
-            for m in _JS_IMPORT_RE.finditer(content):
-                raw_target = m.group(1)
-                cand_base = (base_dir / raw_target).as_posix()
-                norm_parts: list[str] = []
-                for part in cand_base.split("/"):
-                    if part in {"", "."}:
-                        continue
-                    if part == ".." and norm_parts:
-                        norm_parts.pop()
-                    else:
-                        norm_parts.append(part)
-                norm = "/".join(norm_parts)
-                for trial in (norm, f"{norm}.ts", f"{norm}.tsx", f"{norm}.js", f"{norm}.jsx", f"{norm}/index.ts", f"{norm}/index.tsx", f"{norm}/index.js"):
-                    if trial in rel_set:
-                        edges.append(CodeEdge(project_id, fnid, f"file:{trial}", "imports"))
-                        break
+            is_test = is_polyglot_test_file(rel, lang)
+            for spec in extract_js_imports(content):
+                hit = resolve_js_target(rel, spec, rel_set, ts_configs)
+                if hit and hit != rel:
+                    edges.append(CodeEdge(project_id, fnid, f"file:{hit}", "imports"))
+                    if is_test:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{hit}", "tests"))
         elif lang == "go":
             for m in _GO_TYPE_RE.finditer(content):
                 _add_sym("class", m.group(1))
             for m in _GO_FUNC_RE.finditer(content):
                 _add_sym("function", m.group(1))
+            is_test = is_polyglot_test_file(rel, lang)
+            for spec in extract_go_imports(content):
+                for tgt in resolve_go_targets(spec, go_modules, go_files_by_dir):
+                    if tgt != rel:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "imports"))
+                        if is_test:
+                            edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "tests"))
+            if is_test:
+                pkg_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
+                for peer in go_files_by_dir.get(pkg_dir, []):
+                    if peer != rel:
+                        edges.append(CodeEdge(project_id, fnid, f"file:{peer}", "tests"))
         elif lang == "rust":
             for m in _RUST_TYPE_RE.finditer(content):
                 _add_sym("class", m.group(1))
             for m in _RUST_FN_RE.finditer(content):
                 _add_sym("function", m.group(1))
+            is_test = is_polyglot_test_file(rel, lang)
+            for tgt in extract_rust_targets(rel, content, rel_set):
+                edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "imports"))
+                if is_test:
+                    edges.append(CodeEdge(project_id, fnid, f"file:{tgt}", "tests"))
         elif lang == "java":
             for m in _JAVA_CLASS_RE.finditer(content):
                 _add_sym("class", m.group(1))
