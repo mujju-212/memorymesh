@@ -410,7 +410,7 @@ def create_hub_app(
                 ep_id = str(ev.payload.get("episode_id", ""))
                 if ep_id in tombstoned_episodes:
                     continue
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = ev.payload.get(h_key)
                     if h and h not in blobs:
                         content = mm.store.get_blob(h)

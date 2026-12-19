@@ -427,6 +427,12 @@ def detect_semantic_contradictions(
     return contradictions
 
 
+_CLAUSE_NEGATION_RE = re.compile(
+    r"\b(not|no|never|doesn't|does not|don't|do not|isn't|is not|aren't|are not|without|disabled|removed|deprecated|no longer)\b",
+    re.IGNORECASE,
+)
+
+
 def verify_draft_against_memory(
     draft_text: str,
     active_facts: list[dict[str, Any]],
@@ -480,6 +486,17 @@ def verify_draft_against_memory(
     }
 
     hist_list = historical_facts or []
+    for hf in hist_list:
+        ent = str(hf["entity_id"])
+        all_entities.add(ent)
+        if ent not in entity_aliases:
+            entity_aliases[ent] = _norm_entity_names(ent)
+
+    # Recompute draft_entities now that historical/retracted entities are registered
+    draft_entities = {
+        ent for ent, aliases in entity_aliases.items()
+        if any(re.search(rf"(?<!\w){re.escape(al)}(?!\w)", draft_low) for al in aliases)
+    }
 
     for sent in sentences:
         sent_low = sent.lower()
@@ -513,6 +530,26 @@ def verify_draft_against_memory(
                     if clause_ctx is None or _contexts_overlap(clause_ctx, a.get("context"))
                 ]
                 if not act_matches:
+                    if (
+                        hf.get("status") == "RETRACTED"
+                        and not _CLAUSE_NEGATION_RE.search(clause_low)
+                        and re.search(rf"(?<!\w){re.escape(hval.lower())}(?!\w)", clause_low)
+                    ):
+                        _add_issue(
+                            {
+                                "kind": "RETRACTED_VALUE_IN_DRAFT",
+                                "sentence": sent,
+                                "detail": (
+                                    f"Draft asserts retracted value '{hval}' for "
+                                    f"{hf['entity_id']}.{hf['predicate']}"
+                                ),
+                                "active_fact_id": hf["fact_id"],
+                                "entity_id": hf["entity_id"],
+                                "predicate": hf["predicate"],
+                                "active_value": None,
+                                "active_quote": resolve_quote(hf) if resolve_quote else str(hf.get("quote") or ""),
+                            }
+                        )
                     continue
                 act_vals = {str(a.get("value") or "").strip().lower() for a in act_matches}
                 if hval.lower() in act_vals:
@@ -548,6 +585,33 @@ def verify_draft_against_memory(
                 if clause_ctx is not None and not _contexts_overlap(clause_ctx, af.get("context")):
                     continue
                 qa = resolve_quote(af) if resolve_quote else str(af.get("quote") or "")
+                if af.get("polarity") in (False, 0) and not _CLAUSE_NEGATION_RE.search(clause_low):
+                    pred_clean = str(af["predicate"]).removeprefix("unmapped:").replace("_", " ").lower()
+                    pred_tokens = [t for t in re.findall(r"[a-z0-9]+", pred_clean) if len(t) >= 3]
+                    aval = str(af.get("value") or "").strip().lower()
+                    val_matched = len(aval) >= 2 and bool(re.search(rf"(?<!\w){re.escape(aval)}(?!\w)", clause_low))
+                    pred_matched = bool(pred_tokens) and all(
+                        re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", clause_low) for tok in pred_tokens
+                    )
+                    if (val_matched and (pred_matched or aval not in {"true", "false", "yes", "no"})) or (
+                        aval in {"true", "yes"} and pred_matched
+                    ):
+                        _add_issue(
+                            {
+                                "kind": "DRAFT_NEGATED_FACT_CONTRADICTION",
+                                "sentence": sent,
+                                "detail": (
+                                    f"Draft positively asserts '{af['value']}' for {af['entity_id']}.{af['predicate']}, "
+                                    f"which is actively negated (polarity=False)"
+                                ),
+                                "active_fact_id": af["fact_id"],
+                                "entity_id": af["entity_id"],
+                                "predicate": af["predicate"],
+                                "active_value": af["value"],
+                                "active_quote": qa,
+                            }
+                        )
+                        continue
                 fact_txt = f"{af['predicate'].replace('_', ' ')} {af['value']} {qa}".strip()
                 clash = _check_pair_clash(clause, fact_txt)
                 if clash:

@@ -581,6 +581,15 @@ class MemoryMesh:
             if v is None and redacted.get("value_sha256"):
                 v = self.store.get_blob(redacted["value_sha256"])
             redacted["value"] = v if v is not None else "[REDACTED BY TOMBSTONE]"
+            if not redacted.get("context") and redacted.get("context_sha256"):
+                raw_ctx = self.store.get_blob(redacted["context_sha256"])
+                if raw_ctx is not None:
+                    try:
+                        parsed_ctx = json.loads(raw_ctx)
+                        if isinstance(parsed_ctx, dict):
+                            redacted["context"] = parsed_ctx
+                    except Exception:
+                        redacted["context"] = {}
         return redacted
 
     def explain(self, fact_id: str) -> dict[str, Any]:
@@ -763,6 +772,14 @@ class MemoryMesh:
             self.store.delete_fts_for_episode(episode_id)
             touched = self._partitions_for_episode(episode_id)
             replay_incremental(self.store, self.cfg, touched)
+            # Physically scrub deleted PII bytes from SQLite WAL & freelist pages on file DBs
+            if str(self.store.db_path) != ":memory:":
+                try:
+                    self.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    self.store.conn.execute("VACUUM")
+                    self.store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception:
+                    pass
         return {"tombstone_id": env.event_id, "episode_id": episode_id}
 
     def brief(
@@ -1088,9 +1105,23 @@ class MemoryMesh:
             facts = [f for f in facts if f["entity_id"] == ent_id]
         return detect_semantic_contradictions(facts, resolve_quote=self._quote_for_fact, nli_fn=nli_fn)
 
-    def verify_draft(self, draft_text: str, subject: str | None = None) -> dict[str, Any]:
+    def verify_draft(
+        self,
+        draft_text: str,
+        subject: str | None = None,
+        project: str | None = None,
+    ) -> dict[str, Any]:
         """Post-generation self-contradiction verifier: check an LLM draft against ACTIVE beliefs (Pillar 3)."""
         facts = self.store.list_facts()
+        if project:
+            p_low = project.strip().lower()
+            prefix = f"project:{p_low}"
+            facts = [
+                f for f in facts
+                if str(f.get("entity_id") or "").lower() == prefix
+                or str(f.get("entity_id") or "").lower().startswith(prefix + "/")
+                or str((f.get("context") or {}).get("project") or "").lower() == p_low
+            ]
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]

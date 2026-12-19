@@ -146,7 +146,7 @@ def test_hub_push_emits_alerts():
         ev_payloads = []
         for ev in src.store.get_events():
             ev_blobs = {}
-            for k in ("content_sha256", "quote_sha256", "value_sha256"):
+            for k in ("content_sha256", "quote_sha256", "value_sha256", "context_sha256"):
                 sha = ev.payload.get(k)
                 if sha:
                     b = src.store.get_blob(sha)

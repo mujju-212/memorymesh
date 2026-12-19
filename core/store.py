@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from memorymesh.core.events import EventEnvelope, EventKind, ensure_utc, iso_utc
-from memorymesh.core.hashing import compute_event_id, sha256_hex, sha256_text
+from memorymesh.core.hashing import canonical_json, compute_event_id, sha256_hex, sha256_text
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS events (
@@ -308,7 +308,7 @@ class MemoryStore:
                 ).fetchall():
                     p = json.loads(r["payload"])
                     ep_id = p.get("episode_id")
-                    for h_key in ("quote_sha256", "value_sha256"):
+                    for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                         h = p.get(h_key)
                         if not h:
                             continue
@@ -376,6 +376,18 @@ class MemoryStore:
                         raise ValueError("value_sha256 does not match value")
                     clean_payload["value_sha256"] = v_sha
                     blobs_to_write[v_sha] = str(val)
+            if "context" in clean_payload:
+                ctx = clean_payload.get("context")
+                if isinstance(ctx, dict) and ctx:
+                    clean_payload.pop("context", None)
+                    ctx_json = canonical_json(ctx)
+                    ctx_sha = sha256_text(ctx_json)
+                    if clean_payload.get("context_sha256") and clean_payload["context_sha256"] != ctx_sha:
+                        raise ValueError("context_sha256 does not match context")
+                    clean_payload["context_sha256"] = ctx_sha
+                    blobs_to_write[ctx_sha] = ctx_json
+                elif clean_payload.get("context_sha256"):
+                    clean_payload.pop("context", None)
 
         event_id = preserve_event_id if preserve_event_id is not None else compute_event_id(kind_enum, clean_payload)
         id_field = {

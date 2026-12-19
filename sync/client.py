@@ -104,7 +104,7 @@ class SyncClient:
                     if content is not None:
                         ev_blobs[c_sha] = content
             elif ev.kind == EventKind.CLAIM and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = ev.payload.get(h_key)
                     if h:
                         content = self.mm.store.get_blob(h)
@@ -194,7 +194,7 @@ class SyncClient:
                     else:
                         live_hashes.add(h)
             elif kind_str == EventKind.CLAIM.value:
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = payload.get(h_key)
                     if h:
                         if str(payload.get("episode_id", "")) in tombstoned_episodes:
@@ -207,7 +207,7 @@ class SyncClient:
                 if h and ev.event_id not in tombstoned_episodes:
                     live_hashes.add(h)
             elif ev.kind == EventKind.CLAIM:
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = ev.payload.get(h_key)
                     if h and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
                         live_hashes.add(h)
@@ -264,7 +264,7 @@ class SyncClient:
                         if c_sha and c_sha in safe_blobs:
                             ev_blobs[c_sha] = safe_blobs[c_sha]
                     elif kind_enum == EventKind.CLAIM and str(payload.get("episode_id", "")) not in tombstoned_episodes:
-                        for h_key in ("quote_sha256", "value_sha256"):
+                        for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                             h = payload.get(h_key)
                             if h and h in safe_blobs:
                                 ev_blobs[h] = safe_blobs[h]

@@ -52,7 +52,7 @@ def test_shuffle_determinism_and_drop_replay_equivalence(seed: int, n_claims: in
     mm2 = MemoryMesh(":memory:")
     for ev in events:
         ev_blobs: dict[str, str] = {}
-        for key in ("content_sha256", "quote_sha256", "value_sha256"):
+        for key in ("content_sha256", "quote_sha256", "value_sha256", "context_sha256"):
             sha = ev.payload.get(key)
             if sha:
                 blob = mm1.store.get_blob(sha)
