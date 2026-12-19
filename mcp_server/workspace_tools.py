@@ -94,7 +94,7 @@ def _init_payload(loc, res, notes) -> dict:
     return out
 
 
-def register_workspace_tools(mcp, on_workspace=None) -> list:
+def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] | frozenset[str] | None = None) -> list:
     def get_context(
         query: Optional[str] = None,
         budget_tokens: int = 2000,
@@ -305,6 +305,10 @@ def register_workspace_tools(mcp, on_workspace=None) -> list:
         impact,
         verify_project,
     ]
+    registered: list[str] = []
     for fn in tools:
+        if allowed_tools is not None and fn.__name__ not in allowed_tools:
+            continue
         mcp.tool(name=fn.__name__, description=fn.__doc__)(fn)
-    return [fn.__name__ for fn in tools]
+        registered.append(fn.__name__)
+    return registered

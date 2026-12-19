@@ -98,6 +98,9 @@ def cmd_setup(args) -> int:
             args.harness,
             dry_run=args.dry_run,
             overwrite=args.force_config,
+            capture_hooks=not getattr(args, "no_capture_hooks", False),
+            full_tools=getattr(args, "full_tools", False),
+            disable_native_memory=getattr(args, "disable_native_memory", False),
         )
         print("\n".join(lines))
         return code
@@ -112,6 +115,8 @@ def cmd_setup(args) -> int:
         git_hooks=not args.no_git_hooks,
         overwrite=args.force_config,
         rules_path=args.rules_path,
+        capture_hooks=not getattr(args, "no_capture_hooks", False),
+        full_tools=getattr(args, "full_tools", False),
     )
     print("\n".join(lines))
     return code
@@ -141,6 +146,21 @@ def register_harness_commands(sub) -> None:
         "--generic-rules",
         action="store_true",
         help="print a path-agnostic rules text (for global/user-level rules)",
+    )
+    s.add_argument(
+        "--full-tools",
+        action="store_true",
+        help="expose all 25 MCP tools instead of the default 11-tool core profile",
+    )
+    s.add_argument(
+        "--no-capture-hooks",
+        action="store_true",
+        help="skip wiring Claude Code PreCompact and Stop auto-capture hooks",
+    )
+    s.add_argument(
+        "--disable-native-memory",
+        action="store_true",
+        help="for Codex global setup, set memories.disable_on_external_context = true in config.toml",
     )
     s.set_defaults(func=cmd_setup)
 

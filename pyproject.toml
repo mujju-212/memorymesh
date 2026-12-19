@@ -55,7 +55,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-memorymesh = ["config/*.yaml", "capture/snippets/*.md", "web_static/**"]
+memorymesh = ["config/*.yaml", "capture/snippets/*.md", "integrations/skill/*.md", "web_static/**"]
 "memorymesh.web_static" = ["*"]
 "memorymesh.web_static.assets" = ["*"]
 

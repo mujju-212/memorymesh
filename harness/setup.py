@@ -1,9 +1,10 @@
-"""`memorymesh setup claude-code|antigravity`: configure project harness & git hooks."""
+"""`memorymesh setup claude-code|cursor|codex|antigravity`: configure harness, hooks & MCP."""
 from __future__ import annotations
 
 import copy
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -13,6 +14,8 @@ from memorymesh.harness.ops import ensure_ready, project_env, run_cli
 from memorymesh.locate import LocateError, NoProject, NoWorkspace, locate
 
 HOOK_MARK = "memorymesh.harness.claude_hook"
+PRE_COMPACT_MARK = "memorymesh.capture.hooks.pre_compact"
+STOP_MARK = "memorymesh.capture.hooks.stop"
 MCP_NAME = "memorymesh"
 GITIGNORE_LINES = (
     "hook.log",
@@ -27,13 +30,20 @@ def command_line(argv: list[str]) -> str:
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
-def mcp_entry(python: str, root=None, agent_id: str | None = None) -> dict:
+def mcp_entry(
+    python: str,
+    root=None,
+    agent_id: str | None = None,
+    profile: str | None = None,
+) -> dict:
     entry: dict = {"command": python, "args": ["-m", "memorymesh.mcp_server.server"]}
-    env = {}
+    env: dict[str, str] = {}
     if root:
         env["MEMORYMESH_ROOT"] = str(root)
     if agent_id:
         env["MEMORYMESH_AGENT_ID"] = agent_id
+    if profile:
+        env["MEMORYMESH_MCP_PROFILE"] = profile
     if env:
         entry["env"] = env
     return entry
@@ -85,6 +95,52 @@ def merge_claude_settings(
     return data, "added", warnings
 
 
+def _merge_named_claude_hook(
+    data: dict,
+    event_name: str,
+    marker: str,
+    command: str,
+    timeout: int = 90,
+    overwrite: bool = False,
+) -> str:
+    groups = data.setdefault("hooks", {}).setdefault(event_name, [])
+    for g in groups:
+        for h in g.get("hooks", []):
+            cmd = h.get("command", "")
+            if marker in cmd:
+                if cmd == command:
+                    return "unchanged"
+                if overwrite:
+                    h["command"], h["timeout"] = command, timeout
+                    return "updated"
+                return "conflict"
+    groups.append(
+        {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+    )
+    return "added"
+
+
+def merge_claude_lifecycle_hooks(
+    existing: dict | None,
+    *,
+    pre_compact_cmd: str,
+    stop_cmd: str,
+    timeout: int = 90,
+    overwrite: bool = False,
+) -> tuple[dict, dict[str, str]]:
+    """Idempotently merge PreCompact and Stop auto-capture hooks into Claude settings."""
+    data = copy.deepcopy(existing) if existing else {}
+    statuses = {
+        "PreCompact": _merge_named_claude_hook(
+            data, "PreCompact", PRE_COMPACT_MARK, pre_compact_cmd, timeout=timeout, overwrite=overwrite
+        ),
+        "Stop": _merge_named_claude_hook(
+            data, "Stop", STOP_MARK, stop_cmd, timeout=timeout, overwrite=overwrite
+        ),
+    }
+    return data, statuses
+
+
 def render_rules(root, project_id: str | None = None) -> str:
     where = (
         f"Project root: `{root}`"
@@ -102,21 +158,34 @@ def render_rules(root, project_id: str | None = None) -> str:
 
 1. At the start of every session call MCP tool `get_context` with `path={path_arg}`.
 2. If it says there is no workspace or the project is not scanned, call `init_project` with the same
-   `path` (add `create_workspace=true` if there is no workspace). Then read the docs it lists and record
-   durable facts (decisions, conventions, constraints) with `remember`, quoting the source. Then call
-   `project_pending` with `ack=["enrichment"]`.
-3. If `get_context` lists pending items, handle them, then `project_pending` with `ack=[refs]`.
-4. When the user makes or confirms a decision, convention or constraint, call `remember` right away.
-   Never store secrets, tokens or credentials.
-5. After large changes (dependencies, CI, Docker, config) call `update_project`.
-6. Pass `path` on every MemoryMesh tool call.
+   `path` (add `create_workspace=true` if there is no workspace).
+3. Before refactoring shared files, call `impact(file_path="<target>", path={path_arg})` to inspect
+   importers, tests, and linked facts.
+4. When the user makes or confirms a durable decision, preference, migration (`UPDATE`), or correction
+   (`CORRECTION`), call `remember` with an exact `quote`. Never store secrets, tokens, or credentials.
+5. If `recall`, `ask`, or `list_disputes` returns `DISPUTED` or `abstain: true`, present both conflicting
+   values with sources/quotes and ask the user to resolve via `memorymesh resolve` or the Web UI.
+6. After large dependency, CI, Docker, or config changes, call `update_project(path={path_arg})`.
+7. Pass `path` on every MemoryMesh tool call.
 """
 
 
+def _render_cursor_mdc(root, project_id: str | None = None) -> str:
+    frontmatter = (
+        "---\n"
+        "description: MemoryMesh temporal project memory & code impact rules\n"
+        "alwaysApply: true\n"
+        "---\n\n"
+    )
+    return frontmatter + render_rules(root, project_id)
+
+
 def antigravity_mcp_snippet(
-    python: str, agent_id: str = "antigravity@laptop"
+    python: str,
+    agent_id: str = "antigravity@laptop",
+    profile: str | None = "core",
 ) -> dict:
-    return {"mcpServers": {MCP_NAME: mcp_entry(python, agent_id=agent_id)}}
+    return {"mcpServers": {MCP_NAME: mcp_entry(python, agent_id=agent_id, profile=profile)}}
 
 
 def _read_json(p: Path) -> dict | None:
@@ -149,6 +218,46 @@ def ensure_gitignore(mm_dir: Path) -> bool:
     return True
 
 
+def _upsert_marked_block(
+    target_path: Path,
+    block: str,
+    *,
+    dry_run: bool = False,
+) -> str:
+    start_mark = "<!-- memorymesh:start -->"
+    end_mark = "<!-- memorymesh:end -->"
+    wrapped = f"{start_mark}\n{block.strip()}\n{end_mark}"
+    existing = target_path.read_text("utf-8") if target_path.is_file() else ""
+    pat = re.compile(rf"{re.escape(start_mark)}[\s\S]*?{re.escape(end_mark)}")
+    if pat.search(existing):
+        updated = pat.sub(wrapped, existing)
+        if updated == existing:
+            return "unchanged"
+        status = "updated"
+    else:
+        updated = (existing.rstrip() + "\n\n" + wrapped + "\n") if existing.strip() else (wrapped + "\n")
+        status = "added"
+    if not dry_run:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(updated, "utf-8")
+    return status
+
+
+def _upsert_claude_md(claude_md_path: Path, dry_run: bool = False) -> str:
+    """Add or update MemoryMesh discovery note in ~/.claude/CLAUDE.md without touching other rules."""
+    block = (
+        "# memorymesh\n"
+        "- **memorymesh** (`~/.claude/skills/memorymesh/SKILL.md`) - Conflict-aware, bi-temporal project memory & code graph (`mcp__memorymesh__*`).\n"
+        "At session start, call `get_context` (or `ask`/`recall`) before assuming architecture or conventions, call `impact(file_path=...)` before risky refactors, and call `remember` when durable decisions or corrections are confirmed."
+    )
+    return _upsert_marked_block(claude_md_path, block, dry_run=dry_run)
+
+
+def _upsert_agents_md(agents_md_path: Path, root, project_id: str | None, dry_run: bool = False) -> str:
+    """Add or update MemoryMesh instructions in project AGENTS.md without clobbering existing rules."""
+    return _upsert_marked_block(agents_md_path, render_rules(root, project_id), dry_run=dry_run)
+
+
 def setup_harness(
     harness: str,
     root,
@@ -158,11 +267,14 @@ def setup_harness(
     git_hooks: bool = True,
     overwrite: bool = False,
     rules_path: str | None = None,
+    capture_hooks: bool = True,
+    full_tools: bool = False,
 ) -> tuple[int, list[str]]:
-    """Wire a project into Claude Code or Antigravity."""
+    """Wire a project into Claude Code, Cursor, Codex CLI, or Antigravity."""
     out: list[str] = []
     root = Path(root).resolve()
     python = "python" if portable else sys.executable
+    profile = "full" if full_tools else "core"
 
     try:
         loc = locate(root)
@@ -213,10 +325,10 @@ def setup_harness(
         mcp_path = pdir / ".mcp.json"
         data, status = merge_mcp_json(
             _read_json(mcp_path),
-            mcp_entry(python, root=pdir, agent_id="claude-code@laptop"),
+            mcp_entry(python, root=pdir, agent_id="claude-code@laptop", profile=profile),
             overwrite,
         )
-        out.append(f".mcp.json: {status}")
+        out.append(f".mcp.json: {status} (profile={profile})")
         if status in ("added", "updated"):
             _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
         elif status == "conflict":
@@ -231,27 +343,83 @@ def setup_harness(
         )
         out.append(f".claude/settings.local.json SessionStart hook: {sstatus}")
         out.extend(f"  WARNING: {w}" for w in warns)
-        if sstatus in ("added", "updated"):
+
+        changed_settings = sstatus in ("added", "updated")
+        if capture_hooks:
+            pre_cmd = command_line([python, "-m", PRE_COMPACT_MARK])
+            stop_cmd = command_line([python, "-m", STOP_MARK])
+            sdata, lstatuses = merge_claude_lifecycle_hooks(
+                sdata,
+                pre_compact_cmd=pre_cmd,
+                stop_cmd=stop_cmd,
+                overwrite=overwrite,
+            )
+            for ev_name, ev_status in lstatuses.items():
+                out.append(f".claude/settings.local.json {ev_name} hook: {ev_status}")
+                if ev_status in ("added", "updated"):
+                    changed_settings = True
+                elif ev_status == "conflict":
+                    out.append(
+                        f"  an existing {ev_name} memorymesh hook differs; kept it (use --force-config to replace)"
+                    )
+
+        if changed_settings:
             _write(sp, json.dumps(sdata, indent=2) + "\n", dry_run, out)
         elif sstatus == "conflict":
             out.append(
                 "  an existing memorymesh hook differs; kept it (use --force-config to replace)"
             )
-        out.append(
-            "Next: restart Claude Code in this folder, approve the project MCP server once, "
-            "and open a fresh session. Stop/PreCompact hooks are untouched."
+        hook_note = (
+            "SessionStart, PreCompact, and Stop hooks are wired."
+            if capture_hooks
+            else "SessionStart hook is wired (PreCompact/Stop skipped via --no-capture-hooks)."
         )
+        out.append(
+            f"Next: restart Claude Code in this folder, approve the project MCP server once, "
+            f"and open a fresh session. {hook_note}"
+        )
+    elif harness == "cursor":
+        mcp_path = pdir / ".cursor" / "mcp.json"
+        data, status = merge_mcp_json(
+            _read_json(mcp_path),
+            mcp_entry(python, root=pdir, agent_id="cursor@local", profile=profile),
+            overwrite,
+        )
+        out.append(f".cursor/mcp.json: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+        rp = Path(rules_path) if rules_path else pdir / ".cursor" / "rules" / "memorymesh.mdc"
+        _write(rp, _render_cursor_mdc(pdir, pid), dry_run, out)
+    elif harness == "codex":
+        toml_path = pdir / ".codex" / "config.toml"
+        existing_toml = toml_path.read_text("utf-8") if toml_path.is_file() else None
+        merged_toml, status = merge_codex_toml(
+            existing_toml,
+            mcp_entry(python, root=pdir, agent_id="codex@local", profile=profile),
+            overwrite=overwrite,
+        )
+        out.append(f".codex/config.toml: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(toml_path, merged_toml, dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+        agents_path = Path(rules_path) if rules_path else pdir / "AGENTS.md"
+        astatus = _upsert_agents_md(agents_path, pdir, pid, dry_run=dry_run)
+        out.append(f"{agents_path.name}: {astatus}")
     elif harness == "antigravity":
         rp = Path(rules_path) if rules_path else pdir / ".agent" / "rules" / "memorymesh.md"
         _write(rp, render_rules(pdir, pid), dry_run, out)
         out.append(
-            "Antigravity MCP config is global. Add this server via its MCP settings (raw config) — "
-            "UNVERIFIED location/format, check Antigravity's docs:"
+            "Antigravity MCP config is global (~/.gemini/config/mcp_config.json). "
+            "Run `memorymesh setup antigravity --global` or add this entry:"
         )
-        out.append(json.dumps(antigravity_mcp_snippet(python), indent=2))
-        out.append(
-            "Also ensure the rules file location is the one Antigravity reads (use --rules-path)."
-        )
+        out.append(json.dumps(antigravity_mcp_snippet(python, profile=profile), indent=2))
     else:
         return 2, [f"unknown harness {harness!r}"]
     return 0, out
@@ -285,14 +453,14 @@ def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, 
 def _render_codex_mcp_toml(entry: dict) -> str:
     """Render a TOML [mcp_servers.memorymesh] section with valid TOML escaping."""
     lines = [
-        f"[{ 'mcp_servers.' + MCP_NAME }]",
+        f"[{'mcp_servers.' + MCP_NAME}]",
         f"command = {json.dumps(str(entry['command']))}",
         f"args = [{', '.join(json.dumps(str(a)) for a in entry.get('args', []))}]",
     ]
     env = entry.get("env") or {}
     if env:
         lines.append("")
-        lines.append(f"[{ 'mcp_servers.' + MCP_NAME }.env]")
+        lines.append(f"[{'mcp_servers.' + MCP_NAME}.env]")
         for k, v in sorted(env.items()):
             lines.append(f"{k} = {json.dumps(str(v))}")
     return "\n".join(lines) + "\n"
@@ -300,8 +468,6 @@ def _render_codex_mcp_toml(entry: dict) -> str:
 
 def _strip_toml_table(text: str, prefix: str) -> str:
     """Remove TOML table sections matching `[prefix]` or `[prefix.*]` cleanly."""
-    import re
-
     out_lines: list[str] = []
     skip = False
     hdr_re = re.compile(r"^\s*\[([^\]]+)\]")
@@ -316,8 +482,55 @@ def _strip_toml_table(text: str, prefix: str) -> str:
     return (cleaned + "\n\n") if cleaned else ""
 
 
+def _ensure_codex_disable_native_memory(text: str) -> tuple[str, bool]:
+    """Ensure `disable_on_external_context = true` under `[memories]` without clobbering other keys."""
+    hdr_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+    key_re = re.compile(r"^\s*disable_on_external_context\s*=")
+    lines = text.splitlines()
+    in_memories = False
+    found_memories = False
+    found_key = False
+    insert_idx: int | None = None
+    out: list[str] = []
+
+    for i, ln in enumerate(lines):
+        m = hdr_re.match(ln)
+        if m:
+            sec = m.group(1).strip()
+            if in_memories and not found_key:
+                out.append("disable_on_external_context = true")
+                found_key = True
+            in_memories = sec == "memories"
+            if in_memories:
+                found_memories = True
+            out.append(ln)
+            continue
+        if in_memories and key_re.match(ln):
+            out.append("disable_on_external_context = true")
+            found_key = True
+            continue
+        out.append(ln)
+
+    if in_memories and not found_key:
+        out.append("disable_on_external_context = true")
+        found_key = True
+
+    if not found_memories:
+        cleaned = "\n".join(out).rstrip()
+        prefix = (cleaned + "\n\n") if cleaned else ""
+        updated = prefix + "[memories]\ndisable_on_external_context = true\n"
+    else:
+        updated = "\n".join(out).rstrip() + "\n"
+
+    return updated, (updated != text)
+
+
 def merge_codex_toml(
-    existing_text: str | None, entry: dict, overwrite: bool = False
+    existing_text: str | None,
+    entry: dict,
+    overwrite: bool = False,
+    *,
+    disable_native_memory: bool = False,
 ) -> tuple[str, str]:
     """Merge `[mcp_servers.memorymesh]` into Codex CLI's `config.toml`."""
     raw = existing_text or ""
@@ -333,45 +546,26 @@ def merge_codex_toml(
                 existing_table = {}
     if existing_table is not None:
         if existing_table == entry:
-            return raw, "unchanged"
-        if not overwrite:
-            return raw, "conflict"
-        raw = _strip_toml_table(raw, f"mcp_servers.{MCP_NAME}")
-        status = "updated"
+            status = "unchanged"
+            merged = raw
+        elif not overwrite:
+            status = "conflict"
+            merged = raw
+        else:
+            raw = _strip_toml_table(raw, f"mcp_servers.{MCP_NAME}")
+            status = "updated"
+            merged = raw + _render_codex_mcp_toml(entry)
     else:
         status = "added"
         if raw.strip():
             raw = raw.rstrip() + "\n\n"
-    return raw + _render_codex_mcp_toml(entry), status
+        merged = raw + _render_codex_mcp_toml(entry)
 
-
-def _upsert_claude_md(claude_md_path: Path, dry_run: bool = False) -> str:
-    """Add or update MemoryMesh discovery note in ~/.claude/CLAUDE.md without touching other rules."""
-    import re
-
-    start_mark = "<!-- memorymesh:start -->"
-    end_mark = "<!-- memorymesh:end -->"
-    block = (
-        f"{start_mark}\n"
-        "# memorymesh\n"
-        "- **memorymesh** (`~/.claude/skills/memorymesh/SKILL.md`) - Conflict-aware, bi-temporal project memory & code graph (`mcp__memorymesh__*`).\n"
-        "At session start, call `get_context` (or `ask`/`recall`) before assuming architecture or conventions, and call `remember` when decisions or constraints are confirmed.\n"
-        f"{end_mark}"
-    )
-    existing = claude_md_path.read_text("utf-8") if claude_md_path.is_file() else ""
-    pat = re.compile(rf"{re.escape(start_mark)}[\s\S]*?{re.escape(end_mark)}")
-    if pat.search(existing):
-        updated = pat.sub(block, existing)
-        if updated == existing:
-            return "unchanged"
-        status = "updated"
-    else:
-        updated = (existing.rstrip() + "\n\n" + block + "\n") if existing.strip() else (block + "\n")
-        status = "added"
-    if not dry_run:
-        claude_md_path.parent.mkdir(parents=True, exist_ok=True)
-        claude_md_path.write_text(updated, "utf-8")
-    return status
+    if disable_native_memory:
+        merged, mem_changed = _ensure_codex_disable_native_memory(merged)
+        if mem_changed and status == "unchanged":
+            status = "updated"
+    return merged, status
 
 
 def install_global_skill(
@@ -380,6 +574,9 @@ def install_global_skill(
     dry_run: bool = False,
     overwrite: bool = False,
     home_override: Path | None = None,
+    capture_hooks: bool = True,
+    full_tools: bool = False,
+    disable_native_memory: bool = False,
 ) -> tuple[int, list[str]]:
     """Initialize central ~/.memorymesh/, install Global SKILL.md, and wire shared global MCP config."""
     from memorymesh.workspace import ensure_global_workspace, global_home_dir
@@ -392,9 +589,10 @@ def install_global_skill(
     except KeyError:
         return 2, [f"error: unsupported harness {harness!r} for global setup"]
 
+    profile = "full" if full_tools else "core"
     mm_home = global_home_dir()
     central_db = mm_home / "memory.db"
-    entry = mcp_entry(sys.executable, agent_id=f"{harness}@local")
+    entry = mcp_entry(sys.executable, agent_id=f"{harness}@local", profile=profile)
     entry.setdefault("env", {})["MEMORYMESH_DB"] = str(central_db)
     entry["env"]["MEMORYMESH_HOME"] = str(mm_home)
 
@@ -404,7 +602,7 @@ def install_global_skill(
             f"[dry-run] Global MemoryMesh setup for '{harness}':",
             f"  central db : {central_db}",
             f"  skill file : {skill_dest} ({len(content)} bytes)",
-            f"  mcp config : {mcp_dest} (agent_id={harness}@local)",
+            f"  mcp config : {mcp_dest} (agent_id={harness}@local, profile={profile})",
         ]
 
     lines: list[str] = []
@@ -423,7 +621,12 @@ def install_global_skill(
     # 3. Merge Global MCP server entry without clobbering other MCP servers
     if mcp_dest.suffix == ".toml":
         existing_toml = mcp_dest.read_text(encoding="utf-8") if mcp_dest.is_file() else None
-        merged_toml, status = merge_codex_toml(existing_toml, entry, overwrite=overwrite)
+        merged_toml, status = merge_codex_toml(
+            existing_toml,
+            entry,
+            overwrite=overwrite,
+            disable_native_memory=disable_native_memory,
+        )
         if status in {"added", "updated"}:
             mcp_dest.parent.mkdir(parents=True, exist_ok=True)
             mcp_dest.write_text(merged_toml, encoding="utf-8")
@@ -438,12 +641,38 @@ def install_global_skill(
         if status in {"added", "updated"}:
             mcp_dest.parent.mkdir(parents=True, exist_ok=True)
             mcp_dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
-    lines.append(f"global MCP config ({status}) -> {mcp_dest}")
+    lines.append(f"global MCP config ({status}, profile={profile}) -> {mcp_dest}")
 
-    # 4. For Claude Code global setup, register a short instruction block in ~/.claude/CLAUDE.md
+    # 4. For Claude Code global setup, register ~/.claude/CLAUDE.md note + global lifecycle hooks
     if harness == "claude-code":
         h_root = (home_override or Path.home()).resolve()
         cmd_status = _upsert_claude_md(h_root / ".claude" / "CLAUDE.md", dry_run=dry_run)
         lines.append(f"global CLAUDE.md note ({cmd_status}) -> {h_root / '.claude' / 'CLAUDE.md'}")
+
+        settings_path = h_root / ".claude" / "settings.json"
+        existing_settings = _read_json(settings_path)
+        ss_cmd = command_line([sys.executable, "-m", HOOK_MARK, "session-start", "--bootstrap"])
+        sdata, sstatus, warns = merge_claude_settings(existing_settings, ss_cmd, overwrite=overwrite)
+        changed = sstatus in {"added", "updated"}
+        lines.append(f"global SessionStart hook ({sstatus}) -> {settings_path}")
+        lines.extend(f"  WARNING: {w}" for w in warns)
+
+        if capture_hooks:
+            pre_cmd = command_line([sys.executable, "-m", PRE_COMPACT_MARK])
+            stop_cmd = command_line([sys.executable, "-m", STOP_MARK])
+            sdata, lstatuses = merge_claude_lifecycle_hooks(
+                sdata,
+                pre_compact_cmd=pre_cmd,
+                stop_cmd=stop_cmd,
+                overwrite=overwrite,
+            )
+            for ev_name, ev_status in lstatuses.items():
+                lines.append(f"global {ev_name} hook ({ev_status}) -> {settings_path}")
+                if ev_status in {"added", "updated"}:
+                    changed = True
+
+        if changed:
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            settings_path.write_text(json.dumps(sdata, indent=2) + "\n", encoding="utf-8")
 
     return 0, lines

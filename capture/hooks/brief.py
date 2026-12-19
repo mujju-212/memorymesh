@@ -12,9 +12,9 @@ from memorymesh.core.engine import MemoryMesh
 
 def run_brief(
     db: str,
-    subjects: list[str],
-    env: str | None,
-    max_tokens: int,
+    subjects: list[str] | None = None,
+    env: str | None = None,
+    max_tokens: int = 800,
     agent_id: str | None = None,
     refresh_codebase: str | None = None,
     scope_ctx: Any = None,
@@ -29,7 +29,19 @@ def run_brief(
             if mm.store.list_code_manifest(include_deleted=False):
                 mm.update_codebase(repo_root)
         ctx = {"env": env} if env else None
-        return mm.brief(subjects=subjects, context=ctx, max_tokens=max_tokens, agent_id=agent_id, scope_ctx=scope_ctx)
+        eff_subjects = subjects
+        if not eff_subjects:
+            seen: list[str] = []
+            for f in mm.store.list_facts():
+                if f.get('status') != 'ACTIVE':
+                    continue
+                eid = f.get('entity_id')
+                if eid and eid not in seen:
+                    seen.append(eid)
+                if len(seen) >= 12:
+                    break
+            eff_subjects = seen
+        return mm.brief(subjects=eff_subjects, context=ctx, max_tokens=max_tokens, agent_id=agent_id, scope_ctx=scope_ctx)
     finally:
         mm.close()
 
@@ -37,7 +49,7 @@ def run_brief(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Print MemoryMesh session briefing.")
     parser.add_argument("--db", default="memorymesh.db", help="Path to SQLite event DB")
-    parser.add_argument("--subjects", nargs="+", default=["Server A", "db-1", "api-gateway"])
+    parser.add_argument("--subjects", nargs="+", default=None, help="Optional subject filter (defaults to active subjects in DB)")
     parser.add_argument("--env", default=None, help="Optional env context filter")
     parser.add_argument("--max-tokens", type=int, default=800)
     parser.add_argument("--agent-id", default=None, help="Agent ID for recall_log (default: $MEMORYMESH_AGENT_ID or claude-code@laptop)")

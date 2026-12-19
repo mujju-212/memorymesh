@@ -52,10 +52,27 @@ def _structured_errors(fn: Any) -> Any:
     return wrapper
 
 
+CORE_MCP_TOOLS: frozenset[str] = frozenset({
+    "get_context",
+    "ask",
+    "recall",
+    "remember",
+    "history",
+    "explain",
+    "list_disputes",
+    "init_project",
+    "update_project",
+    "impact",
+    "verify_project",
+})
+MCP_PROFILES: frozenset[str] = frozenset({"core", "full"})
+
+
 def create_mcp_server(
     db_path: str | None = None,
     agent_id: str | None = None,
     hub_url: str | None = None,
+    profile: str | None = None,
 ) -> tuple[Any, MemoryMesh]:
     ws_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd())
     explicit_db = db_path is not None or bool(os.environ.get("MEMORYMESH_DB"))
@@ -63,6 +80,9 @@ def create_mcp_server(
     resolved_agent = agent_id or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
     resolved_hub = hub_url or os.environ.get("MEMORYMESH_HUB_URL")
     resolved_hub_token = os.environ.get("MEMORYMESH_HUB_TOKEN")
+    resolved_profile = (profile or os.environ.get("MEMORYMESH_MCP_PROFILE", "full")).strip().lower()
+    if resolved_profile not in MCP_PROFILES:
+        raise ValueError(f"Invalid MCP profile {resolved_profile!r}; expected one of {sorted(MCP_PROFILES)}")
 
     mm = MemoryMesh(db_path=resolved_db)
     db_cache: dict[str, MemoryMesh] = {}
@@ -230,6 +250,18 @@ def create_mcp_server(
         SourceClass.EXTERNAL_UNTRUSTED,
     }
 
+    _orig_server_tool = server.tool
+
+    def _filtered_tool(*t_args: Any, **t_kwargs: Any):
+        def _decorator(fn: Any) -> Any:
+            tool_name = t_kwargs.get("name") or fn.__name__
+            if resolved_profile == "full" or tool_name in CORE_MCP_TOOLS:
+                return _orig_server_tool(*t_args, **t_kwargs)(fn)
+            return fn
+        return _decorator
+
+    server.tool = _filtered_tool  # type: ignore[method-assign]
+
     @server.tool(description="Commit a structured factual claim and get the deterministic merge decision.")
     @_structured_errors
     def remember(
@@ -238,7 +270,7 @@ def create_mcp_server(
         value: str,
         quote: str,
         evidence_basis: str = "OBSERVED",
-        source_id: str = "eng-alice",
+        source_id: str | None = None,
         source_class: str = "AUTHORITATIVE_USER",
         context: dict[str, str] | None = None,
         valid_from: str | None = None,
@@ -312,7 +344,7 @@ def create_mcp_server(
             predicate=predicate,
             value=clean_value,
             quote=clean_quote,
-            source_id=source_id,
+            source_id=source_id or resolved_agent,
             source_class=sc,
             agent_id=resolved_agent,
             role=role,
@@ -610,7 +642,11 @@ def create_mcp_server(
             admin_agent_id=resolved_agent,
         )
 
-    register_workspace_tools(server, on_workspace=_on_workspace)
+    register_workspace_tools(
+        server,
+        on_workspace=_on_workspace,
+        allowed_tools=CORE_MCP_TOOLS if resolved_profile == "core" else None,
+    )
     return server, mm
 
 
