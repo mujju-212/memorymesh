@@ -136,6 +136,20 @@ class ConnectProjectRequest(BaseModel):
     branch: str | None = None
     github_token: str | None = None
 
+
+def _safe_error_detail(exc: Exception, fallback: str = "Invalid request") -> str:
+    """Return a sanitized, client-safe error message without internal paths, SQLite details, or tracebacks."""
+    msg = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    lower = msg.lower()
+    if (
+        not msg
+        or len(msg) > 160
+        or any(tok in lower for tok in ("traceback", "sqlite", "errno", "/tmp/", "/home/", "/var/", "/working_dir/", "c:\\", 'file "'))
+    ):
+        return fallback
+    return msg
+
+
 def _is_file_db(db_path: str | Path) -> bool:
     return bool(db_path) and str(db_path) != ":memory:"
 
@@ -406,7 +420,7 @@ def create_web_router(
             try:
                 ensure_utc(as_of.strip())
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid as_of timestamp: {exc}") from exc
+                raise HTTPException(status_code=400, detail="Invalid as_of timestamp") from exc
 
         ws, entries = _projects()
         pid = project or (entries[0].project_id if len(entries) == 1 else None)
@@ -423,7 +437,7 @@ def create_web_router(
                     entity_resolver=mm._entity_resolver,
                 )
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid timestamp: {exc}") from exc
+                raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
             raw_meta = raw_bundle.get("_nodes_meta", {})
             raw_deg = raw_bundle.get("_degrees", {})
             mem_nodes: list[dict[str, Any]] = []
@@ -767,13 +781,13 @@ def create_web_router(
             try:
                 parsed_as_of = ensure_utc(as_of.strip())
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid as_of timestamp: {exc}") from exc
+                raise HTTPException(status_code=400, detail="Invalid as_of timestamp") from exc
         if known_at and known_at.strip():
             try:
                 ensure_utc(known_at.strip())
                 rep = replay_store(mm.store, mm.cfg, known_at=known_at.strip(), persist=False)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid known_at timestamp: {exc}") from exc
+                raise HTTPException(status_code=400, detail="Invalid known_at timestamp") from exc
             facts = [
                 {
                     "fact_id": f.fact_id,
@@ -842,7 +856,7 @@ def create_web_router(
         try:
             res = mm.explain(fact_id)
         except Exception as exc:
-            raise HTTPException(status_code=404, detail=f"Fact {fact_id!r} not found: {exc}") from exc
+            raise HTTPException(status_code=404, detail=f"Fact {fact_id!r} not found") from exc
         if not res or (res.get("fact") is None and res.get("claim") is None):
             raise HTTPException(status_code=404, detail=f"Fact {fact_id!r} not found")
         return res
@@ -867,7 +881,7 @@ def create_web_router(
         try:
             res = mm.diff(from_time=from_time, to_time=to_time, subject=subject or None)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
         if project:
             for key in ("added", "superseded", "newly_disputed", "cascade_invalidated", "retracted", "status_changed"):
                 if isinstance(res.get(key), list):
@@ -1201,7 +1215,7 @@ def create_web_router(
                 resolver_agent_id=acting_agent,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
     @router.post("/remember")
     def api_remember(
@@ -1220,7 +1234,7 @@ def create_web_router(
             ev_type = EventType(req.event_type)
             basis = EvidenceBasis(req.evidence_basis)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
         if not mm.trust_engine.is_source_class_allowed(acting_agent, sc):
             raise HTTPException(
@@ -1282,9 +1296,9 @@ def create_web_router(
         try:
             return mm.retract_episode(req.episode_id, reason=req.reason, retracted_by=acting_agent)
         except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            raise HTTPException(status_code=403, detail=_safe_error_detail(exc, "Forbidden")) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
     @router.post("/forget")
     def api_forget(
@@ -1297,9 +1311,9 @@ def create_web_router(
         try:
             return mm.forget_episode(req.episode_id, reason=req.reason, redacted_by=acting_agent)
         except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            raise HTTPException(status_code=403, detail=_safe_error_detail(exc, "Forbidden")) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
     @router.post("/ask")
     def api_ask(req: AskRequest) -> dict[str, Any]:
@@ -2435,9 +2449,9 @@ def create_web_router(
                     github_token=req.github_token,
                 )
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
             except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Failed to index GitHub repository: {exc}") from exc
+                raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Failed to index GitHub repository")) from exc
         if not _is_file_db(db_path):
             raise HTTPException(
                 status_code=400,
@@ -2551,7 +2565,7 @@ def create_web_router(
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
     @router.delete("/projects/{project_id}")
     def api_delete_project(
@@ -2593,7 +2607,7 @@ def create_web_router(
             mm.replay()
             return {"ok": True, "result": res}
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
     @router.post("/predicates/promote")
     def api_promote_predicate(
@@ -2608,7 +2622,7 @@ def create_web_router(
             mm.replay()
             return {"ok": True, "result": res}
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
 
     @router.post("/compare")
     def api_compare(req: AskRequest) -> dict[str, Any]:
@@ -2887,7 +2901,7 @@ def create_web_router(
             try:
                 ensure_utc(as_of.strip())
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid as_of timestamp: {exc}") from exc
+                raise HTTPException(status_code=400, detail="Invalid as_of timestamp") from exc
         try:
             paths = mm.traverse(
                 start,
@@ -2897,7 +2911,7 @@ def create_web_router(
                 as_of=as_of,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_safe_error_detail(exc, "Invalid request")) from exc
         return {"start": start, "direction": direction, "total": len(paths), "paths": paths}
 
     return router

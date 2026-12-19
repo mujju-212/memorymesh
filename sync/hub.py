@@ -371,7 +371,7 @@ def create_hub_app(
                 except Exception as exc:
                     if mm.store.conn.in_transaction:
                         mm.store.conn.rollback()
-                    raise HTTPException(status_code=500, detail=f"Replay failed: {exc}") from exc
+                    raise HTTPException(status_code=500, detail="Replay failed") from exc
 
         if accepted:
             mm._emit_alerts_for_current_state()

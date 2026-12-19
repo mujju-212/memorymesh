@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from memorymesh.core.config_loader import PolicyConfig, load_policy_config
 from memorymesh.core.entities import EntityResolver
@@ -1093,17 +1093,50 @@ class MemoryMesh:
             )
         return vi.sync_from_facts(self.store.list_facts(), store=self.store)
 
+    def _batch_quote_resolver(self, facts: list[dict[str, Any]]) -> Callable[[dict[str, Any]], str]:
+        """Prefetch claim quotes in one SQLite query to avoid N+1 get_event() calls."""
+        fids = [str(f["fact_id"]) for f in facts if f.get("fact_id")]
+        ev_map = self.store.get_events_by_ids(fids) if fids else {}
+        cache: dict[str, str] = {}
+
+        def _resolve(fact: dict[str, Any]) -> str:
+            fid = str(fact.get("fact_id") or "")
+            if fid in cache:
+                return cache[fid]
+            ev = ev_map.get(fid)
+            qtxt = ""
+            if ev is not None and ev.kind == EventKind.CLAIM:
+                q_sha = ev.payload.get("quote_sha256")
+                if q_sha:
+                    qtxt = self.store.get_blob(str(q_sha)) or ""
+                else:
+                    qtxt = str(ev.payload.get("quote") or "")
+            cache[fid] = qtxt
+            return qtxt
+
+        return _resolve
+
     def detect_semantic_contradictions(
         self,
         subject: str | None = None,
         nli_fn: Any = None,
+        entity_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Detect cross-predicate & free-text semantic contradictions on ACTIVE facts (Pillar 3)."""
         facts = self.store.list_facts()
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]
-        return detect_semantic_contradictions(facts, resolve_quote=self._quote_for_fact, nli_fn=nli_fn)
+        elif entity_ids is not None:
+            if not entity_ids:
+                return []
+            facts = [f for f in facts if f["entity_id"] in entity_ids]
+        active_facts = [f for f in facts if f.get("status") == "ACTIVE"]
+        return detect_semantic_contradictions(
+            active_facts,
+            resolve_quote=self._batch_quote_resolver(active_facts),
+            nli_fn=nli_fn,
+        )
 
     def verify_draft(
         self,
@@ -1131,7 +1164,7 @@ class MemoryMesh:
             draft_text,
             active,
             historical_facts=hist,
-            resolve_quote=self._quote_for_fact,
+            resolve_quote=self._batch_quote_resolver(active + hist),
         )
 
     def traverse(
@@ -1420,8 +1453,16 @@ class MemoryMesh:
                 resolve_quote=self._quote_for_fact,
             )
 
-        # Pillar 3: Cross-predicate semantic contradictions on the queried entity
-        semantic_contradictions = self.detect_semantic_contradictions(subject=parsed.get("subject"))
+        # Pillar 3: Cross-predicate semantic contradictions on the queried entity (or matched entities)
+        if parsed.get("subject"):
+            semantic_contradictions = self.detect_semantic_contradictions(subject=parsed.get("subject"))
+        else:
+            matched_ents = {
+                str(b.get("entity") or b.get("entity_id") or "")
+                for b in (res.get("primary_beliefs") or [])
+                if b.get("entity") or b.get("entity_id")
+            }
+            semantic_contradictions = self.detect_semantic_contradictions(entity_ids=matched_ents)
 
         # Record turn in session history for future follow-ups
         if session_id:

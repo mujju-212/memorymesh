@@ -210,3 +210,73 @@ def test_p1_offline_api_ask_routes_codebase_categories(tmp_path: Path, monkeypat
         assert r2.get("answer")
     finally:
         mm.close()
+
+
+def test_p1_cli_forget_default_actor_and_top_level_db_flag(tmp_path: Path):
+    from memorymesh.cli import main as cli_main
+
+    db_path = tmp_path / "cli_forget.db"
+    mm = MemoryMesh(str(db_path))
+    try:
+        res = mm.remember(
+            subject="project:nexlab",
+            predicate="api_key_note",
+            value="secret-xyz",
+            quote="API key is secret-xyz",
+            source_id="eng-alice",
+            source_class=SourceClass.AUTHORITATIVE_USER,
+            valid_from="2026-12-01T00:00:00Z",
+        )
+        ep_id = res["episode_id"]
+    finally:
+        mm.close()
+
+    # Top-level --db BEFORE subcommand + default admin actor must succeed (exit 0)
+    rc = cli_main(["--db", str(db_path), "forget", "--episode-id", ep_id, "--reason", "CLI default test"])
+    assert rc == 0
+
+    # Explicit unauthorized actor must exit cleanly with code 2 (no raw traceback)
+    rc_denied = cli_main([
+        "forget",
+        "--db", str(db_path),
+        "--agent-id", "untrusted-bot",
+        "--episode-id", ep_id,
+        "--reason", "should fail cleanly",
+    ])
+    assert rc_denied == 2
+
+
+def test_p1_http_error_sanitization_strips_internal_paths():
+    from memorymesh.web_api import _safe_error_detail
+
+    assert _safe_error_detail(RuntimeError("sqlite3.OperationalError: unable to open /tmp/secret.db"), "Operation failed") == "Operation failed"
+    assert _safe_error_detail(ValueError("Traceback (most recent call last):\n  File '/working_dir/x.py'"), "Invalid request") == "Invalid request"
+    assert _safe_error_detail(ValueError("Subject is required"), "Invalid request") == "Subject is required"
+
+
+def test_p1_semantic_contradiction_precomputed_fast_and_accurate():
+    mm = MemoryMesh(":memory:")
+    try:
+        mm.remember(
+            subject="api-gateway",
+            predicate="auth_policy",
+            value="no cookies allowed",
+            quote="api-gateway does not use cookies",
+            source_id="sec-team",
+            source_class=SourceClass.AUTHORITATIVE_USER,
+            valid_from="2026-12-01T00:00:00Z",
+        )
+        mm.remember(
+            subject="api-gateway",
+            predicate="session_storage",
+            value="browser cookies",
+            quote="api-gateway stores session in cookies",
+            source_id="web-team",
+            source_class=SourceClass.AUTHORITATIVE_USER,
+            valid_from="2026-12-02T00:00:00Z",
+        )
+        clashes = mm.detect_semantic_contradictions(subject="api-gateway")
+        assert len(clashes) >= 1
+        assert any(c["kind"] == "NEGATION_CLASH" for c in clashes)
+    finally:
+        mm.close()

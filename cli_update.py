@@ -190,7 +190,7 @@ def cmd_hooks_status(args: argparse.Namespace) -> int:
 
 def register_update_commands(subparsers) -> None:
     def proj(p):
-        p.add_argument("--db", default=None, help="Database path (default: workspace DB)")
+        p.add_argument("--db", default=argparse.SUPPRESS, help="Database path (default: workspace DB)")
         p.add_argument(
             "--project",
             dest="mm_project",

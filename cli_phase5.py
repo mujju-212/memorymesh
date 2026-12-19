@@ -147,6 +147,7 @@ def cmd_search_query(args: argparse.Namespace) -> int:
 
 def register_phase5_commands(sub) -> None:
     def _add_proj(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
+        p.add_argument("--db", default=argparse.SUPPRESS, help="SQLite DB path (default: workspace DB)")
         p.add_argument("--project", dest="mm_project", default=None)
         return p
 

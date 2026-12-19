@@ -251,7 +251,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
         try:
             kind = EventKind(raw_ev["kind"])
         except (KeyError, ValueError, TypeError) as exc:
-            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid kind: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid kind") from exc
 
         raw_payload = raw_ev.get("payload")
         if isinstance(raw_payload, str):
@@ -268,7 +268,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
         try:
             ensure_utc(rec_at)
         except (ValueError, TypeError, OverflowError) as exc:
-            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at") from exc
 
         payload = dict(raw_payload)
         ev_blobs = payload.pop("_blobs", None)
@@ -290,7 +290,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
             try:
                 model.model_validate(payload)
             except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} failed schema validation: {exc}") from exc
+                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} failed schema validation") from exc
 
         if kind == EventKind.TOMBSTONE and payload.get("episode_id"):
             tombstoned.add(str(payload["episode_id"]))
