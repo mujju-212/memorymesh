@@ -24,7 +24,7 @@ from memorymesh.core.events import (
     ensure_utc,
     iso_utc,
 )
-from memorymesh.core.hashing import compute_event_id, sha256_text
+from memorymesh.core.hashing import canonical_json, compute_event_id, sha256_text
 
 # Pydantic payload schema per event kind (PRD §4). Push validation rejects
 # events whose payload does not satisfy the schema for its kind.
@@ -232,6 +232,12 @@ def create_hub_app(
                     if payload.get("value_sha256") and payload["value_sha256"] != v_sha:
                         rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
                         continue
+                ctx_val = payload.get("context")
+                if isinstance(ctx_val, dict) and ctx_val:
+                    ctx_sha = sha256_text(canonical_json(ctx_val))
+                    if payload.get("context_sha256") and payload["context_sha256"] != ctx_sha:
+                        rejected.append({"event_id": ev_id, "reason": "blob_hash_mismatch"})
+                        continue
 
             # Verify content hash
             expected_id = compute_event_id(kind, payload)
@@ -371,7 +377,9 @@ def create_hub_app(
                 except Exception as exc:
                     if mm.store.conn.in_transaction:
                         mm.store.conn.rollback()
-                    raise HTTPException(status_code=500, detail=f"Replay failed: {exc}") from exc
+                    raise HTTPException(status_code=500, detail="Replay failed") from exc
+            if tombstoned_in_batch:
+                mm.store.scrub_wal_and_vacuum()
 
         if accepted:
             mm._emit_alerts_for_current_state()
@@ -410,7 +418,7 @@ def create_hub_app(
                 ep_id = str(ev.payload.get("episode_id", ""))
                 if ep_id in tombstoned_episodes:
                     continue
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = ev.payload.get(h_key)
                     if h and h not in blobs:
                         content = mm.store.get_blob(h)

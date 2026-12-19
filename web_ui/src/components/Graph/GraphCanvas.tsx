@@ -501,8 +501,21 @@ export function GraphCanvas({
           }}
         />
         <div className="canvas-hud">
-          <span className="hud-chip">{data?.summary.total_nodes ?? 0} nodes</span>
-          <span className="hud-chip">{data?.summary.total_edges ?? 0} edges</span>
+          <span className="hud-chip">
+            {data?.summary.truncated
+              ? `${data.summary.returned_nodes ?? data.nodes.length} / ${data.summary.total_nodes} nodes (capped)`
+              : `${data?.summary.total_nodes ?? 0} nodes`}
+          </span>
+          <span className="hud-chip">
+            {data?.summary.truncated
+              ? `${data.summary.returned_edges ?? data.edges.length} / ${data.summary.total_edges} edges`
+              : `${data?.summary.total_edges ?? 0} edges`}
+          </span>
+          {data?.summary.truncated && (
+            <span className="hud-chip" style={{ color: "#1d4ed8", borderColor: "#93c5fd" }} title="Showing highest-degree & disputed hub nodes to stay fast">
+              Top {data.summary.max_nodes ?? 600} hubs
+            </span>
+          )}
           {(data?.summary.disputed_nodes ?? 0) > 0 && (
             <span className="hud-chip" style={{ color: "#92400e", borderColor: "#d97706" }}>
               {data?.summary.disputed_nodes} disputed

@@ -315,37 +315,79 @@ def _extract_affirmative_tokens(text: str) -> set[str]:
     return expanded - negated
 
 
-def _check_pair_clash(text_a: str, text_b: str) -> tuple[str, str] | None:
-    """Return (clash_kind, detail) if two free-text statements semantically contradict."""
-    neg_a = _extract_negated_targets(text_a)
-    aff_b = _extract_affirmative_tokens(text_b)
-    for target in neg_a:
-        variants = {target, target[:-1] if target.endswith("s") and len(target) > 4 else target + "s"}
+_STRUCTURAL_CODE_PREDICATES: frozenset[str] = frozenset({
+    "file_language",
+    "file_line_count",
+    "file_status",
+    "file_sha256",
+    "imports_module",
+    "defines_symbol",
+    "endpoint",
+    "ui_component",
+    "exports_symbol",
+    "calls_symbol",
+    "doc_summary",
+})
+
+_COMPILED_MUTUAL_EXCLUSIONS: list[tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, re.Pattern[str]]], str]] = [
+    (
+        [(p, re.compile(rf"(?<!\w){re.escape(p)}(?!\w)")) for p in left_set],
+        [(p, re.compile(rf"(?<!\w){re.escape(p)}(?!\w)")) for p in right_set],
+        label,
+    )
+    for left_set, right_set, label in _MUTUAL_EXCLUSIONS
+]
+
+
+def _extract_fact_features(text: str) -> tuple[list[tuple[str, set[str]]], set[str], list[tuple[str | None, str | None]]]:
+    """Precompute O(1)-comparable negation, affirmative, and mutual-exclusion features once per fact."""
+    neg_targets = _extract_negated_targets(text)
+    neg_variants = [
+        (t, {t, t[:-1] if t.endswith("s") and len(t) > 4 else t + "s"})
+        for t in neg_targets
+    ]
+    aff = _extract_affirmative_tokens(text)
+    low = text.lower()
+    excl_hits: list[tuple[str | None, str | None]] = []
+    for left_pats, right_pats, _label in _COMPILED_MUTUAL_EXCLUSIONS:
+        l_hit = next((p for p, pat in left_pats if pat.search(low)), None)
+        r_hit = next((p for p, pat in right_pats if pat.search(low)), None)
+        excl_hits.append((l_hit, r_hit))
+    return neg_variants, aff, excl_hits
+
+
+def _check_features_clash(
+    feat_a: tuple[list[tuple[str, set[str]]], set[str], list[tuple[str | None, str | None]]],
+    feat_b: tuple[list[tuple[str, set[str]]], set[str], list[tuple[str | None, str | None]]],
+) -> tuple[str, str] | None:
+    """Fast O(1) clash check on precomputed fact feature tuples."""
+    neg_a, aff_a, excl_a = feat_a
+    neg_b, aff_b, excl_b = feat_b
+
+    for target, variants in neg_a:
         hit = variants & aff_b
         if hit:
             return ("NEGATION_CLASH", f"negates '{target}' while other claim asserts '{sorted(hit)[0]}'")
 
-    neg_b = _extract_negated_targets(text_b)
-    aff_a = _extract_affirmative_tokens(text_a)
-    for target in neg_b:
-        variants = {target, target[:-1] if target.endswith("s") and len(target) > 4 else target + "s"}
+    for target, variants in neg_b:
         hit = variants & aff_a
         if hit:
             return ("NEGATION_CLASH", f"negates '{target}' while other claim asserts '{sorted(hit)[0]}'")
 
-    low_a = text_a.lower()
-    low_b = text_b.lower()
-    for left_set, right_set, label in _MUTUAL_EXCLUSIONS:
-        a_left = [p for p in left_set if re.search(rf"(?<!\w){re.escape(p)}(?!\w)", low_a)]
-        b_right = [p for p in right_set if re.search(rf"(?<!\w){re.escape(p)}(?!\w)", low_b)]
-        if a_left and b_right:
-            return ("MUTUAL_EXCLUSION", f"{label}: '{a_left[0]}' conflicts with '{b_right[0]}'")
-        a_right = [p for p in right_set if re.search(rf"(?<!\w){re.escape(p)}(?!\w)", low_a)]
-        b_left = [p for p in left_set if re.search(rf"(?<!\w){re.escape(p)}(?!\w)", low_b)]
-        if a_right and b_left:
-            return ("MUTUAL_EXCLUSION", f"{label}: '{a_right[0]}' conflicts with '{b_left[0]}'")
+    for idx, (_lp, _rp, label) in enumerate(_COMPILED_MUTUAL_EXCLUSIONS):
+        a_l, a_r = excl_a[idx]
+        b_l, b_r = excl_b[idx]
+        if a_l and b_r:
+            return ("MUTUAL_EXCLUSION", f"{label}: '{a_l}' conflicts with '{b_r}'")
+        if a_r and b_l:
+            return ("MUTUAL_EXCLUSION", f"{label}: '{a_r}' conflicts with '{b_l}'")
 
     return None
+
+
+def _check_pair_clash(text_a: str, text_b: str) -> tuple[str, str] | None:
+    """Return (clash_kind, detail) if two free-text statements semantically contradict."""
+    return _check_features_clash(_extract_fact_features(text_a), _extract_fact_features(text_b))
 
 
 def detect_semantic_contradictions(
@@ -365,6 +407,8 @@ def detect_semantic_contradictions(
     for f in facts:
         if f.get("status") != "ACTIVE":
             continue
+        if str(f.get("predicate") or "") in _STRUCTURAL_CODE_PREDICATES:
+            continue
         by_entity.setdefault(str(f["entity_id"]), []).append(f)
 
     contradictions: list[dict[str, Any]] = []
@@ -374,12 +418,17 @@ def detect_semantic_contradictions(
         n = len(ent_facts)
         if n < 2:
             continue
+        # Precompute quotes, texts, and semantic features ONCE in O(n) instead of O(n^2)
+        precomputed: list[tuple[dict[str, Any], str, str, tuple[list[tuple[str, set[str]]], set[str], list[tuple[str | None, str | None]]]]] = []
+        for f in ent_facts:
+            q = resolve_quote(f) if resolve_quote else str(f.get("quote") or "")
+            txt = f"{f['predicate'].replace('_', ' ')} {f['value']} {q}".strip()
+            precomputed.append((f, q, txt, _extract_fact_features(txt)))
+
         for i in range(n):
-            fa = ent_facts[i]
-            qa = resolve_quote(fa) if resolve_quote else str(fa.get("quote") or "")
-            txt_a = f"{fa['predicate'].replace('_', ' ')} {fa['value']} {qa}".strip()
+            fa, qa, txt_a, feat_a = precomputed[i]
             for j in range(i + 1, n):
-                fb = ent_facts[j]
+                fb, qb, txt_b, feat_b = precomputed[j]
                 # Same predicate is already handled deterministically by core/policy.py
                 if fa["predicate"] == fb["predicate"]:
                     continue
@@ -389,10 +438,7 @@ def detect_semantic_contradictions(
                 if pair_key in seen_pairs:
                     continue
 
-                qb = resolve_quote(fb) if resolve_quote else str(fb.get("quote") or "")
-                txt_b = f"{fb['predicate'].replace('_', ' ')} {fb['value']} {qb}".strip()
-
-                hit = _check_pair_clash(txt_a, txt_b)
+                hit = _check_features_clash(feat_a, feat_b)
                 score = 0.92 if hit else 0.0
                 if hit is None and nli_fn is not None:
                     nli_res = nli_fn(txt_a, txt_b)
@@ -425,6 +471,12 @@ def detect_semantic_contradictions(
                         }
                     )
     return contradictions
+
+
+_CLAUSE_NEGATION_RE = re.compile(
+    r"\b(not|no|never|doesn't|does not|don't|do not|isn't|is not|aren't|are not|without|disabled|removed|deprecated|no longer)\b",
+    re.IGNORECASE,
+)
 
 
 def verify_draft_against_memory(
@@ -480,6 +532,17 @@ def verify_draft_against_memory(
     }
 
     hist_list = historical_facts or []
+    for hf in hist_list:
+        ent = str(hf["entity_id"])
+        all_entities.add(ent)
+        if ent not in entity_aliases:
+            entity_aliases[ent] = _norm_entity_names(ent)
+
+    # Recompute draft_entities now that historical/retracted entities are registered
+    draft_entities = {
+        ent for ent, aliases in entity_aliases.items()
+        if any(re.search(rf"(?<!\w){re.escape(al)}(?!\w)", draft_low) for al in aliases)
+    }
 
     for sent in sentences:
         sent_low = sent.lower()
@@ -513,6 +576,26 @@ def verify_draft_against_memory(
                     if clause_ctx is None or _contexts_overlap(clause_ctx, a.get("context"))
                 ]
                 if not act_matches:
+                    if (
+                        hf.get("status") == "RETRACTED"
+                        and not _CLAUSE_NEGATION_RE.search(clause_low)
+                        and re.search(rf"(?<!\w){re.escape(hval.lower())}(?!\w)", clause_low)
+                    ):
+                        _add_issue(
+                            {
+                                "kind": "RETRACTED_VALUE_IN_DRAFT",
+                                "sentence": sent,
+                                "detail": (
+                                    f"Draft asserts retracted value '{hval}' for "
+                                    f"{hf['entity_id']}.{hf['predicate']}"
+                                ),
+                                "active_fact_id": hf["fact_id"],
+                                "entity_id": hf["entity_id"],
+                                "predicate": hf["predicate"],
+                                "active_value": None,
+                                "active_quote": resolve_quote(hf) if resolve_quote else str(hf.get("quote") or ""),
+                            }
+                        )
                     continue
                 act_vals = {str(a.get("value") or "").strip().lower() for a in act_matches}
                 if hval.lower() in act_vals:
@@ -548,6 +631,33 @@ def verify_draft_against_memory(
                 if clause_ctx is not None and not _contexts_overlap(clause_ctx, af.get("context")):
                     continue
                 qa = resolve_quote(af) if resolve_quote else str(af.get("quote") or "")
+                if af.get("polarity") in (False, 0) and not _CLAUSE_NEGATION_RE.search(clause_low):
+                    pred_clean = str(af["predicate"]).removeprefix("unmapped:").replace("_", " ").lower()
+                    pred_tokens = [t for t in re.findall(r"[a-z0-9]+", pred_clean) if len(t) >= 3]
+                    aval = str(af.get("value") or "").strip().lower()
+                    val_matched = len(aval) >= 2 and bool(re.search(rf"(?<!\w){re.escape(aval)}(?!\w)", clause_low))
+                    pred_matched = bool(pred_tokens) and all(
+                        re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", clause_low) for tok in pred_tokens
+                    )
+                    if (val_matched and (pred_matched or aval not in {"true", "false", "yes", "no"})) or (
+                        aval in {"true", "yes"} and pred_matched
+                    ):
+                        _add_issue(
+                            {
+                                "kind": "DRAFT_NEGATED_FACT_CONTRADICTION",
+                                "sentence": sent,
+                                "detail": (
+                                    f"Draft positively asserts '{af['value']}' for {af['entity_id']}.{af['predicate']}, "
+                                    f"which is actively negated (polarity=False)"
+                                ),
+                                "active_fact_id": af["fact_id"],
+                                "entity_id": af["entity_id"],
+                                "predicate": af["predicate"],
+                                "active_value": af["value"],
+                                "active_quote": qa,
+                            }
+                        )
+                        continue
                 fact_txt = f"{af['predicate'].replace('_', ' ')} {af['value']} {qa}".strip()
                 clash = _check_pair_clash(clause, fact_txt)
                 if clash:

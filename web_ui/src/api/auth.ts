@@ -142,7 +142,11 @@ export async function signUpWithPassword(
       "Content-Type": "application/json",
       apikey: anonKey,
     },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({
+      email,
+      password,
+      ...(typeof window !== "undefined" ? { email_redirect_to: window.location.origin } : {}),
+    }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

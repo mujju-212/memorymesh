@@ -55,6 +55,85 @@ app.add_middleware(
 
 _cloud = SupabaseCloudStore()
 
+import threading
+import time
+from collections import deque
+
+import httpx
+
+_RATE_LIMIT_RPM = max(10, int(os.environ.get("MEMORYMESH_RATE_LIMIT_RPM", "120")))
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[str, deque[float]] = {}
+
+_MESH_CACHE_LOCK = threading.Lock()
+_MESH_CACHE_TTL_SEC = max(5.0, float(os.environ.get("MEMORYMESH_CLOUD_CACHE_TTL", "30")))
+# user_id -> (expires_at, event_count, max_seq, MemoryMesh)
+_USER_MESH_CACHE: dict[str, tuple[float, int, int, MemoryMesh]] = {}
+
+
+def _check_distributed_rate_limit(key: str) -> bool | None:
+    """Optional Upstash Redis REST sliding-minute counter for multi-worker serverless deployments.
+
+    Returns True if allowed, False if exceeded, or None when unconfigured/unreachable (fallback to local).
+    """
+    redis_url = (os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
+    redis_tok = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
+    if not redis_url or not redis_tok:
+        return None
+    bucket_min = int(time.time() // 60)
+    rkey = f"mm:rl:{key}:{bucket_min}"
+    try:
+        resp = httpx.post(
+            f"{redis_url}/pipeline",
+            headers={"Authorization": f"Bearer {redis_tok}", "Content-Type": "application/json"},
+            json=[["INCR", rkey], ["EXPIRE", rkey, 65]],
+            timeout=1.5,
+        )
+        if resp.status_code != 200:
+            return None
+        results = resp.json()
+        if isinstance(results, list) and results and isinstance(results[0], dict):
+            count = int(results[0].get("result") or 0)
+            return count <= _RATE_LIMIT_RPM
+    except Exception:
+        return None
+    return None
+
+
+def _check_rate_limit(key: str) -> None:
+    dist_ok = _check_distributed_rate_limit(key)
+    if dist_ok is False:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded; retry shortly",
+            headers={"Retry-After": "10"},
+        )
+    if dist_ok is True:
+        return
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with _RATE_LOCK:
+        bucket = _RATE_BUCKETS.setdefault(key, deque())
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= _RATE_LIMIT_RPM:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded; retry shortly",
+                headers={"Retry-After": "10"},
+            )
+        bucket.append(now)
+
+
+def _invalidate_user_mesh_cache(user_id: str) -> None:
+    with _MESH_CACHE_LOCK:
+        old = _USER_MESH_CACHE.pop(user_id, None)
+        if old is not None:
+            try:
+                old[3].close()
+            except Exception:
+                pass
+
 
 class TokenCreateRequest(BaseModel):
     label: str = "Laptop"
@@ -73,6 +152,7 @@ def _extract_bearer(authorization: str | None) -> str:
 
 def _require_user(authorization: str | None) -> dict[str, Any]:
     tok = _extract_bearer(authorization)
+    _check_rate_limit(f"tok:{tok[:24]}")
     if tok.startswith("mm_tok_"):
         rec = _cloud.resolve_sync_token(tok)
         if not rec:
@@ -84,10 +164,19 @@ def _require_user(authorization: str | None) -> dict[str, Any]:
     return {**user, "via": "jwt"}
 
 
-def _build_user_mesh(user_id: str) -> MemoryMesh:
-    """Replay the user's Supabase event log into a fast ephemeral in-memory MemoryMesh."""
-    mm = MemoryMesh(db_path=":memory:")
+def _build_user_mesh(user_id: str, *, use_cache: bool = False) -> MemoryMesh:
+    """Replay the user's Supabase event log into an in-memory MemoryMesh (with optional TTL cache)."""
     events = _cloud.fetch_events(user_id)
+    ev_count = len(events)
+    max_seq = max((int(ev.get("seq") or 0) for ev in events), default=0)
+    now = time.monotonic()
+    if use_cache:
+        with _MESH_CACHE_LOCK:
+            cached = _USER_MESH_CACHE.get(user_id)
+            if cached and cached[0] > now and cached[1] == ev_count and cached[2] == max_seq:
+                return cached[3]
+
+    mm = MemoryMesh(db_path=":memory:")
     tombstoned_episodes: set[str] = set()
     parsed_events: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for ev in events:
@@ -112,6 +201,17 @@ def _build_user_mesh(user_id: str) -> MemoryMesh:
         )
     if parsed_events:
         mm.replay()
+    if use_cache:
+        with _MESH_CACHE_LOCK:
+            if len(_USER_MESH_CACHE) >= 16:
+                oldest_uid = min(_USER_MESH_CACHE, key=lambda k: _USER_MESH_CACHE[k][0])
+                old = _USER_MESH_CACHE.pop(oldest_uid, None)
+                if old is not None:
+                    try:
+                        old[3].close()
+                    except Exception:
+                        pass
+            _USER_MESH_CACHE[user_id] = (now + _MESH_CACHE_TTL_SEC, ev_count, max_seq, mm)
     return mm
 
 
@@ -127,7 +227,7 @@ def _sync_new_events_to_cloud(mm: MemoryMesh, user_id: str, before_seq: int) -> 
     for r in rows:
         pl = json.loads(r["payload"]) if isinstance(r["payload"], str) else dict(r["payload"])
         ev_blobs: dict[str, str] = {}
-        for sha_key in ("content_sha256", "quote_sha256", "value_sha256"):
+        for sha_key in ("content_sha256", "quote_sha256", "value_sha256", "context_sha256"):
             sha = pl.get(sha_key)
             if sha:
                 btxt = mm.store.get_blob(str(sha))
@@ -145,7 +245,15 @@ def _sync_new_events_to_cloud(mm: MemoryMesh, user_id: str, before_seq: int) -> 
                 "origin": str(r["origin"] or "cloud"),
             }
         )
-    return _cloud.upsert_events(user_id, new_events)
+    tombstoned_eps = {
+        str(ev["payload"]["episode_id"])
+        for ev in new_events
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value and ev["payload"].get("episode_id")
+    }
+    inserted = _cloud.upsert_events(user_id, new_events)
+    if tombstoned_eps:
+        _scrub_cloud_tombstoned_blobs(user_id, tombstoned_eps)
+    return inserted
 
 
 @app.get("/api/mode")
@@ -191,7 +299,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
         try:
             kind = EventKind(raw_ev["kind"])
         except (KeyError, ValueError, TypeError) as exc:
-            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid kind: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid kind") from exc
 
         raw_payload = raw_ev.get("payload")
         if isinstance(raw_payload, str):
@@ -208,7 +316,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
         try:
             ensure_utc(rec_at)
         except (ValueError, TypeError, OverflowError) as exc:
-            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at") from exc
 
         payload = dict(raw_payload)
         ev_blobs = payload.pop("_blobs", None)
@@ -230,7 +338,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
             try:
                 model.model_validate(payload)
             except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} failed schema validation: {exc}") from exc
+                raise HTTPException(status_code=400, detail=f"Event {ev_id!r} failed schema validation") from exc
 
         if kind == EventKind.TOMBSTONE and payload.get("episode_id"):
             tombstoned.add(str(payload["episode_id"]))
@@ -277,11 +385,62 @@ def _redact_cloud_events(events: list[dict[str, Any]], extra_tombstoned: set[str
     return out
 
 
+def _existing_cloud_tombstones(user_id: str) -> set[str]:
+    fn = getattr(_cloud, "fetch_tombstoned_episodes", None)
+    if callable(fn):
+        return set(fn(user_id))
+    out: set[str] = set()
+    for ev in _cloud.fetch_events(user_id):
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
+            pl = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
+            if pl.get("episode_id"):
+                out.add(str(pl["episode_id"]))
+    return out
+
+
+def _scrub_cloud_tombstoned_blobs(user_id: str, episode_ids: set[str]) -> int:
+    if not episode_ids:
+        return 0
+    fn = getattr(_cloud, "scrub_tombstoned_blobs", None)
+    if callable(fn):
+        return int(fn(user_id, episode_ids))
+    return 0
+
+
 @app.post("/v1/push")
 def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
     validated = _validate_and_sanitize_push_events(req.events)
+    batch_tombstoned = {
+        str(ev["payload"]["episode_id"])
+        for ev in validated
+        if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value and ev["payload"].get("episode_id")
+    }
+    has_content_events = any(
+        str(ev.get("kind") or "") in {EventKind.EPISODE.value, EventKind.CLAIM.value}
+        for ev in validated
+    )
+    if has_content_events:
+        prior_tombstoned = _existing_cloud_tombstones(user["id"])
+        if prior_tombstoned:
+            for ev in validated:
+                pl = ev["payload"]
+                kind_str = str(ev.get("kind") or "")
+                ep_ref = str(ev.get("event_id") or "") if kind_str == EventKind.EPISODE.value else str(pl.get("episode_id") or "")
+                if ep_ref in prior_tombstoned:
+                    pl.pop("_blobs", None)
+                    if kind_str == EventKind.EPISODE.value and "raw_text" in pl:
+                        pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
+                    elif kind_str == EventKind.CLAIM.value:
+                        if "quote" in pl:
+                            pl["quote"] = "[REDACTED BY TOMBSTONE]"
+                        if "value" in pl:
+                            pl["value"] = "[REDACTED BY TOMBSTONE]"
+                        pl.pop("context", None)
     inserted = _cloud.upsert_events(user["id"], validated)
+    scrubbed = _scrub_cloud_tombstoned_blobs(user["id"], batch_tombstoned) if batch_tombstoned else 0
+    if inserted or scrubbed or batch_tombstoned:
+        _invalidate_user_mesh_cache(user["id"])
     return {"ok": True, "accepted": inserted, "total_received": len(req.events)}
 
 
@@ -291,13 +450,9 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
     events = _cloud.fetch_events(user["id"], since_iso=since)
     extra_tombstoned: set[str] = set()
     if since and events:
-        # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes.
-        all_events = _cloud.fetch_events(user["id"])
-        for ev in all_events:
-            if str(ev.get("kind") or "") == EventKind.TOMBSTONE.value:
-                pl = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
-                if pl.get("episode_id"):
-                    extra_tombstoned.add(str(pl["episode_id"]))
+        # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes
+        # via the lightweight TOMBSTONE-only query instead of an O(N) full event scan.
+        extra_tombstoned = _existing_cloud_tombstones(user["id"])
     safe_events = _redact_cloud_events(events, extra_tombstoned=extra_tombstoned)
     return {"events": safe_events, "count": len(safe_events)}
 
@@ -305,8 +460,8 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
 @app.get("/api/overview")
 def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     user = _require_user(authorization)
-    mm = _build_user_mesh(user["id"])
-    try:
+    mm = _build_user_mesh(user["id"], use_cache=True)
+    if True:
         facts = mm.store.list_facts()
         by_status: dict[str, int] = {}
         for f in facts:
@@ -327,15 +482,14 @@ def cloud_overview(authorization: str | None = Header(default=None)) -> dict[str
                 "disputes": len(mm.list_disputes().get("disputes", [])),
             },
         }
-    finally:
-        mm.close()
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def cloud_explorer_proxy(path: str, request: Request) -> Response:
     """Serve all Explorer API routes against the authenticated user's replayed Supabase event log."""
     user = _require_user(request.headers.get("authorization"))
-    mm = _build_user_mesh(user["id"])
+    is_read = request.method.upper() == "GET"
+    mm = _build_user_mesh(user["id"], use_cache=is_read)
     try:
         row = mm.store.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()
         before_seq = int(row[0]) if row else 0
@@ -369,6 +523,7 @@ async def cloud_explorer_proxy(path: str, request: Request) -> Response:
 
         if status_code < 400 and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
             _sync_new_events_to_cloud(mm, user["id"], before_seq)
+            _invalidate_user_mesh_cache(user["id"])
 
         resp_headers = {
             k.decode("latin-1"): v.decode("latin-1")
@@ -377,7 +532,8 @@ async def cloud_explorer_proxy(path: str, request: Request) -> Response:
         }
         return Response(content=b"".join(chunks), status_code=status_code, headers=resp_headers)
     finally:
-        mm.close()
+        if not is_read:
+            mm.close()
 
 
 _WEB_STATIC = _REPO_ROOT / "web_static"

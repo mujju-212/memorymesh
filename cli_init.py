@@ -166,7 +166,7 @@ def register_init_command(sub: argparse._SubParsersAction) -> None:
         help="Deterministically scan a project and populate MemoryMesh facts",
     )
     p.add_argument("path", nargs="?", default=".", help="Project root path (default: '.')")
-    p.add_argument("--db", default=None, help="Database path (default: workspace DB)")
+    p.add_argument("--db", default=argparse.SUPPRESS, help="Database path (default: workspace DB)")
     p.add_argument("--id", default=None, help="Explicit project ID")
     p.add_argument("--name", default=None, help="Project display name")
     p.add_argument("--force", action="store_true", help="Rescan even if already scanned")

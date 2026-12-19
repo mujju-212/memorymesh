@@ -216,7 +216,7 @@ def sync_via_http(
             pl.pop("_blobs", None)
             ev_blobs: dict[str, str] = {}
             if ep_ref not in tombstoned_episodes:
-                for sha_key in ("content_sha256", "quote_sha256", "value_sha256"):
+                for sha_key in ("content_sha256", "quote_sha256", "value_sha256", "context_sha256"):
                     sha = pl.get(sha_key)
                     if sha:
                         btxt = mm.store.get_blob(str(sha))
@@ -298,6 +298,8 @@ def sync_via_http(
             mm.store.delete_fts_for_episode(ep_id)
         if pulled > 0:
             mm.replay()
+        if pulled_tombstones:
+            mm.store.scrub_wal_and_vacuum()
 
         facts = mm.store.list_facts()
         active_facts = sum(1 for f in facts if f.get("status") == "ACTIVE")

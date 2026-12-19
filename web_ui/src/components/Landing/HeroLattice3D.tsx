@@ -244,7 +244,7 @@ function buildTopology1(): TopologyData {
     cameraPitch: 0.24,
     cameraDistance: 4.55,
     orbitSpeed: 0.28,
-    caption: "02 · BI-TEMPORAL REPLAY (0.0% STALE LEAKAGE)",
+    caption: "Bi-Temporal Replay — Superseded Facts Archived",
   };
 }
 

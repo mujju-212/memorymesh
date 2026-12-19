@@ -95,6 +95,48 @@ class _InMemoryCloudStore:
         out.sort(key=lambda e: str(e.get("recorded_at", "")))
         return out
 
+    def fetch_tombstoned_episodes(self, user_id: str) -> set[str]:
+        out: set[str] = set()
+        for (uid, _), ev in self.events.items():
+            if uid != user_id or str(ev.get("kind") or "") != "TOMBSTONE":
+                continue
+            pl = ev.get("payload")
+            if isinstance(pl, dict) and pl.get("episode_id"):
+                out.add(str(pl["episode_id"]))
+        return out
+
+    def scrub_tombstoned_blobs(self, user_id: str, episode_ids: set[str]) -> int:
+        scrubbed = 0
+        for (uid, eid), ev in list(self.events.items()):
+            if uid != user_id:
+                continue
+            kind_str = str(ev.get("kind") or "")
+            pl = dict(ev.get("payload") or {})
+            ep_ref = str(ev.get("event_id") or "") if kind_str == "EPISODE" else str(pl.get("episode_id") or "")
+            if ep_ref not in episode_ids:
+                continue
+            dirty = False
+            if "_blobs" in pl:
+                pl.pop("_blobs", None)
+                dirty = True
+            if kind_str == "EPISODE" and "raw_text" in pl and pl["raw_text"] != "[REDACTED BY TOMBSTONE]":
+                pl["raw_text"] = "[REDACTED BY TOMBSTONE]"
+                dirty = True
+            elif kind_str == "CLAIM":
+                if "quote" in pl and pl["quote"] != "[REDACTED BY TOMBSTONE]":
+                    pl["quote"] = "[REDACTED BY TOMBSTONE]"
+                    dirty = True
+                if "value" in pl and pl["value"] != "[REDACTED BY TOMBSTONE]":
+                    pl["value"] = "[REDACTED BY TOMBSTONE]"
+                    dirty = True
+                if "context" in pl and pl["context"]:
+                    pl.pop("context", None)
+                    dirty = True
+            if dirty:
+                self.events[(uid, eid)] = {**ev, "payload": pl}
+                scrubbed += 1
+        return scrubbed
+
 
 def _run_cli(home_dir: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)

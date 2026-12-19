@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from memorymesh.core.config_loader import PolicyConfig, load_policy_config
 from memorymesh.core.entities import EntityResolver
@@ -405,6 +405,7 @@ class MemoryMesh:
         use_graphify_polyglot: bool = True,
         subpaths: list[str] | None = None,
         force_rehash: bool = False,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Initialize or backfill whole-codebase structural knowledge into bi-temporal memory."""
         from memorymesh.codebase.indexer import CodebaseIndexer
@@ -416,6 +417,7 @@ class MemoryMesh:
             exclude=exclude,
             use_default_excludes=use_default_excludes,
             use_graphify_polyglot=use_graphify_polyglot,
+            agent_id=agent_id or "codebase-indexer@local",
         )
         return indexer.init_or_update(
             root_path,
@@ -435,6 +437,7 @@ class MemoryMesh:
         use_default_excludes: bool = True,
         use_graphify_polyglot: bool = True,
         subpaths: list[str] | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Incrementally index changed/deleted codebase files, preserving bi-temporal history."""
         from memorymesh.codebase.indexer import CodebaseIndexer
@@ -446,6 +449,7 @@ class MemoryMesh:
             exclude=exclude,
             use_default_excludes=use_default_excludes,
             use_graphify_polyglot=use_graphify_polyglot,
+            agent_id=agent_id or "codebase-indexer@local",
         )
         return indexer.init_or_update(root_path, update_only=True, subpaths=subpaths).to_dict()
 
@@ -581,6 +585,15 @@ class MemoryMesh:
             if v is None and redacted.get("value_sha256"):
                 v = self.store.get_blob(redacted["value_sha256"])
             redacted["value"] = v if v is not None else "[REDACTED BY TOMBSTONE]"
+            if not redacted.get("context") and redacted.get("context_sha256"):
+                raw_ctx = self.store.get_blob(redacted["context_sha256"])
+                if raw_ctx is not None:
+                    try:
+                        parsed_ctx = json.loads(raw_ctx)
+                        if isinstance(parsed_ctx, dict):
+                            redacted["context"] = parsed_ctx
+                    except Exception:
+                        redacted["context"] = {}
         return redacted
 
     def explain(self, fact_id: str) -> dict[str, Any]:
@@ -763,6 +776,7 @@ class MemoryMesh:
             self.store.delete_fts_for_episode(episode_id)
             touched = self._partitions_for_episode(episode_id)
             replay_incremental(self.store, self.cfg, touched)
+            self.store.scrub_wal_and_vacuum()
         return {"tombstone_id": env.event_id, "episode_id": episode_id}
 
     def brief(
@@ -1076,21 +1090,68 @@ class MemoryMesh:
             )
         return vi.sync_from_facts(self.store.list_facts(), store=self.store)
 
+    def _batch_quote_resolver(self, facts: list[dict[str, Any]]) -> Callable[[dict[str, Any]], str]:
+        """Prefetch claim quotes in one SQLite query to avoid N+1 get_event() calls."""
+        fids = [str(f["fact_id"]) for f in facts if f.get("fact_id")]
+        ev_map = self.store.get_events_by_ids(fids) if fids else {}
+        cache: dict[str, str] = {}
+
+        def _resolve(fact: dict[str, Any]) -> str:
+            fid = str(fact.get("fact_id") or "")
+            if fid in cache:
+                return cache[fid]
+            ev = ev_map.get(fid)
+            qtxt = ""
+            if ev is not None and ev.kind == EventKind.CLAIM:
+                q_sha = ev.payload.get("quote_sha256")
+                if q_sha:
+                    qtxt = self.store.get_blob(str(q_sha)) or ""
+                else:
+                    qtxt = str(ev.payload.get("quote") or "")
+            cache[fid] = qtxt
+            return qtxt
+
+        return _resolve
+
     def detect_semantic_contradictions(
         self,
         subject: str | None = None,
         nli_fn: Any = None,
+        entity_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Detect cross-predicate & free-text semantic contradictions on ACTIVE facts (Pillar 3)."""
         facts = self.store.list_facts()
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]
-        return detect_semantic_contradictions(facts, resolve_quote=self._quote_for_fact, nli_fn=nli_fn)
+        elif entity_ids is not None:
+            if not entity_ids:
+                return []
+            facts = [f for f in facts if f["entity_id"] in entity_ids]
+        active_facts = [f for f in facts if f.get("status") == "ACTIVE"]
+        return detect_semantic_contradictions(
+            active_facts,
+            resolve_quote=self._batch_quote_resolver(active_facts),
+            nli_fn=nli_fn,
+        )
 
-    def verify_draft(self, draft_text: str, subject: str | None = None) -> dict[str, Any]:
+    def verify_draft(
+        self,
+        draft_text: str,
+        subject: str | None = None,
+        project: str | None = None,
+    ) -> dict[str, Any]:
         """Post-generation self-contradiction verifier: check an LLM draft against ACTIVE beliefs (Pillar 3)."""
         facts = self.store.list_facts()
+        if project:
+            p_low = project.strip().lower()
+            prefix = f"project:{p_low}"
+            facts = [
+                f for f in facts
+                if str(f.get("entity_id") or "").lower() == prefix
+                or str(f.get("entity_id") or "").lower().startswith(prefix + "/")
+                or str((f.get("context") or {}).get("project") or "").lower() == p_low
+            ]
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]
@@ -1100,7 +1161,7 @@ class MemoryMesh:
             draft_text,
             active,
             historical_facts=hist,
-            resolve_quote=self._quote_for_fact,
+            resolve_quote=self._batch_quote_resolver(active + hist),
         )
 
     def traverse(
@@ -1389,8 +1450,16 @@ class MemoryMesh:
                 resolve_quote=self._quote_for_fact,
             )
 
-        # Pillar 3: Cross-predicate semantic contradictions on the queried entity
-        semantic_contradictions = self.detect_semantic_contradictions(subject=parsed.get("subject"))
+        # Pillar 3: Cross-predicate semantic contradictions on the queried entity (or matched entities)
+        if parsed.get("subject"):
+            semantic_contradictions = self.detect_semantic_contradictions(subject=parsed.get("subject"))
+        else:
+            matched_ents = {
+                str(b.get("entity") or b.get("entity_id") or "")
+                for b in (res.get("primary_beliefs") or [])
+                if b.get("entity") or b.get("entity_id")
+            }
+            semantic_contradictions = self.detect_semantic_contradictions(entity_ids=matched_ents)
 
         # Record turn in session history for future follow-ups
         if session_id:

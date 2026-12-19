@@ -113,6 +113,8 @@ def _run_gates_and_partitions(
             needed_hashes.append(cl.quote_sha256)
         if cl.value is None and cl.value_sha256:
             needed_hashes.append(cl.value_sha256)
+        if not cl.context and cl.context_sha256:
+            needed_hashes.append(cl.context_sha256)
     blob_cache = store.get_blobs_by_hashes(needed_hashes) if hasattr(store, "get_blobs_by_hashes") else {}
 
     for cl, ev in claims:
@@ -129,6 +131,15 @@ def _run_gates_and_partitions(
         )
         if cl.episode_id in tombstoned_episodes:
             continue
+        if not cl.context and cl.context_sha256:
+            raw_ctx = blob_cache.get(cl.context_sha256)
+            if raw_ctx is not None:
+                try:
+                    parsed_ctx = json.loads(raw_ctx)
+                    if isinstance(parsed_ctx, dict):
+                        cl = cl.model_copy(update={"context": parsed_ctx})
+                except Exception:
+                    pass
         if cl.value is None:
             resolved_val = blob_cache.get(cl.value_sha256) if cl.value_sha256 else None
             if resolved_val is None and not is_retracted:

@@ -77,6 +77,14 @@ def compute_event_id(kind: EventKind | str, payload: dict[str, Any]) -> str:
             val = semantic.pop("value")
             if val is not None and not semantic.get("value_sha256"):
                 semantic["value_sha256"] = sha256_text(str(val))
+        if "context" in semantic:
+            ctx = semantic.get("context")
+            if isinstance(ctx, dict) and ctx:
+                semantic.pop("context", None)
+                if not semantic.get("context_sha256"):
+                    semantic["context_sha256"] = sha256_text(canonical_json(ctx))
+            elif semantic.get("context_sha256"):
+                semantic.pop("context", None)
 
     return sha256_hex({"kind": kind_val, "payload": semantic})
 

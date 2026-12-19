@@ -38,6 +38,11 @@ def _agent(args: argparse.Namespace) -> str:
     return getattr(args, "agent_id", None) or os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@laptop")
 
 
+def _admin_agent(args: argparse.Namespace) -> str:
+    """Default local CLI admin operations (forget/retract/resolve) to admin@local unless explicitly overridden."""
+    return getattr(args, "agent_id", None) or os.environ.get("MEMORYMESH_AGENT_ID") or "admin@local"
+
+
 def cmd_brief(args: argparse.Namespace) -> int:
     from memorymesh.capture.hooks.brief import run_brief
 
@@ -233,7 +238,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             winner_claim_id=args.winner,
             loser_claim_ids=args.losers,
             reason=args.reason,
-            resolver_agent_id=_agent(args),
+            resolver_agent_id=_admin_agent(args),
         )
     finally:
         mm.close()
@@ -247,7 +252,7 @@ def cmd_retract(args: argparse.Namespace) -> int:
         res = mm.retract_episode(
             episode_id=args.episode_id,
             reason=args.reason,
-            retracted_by=_agent(args),
+            retracted_by=_admin_agent(args),
         )
     finally:
         mm.close()
@@ -261,7 +266,7 @@ def cmd_forget(args: argparse.Namespace) -> int:
         res = mm.forget_episode(
             episode_id=args.episode_id,
             reason=args.reason,
-            redacted_by=_agent(args),
+            redacted_by=_admin_agent(args),
         )
     finally:
         mm.close()
@@ -456,11 +461,13 @@ def cmd_install_hooks(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memorymesh", description="MemoryMesh conflict-aware long-term memory CLI")
+    parser.add_argument("--db", default=None, help="SQLite DB path (default: $MEMORYMESH_DB or memorymesh.db)")
+    parser.add_argument("--agent-id", default=None, help="Agent ID (default: $MEMORYMESH_AGENT_ID or claude-code@laptop)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_db(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--db", default=None, help="SQLite DB path (default: $MEMORYMESH_DB or memorymesh.db)")
-        p.add_argument("--agent-id", default=None, help="Agent ID (default: $MEMORYMESH_AGENT_ID or claude-code@laptop)")
+        p.add_argument("--db", default=argparse.SUPPRESS, help="SQLite DB path (default: $MEMORYMESH_DB or memorymesh.db)")
+        p.add_argument("--agent-id", default=argparse.SUPPRESS, help="Agent ID (default: $MEMORYMESH_AGENT_ID or claude-code@laptop)")
 
     p = sub.add_parser("brief", help="Print session-start briefing (PRD §9.3)")
     add_db(p)
@@ -574,6 +581,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_diff)
 
     p_watch = sub.add_parser("watch", help="Watch a project folder and auto-sync memory + code graph on changes")
+    add_db(p_watch)
     p_watch.add_argument("--path", default=".", help="project path (default: cwd)")
     p_watch.add_argument("--project", default=None, help="project id")
     p_watch.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
@@ -706,7 +714,11 @@ def main(argv: list[str] | None = None) -> int:
     if not raw:
         raw = ["ui"]
     args = build_parser().parse_args(raw)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (PermissionError, ValueError, KeyError, FileNotFoundError, WorkspaceError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

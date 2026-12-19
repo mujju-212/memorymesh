@@ -104,7 +104,7 @@ class SyncClient:
                     if content is not None:
                         ev_blobs[c_sha] = content
             elif ev.kind == EventKind.CLAIM and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = ev.payload.get(h_key)
                     if h:
                         content = self.mm.store.get_blob(h)
@@ -140,6 +140,23 @@ class SyncClient:
                 [(self.hub_url, eid) for eid in mark_ids],
             )
             self.mm.store.conn.commit()
+        sent_kinds = {item["event_id"]: item["kind"] for item in to_send}
+        admin_kinds = {
+            EventKind.TOMBSTONE.value,
+            EventKind.RESOLUTION.value,
+            EventKind.RETRACTION.value,
+            EventKind.VERDICT.value,
+        }
+        blocked_admin = [
+            r for r in data.get("rejected", [])
+            if sent_kinds.get(r.get("event_id")) in admin_kinds
+            and r.get("reason") in {"agent_spoof", "admin_required"}
+        ]
+        if blocked_admin:
+            data["admin_sync_hint"] = (
+                f"{len(blocked_admin)} local admin event(s) require an authorized admin token "
+                "(e.g. admin@local) or solo bearer token to push to this Hub."
+            )
         return data
 
     def pull(self) -> dict[str, Any]:
@@ -194,7 +211,7 @@ class SyncClient:
                     else:
                         live_hashes.add(h)
             elif kind_str == EventKind.CLAIM.value:
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = payload.get(h_key)
                     if h:
                         if str(payload.get("episode_id", "")) in tombstoned_episodes:
@@ -207,7 +224,7 @@ class SyncClient:
                 if h and ev.event_id not in tombstoned_episodes:
                     live_hashes.add(h)
             elif ev.kind == EventKind.CLAIM:
-                for h_key in ("quote_sha256", "value_sha256"):
+                for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                     h = ev.payload.get(h_key)
                     if h and str(ev.payload.get("episode_id", "")) not in tombstoned_episodes:
                         live_hashes.add(h)
@@ -264,7 +281,7 @@ class SyncClient:
                         if c_sha and c_sha in safe_blobs:
                             ev_blobs[c_sha] = safe_blobs[c_sha]
                     elif kind_enum == EventKind.CLAIM and str(payload.get("episode_id", "")) not in tombstoned_episodes:
-                        for h_key in ("quote_sha256", "value_sha256"):
+                        for h_key in ("quote_sha256", "value_sha256", "context_sha256"):
                             h = payload.get(h_key)
                             if h and h in safe_blobs:
                                 ev_blobs[h] = safe_blobs[h]
@@ -305,6 +322,8 @@ class SyncClient:
 
         if new_count > 0:
             self.mm.replay()
+        if pulled_tombstones:
+            self.mm.store.scrub_wal_and_vacuum()
 
         return {
             "pulled_total": len(pulled_events),

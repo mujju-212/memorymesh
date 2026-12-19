@@ -146,6 +146,7 @@ class ClaimPayload(BaseModel):
     value_sha256: str | None = None
     polarity: bool = True
     context: dict[str, str] = Field(default_factory=dict)
+    context_sha256: str | None = None
     event_type: EventType = EventType.STATE
     valid_from: datetime
     valid_from_explicit: bool = True
