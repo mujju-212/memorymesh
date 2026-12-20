@@ -1,5 +1,5 @@
 import { ArrowRight, CheckCircle2, Database, GitCommit, ShieldAlert, ShieldCheck } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent } from "react";
+import { type PointerEvent as ReactPointerEvent, useState } from "react";
 import type { ViewMode } from "../../types/memory";
 import { useTypewriter } from "../../hooks/useScrollEffects";
 
@@ -7,8 +7,90 @@ export interface FeatureBentoGridProps {
   onEnterExplorer: (initialQuery?: string, initialMode?: ViewMode, openModal?: "connect" | "ingest") => void;
 }
 
+const AGENT_TILES: Array<{ id: string; name: string; icon: JSX.Element }> = [
+  {
+    id: "claude",
+    name: "Claude Code",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10 2.5v15M2.5 10h15M4.7 4.7l10.6 10.6M15.3 4.7L4.7 15.3" />
+      </svg>
+    ),
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4.5 3.5l11 5.8-4.7 1.6-1.6 4.7-4.7-12.1z" />
+      </svg>
+    ),
+  },
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 8.2c2.2-2.2 4.8-2.2 7 0s4.8 2.2 7 0" />
+        <path d="M3 12.8c2.2-2.2 4.8-2.2 7 0s4.8 2.2 7 0" />
+      </svg>
+    ),
+  },
+  {
+    id: "vscode",
+    name: "VS Code",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M7.2 6L3.2 10l4 4" />
+        <path d="M12.8 6l4 4-4 4" />
+        <path d="M11.2 4.5l-2.4 11" />
+      </svg>
+    ),
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10 3.2L15.8 15.5H4.2L10 3.2z" />
+        <ellipse cx="10" cy="11.5" rx="7.2" ry="2.4" />
+      </svg>
+    ),
+  },
+  {
+    id: "codex",
+    name: "Codex CLI",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2.8" y="4" width="14.4" height="12" rx="2.4" />
+        <path d="M6.2 8.2L8.8 10l-2.6 1.8" />
+        <path d="M10.8 12h3" />
+      </svg>
+    ),
+  },
+  {
+    id: "gemini",
+    name: "Gemini CLI",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M10 2.5C10.5 6.8 13.2 9.5 17.5 10c-4.3.5-7 3.2-7.5 7.5-.5-4.3-3.2-7-7.5-7.5 4.3-.5 7-3.2 7.5-7.5z" />
+      </svg>
+    ),
+  },
+  {
+    id: "zed",
+    name: "Zed",
+    icon: (
+      <svg className="mm-iso-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4.5 5h11L6 15h9.5" />
+      </svg>
+    ),
+  },
+];
+
 export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
   const title = useTypewriter("Everything an agent needs to remember reliably.");
+  const [showAllMobileBento, setShowAllMobileBento] = useState(false);
 
   const handleCardMove = (e: ReactPointerEvent<HTMLElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -16,19 +98,24 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
     e.currentTarget.style.setProperty("--my", `${e.clientY - r.top}px`);
   };
 
+  const extraCardClass = showAllMobileBento ? "" : " mm-mob-bento-extra";
+
   return (
     <section id="features" className="mm-features-section">
       <div className="mm-container">
         <div className="mm-eyebrow">Features</div>
         <div className="mm-sec-head">
           <div>
-            <h2 ref={title.ref} className={`mm-sec-title${title.typing ? " typing" : ""}`}>
+            <h2 ref={title.ref} className="mm-sec-title">
               {title.text}
             </h2>
             <p className="mm-sec-sub">
               Unify conversational memory, polyglot code dependencies, bi-temporal snapshots, and dispute resolution inside one local SQLite brain.
             </p>
           </div>
+          <button type="button" className="mm-btn-ghost" onClick={() => onEnterExplorer(undefined, "wiki")}>
+            Preview Knowledge Wiki <ArrowRight size={13} />
+          </button>
         </div>
 
         <div className="mm-bento-grid">
@@ -37,30 +124,30 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
             <div className="mm-bento-visual mm-bento-cg-wrap">
               <div className="mm-bento-cg">
                 {/* Connected Polyglot Nodes SVG + HTML Overlay */}
-                <svg className="mm-bento-cg-svg" viewBox="0 0 360 270" preserveAspectRatio="none" aria-hidden="true">
+                <svg className="mm-bento-cg-svg" viewBox="0 0 360 280" preserveAspectRatio="none" aria-hidden="true">
                   <defs>
-                    <marker id="mm-bcg-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-                      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#4338ca" />
+                    <marker id="mm-bcg-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 0 1 L 9 5 L 0 9 z" fill="#4338ca" />
                     </marker>
-                    <marker id="mm-bcg-arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-                      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#166534" />
+                    <marker id="mm-bcg-arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 0 1 L 9 5 L 0 9 z" fill="#166534" />
                     </marker>
                   </defs>
-                  {/* payments-api.py -> auth/jwt.ts (IMPORTS) */}
-                  <path d="M 92 64 L 92 128" fill="none" stroke="#4338ca" strokeWidth="1.4" markerEnd="url(#mm-bcg-arrow)" />
-                  {/* schema.sql -> Cargo.toml (DEFINES) */}
-                  <path d="M 268 64 L 268 128" fill="none" stroke="#64748b" strokeWidth="1.3" strokeDasharray="3.5 3" markerEnd="url(#mm-bcg-arrow)" />
-                  {/* payments-api.py -> PostgreSQL 17 (PROVES) */}
-                  <path d="M 118 64 C 138 118, 148 168, 166 206" fill="none" stroke="#166534" strokeWidth="1.5" markerEnd="url(#mm-bcg-arrow-green)" />
-                  {/* schema.sql -> PostgreSQL 17 (DEFINES) */}
-                  <path d="M 242 64 C 222 118, 212 168, 194 206" fill="none" stroke="#4338ca" strokeWidth="1.5" markerEnd="url(#mm-bcg-arrow)" />
+                  {/* web/checkout.ts -> api/billing.py (CALLS API) */}
+                  <path d="M 90 54 L 90 112" fill="none" stroke="#4338ca" strokeWidth="1.6" markerEnd="url(#mm-bcg-arrow)" />
+                  {/* workers/sync.rs -> db/schema.sql (QUERIES) */}
+                  <path d="M 270 54 L 270 112" fill="none" stroke="#475569" strokeWidth="1.5" strokeDasharray="3.5 3" markerEnd="url(#mm-bcg-arrow)" />
+                  {/* api/billing.py -> PostgreSQL 17 (LINKED TO BELIEF) */}
+                  <path d="M 105 162 C 122 184, 146 198, 166 212" fill="none" stroke="#166534" strokeWidth="1.7" markerEnd="url(#mm-bcg-arrow-green)" />
+                  {/* db/schema.sql -> PostgreSQL 17 (LINKED TO BELIEF) */}
+                  <path d="M 255 162 C 238 184, 214 198, 194 212" fill="none" stroke="#4338ca" strokeWidth="1.6" markerEnd="url(#mm-bcg-arrow)" />
                 </svg>
 
                 {/* Row 1: Top source files */}
                 <div className="mm-bcg-row">
                   <div className="mm-bcg-node">
-                    <span className="mono mm-bcg-lang py">Python</span>
-                    <div className="mono mm-bcg-name">api/routes.py</div>
+                    <span className="mono mm-bcg-lang ts">TypeScript</span>
+                    <div className="mono mm-bcg-name">web/checkout.ts</div>
                   </div>
                   <div className="mm-bcg-node">
                     <span className="mono mm-bcg-lang rs">Rust</span>
@@ -68,23 +155,27 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
                   </div>
                 </div>
 
-                {/* Typed edge badges */}
+                {/* Typed edge badges between Row 1 and Row 2 */}
                 <div className="mm-bcg-edges-row mono" aria-hidden="true">
-                  <span className="mm-bcg-edge-pill">IMPORTS</span>
-                  <span className="mm-bcg-edge-pill ok">WRITES</span>
-                  <span className="mm-bcg-edge-pill">QUERIES</span>
+                  <span className="mm-bcg-edge-pill">↓ CALLS API</span>
+                  <span className="mm-bcg-edge-pill">↓ READS SCHEMA</span>
                 </div>
 
                 {/* Row 2: Secondary polyglot files */}
                 <div className="mm-bcg-row">
                   <div className="mm-bcg-node">
-                    <span className="mono mm-bcg-lang ts">TypeScript</span>
-                    <div className="mono mm-bcg-name">auth/jwt.ts</div>
+                    <span className="mono mm-bcg-lang py">Python</span>
+                    <div className="mono mm-bcg-name">api/billing.py</div>
                   </div>
                   <div className="mm-bcg-node">
                     <span className="mono mm-bcg-lang sql">SQL</span>
                     <div className="mono mm-bcg-name">db/schema.sql</div>
                   </div>
+                </div>
+
+                {/* Convergence edge badge above PostgreSQL 17 */}
+                <div className="mm-bcg-edges-center mono" aria-hidden="true">
+                  <span className="mm-bcg-edge-pill ok">↘ LINKED TO BELIEF ↙</span>
                 </div>
 
                 {/* Row 3: Target Active Belief */}
@@ -93,10 +184,10 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
                     <span className="mono mm-bcg-target-k">BELIEF NODE</span>
                     <span className="mono mm-arch-badge ok">ACTIVE</span>
                   </div>
-                  <div className="mm-bcg-target-title">PostgreSQL 17</div>
+                  <div className="mm-bcg-target-title">PostgreSQL&#160;17</div>
                   <div className="mono mm-bcg-target-foot">
                     <span><GitCommit size={10} /> PR #418 · line 42</span>
-                    <span>sha256:4d19e7b1</span>
+                    <span>sha256:b82f1d6a</span>
                   </div>
                 </div>
               </div>
@@ -125,11 +216,11 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
                   </div>
                   <div className="mm-db-row">
                     <span>p50 recall</span>
-                    <strong className="ok">0.8 ms (1k facts)</strong>
+                    <strong className="ok">0.8 ms (1k · FTS5)</strong>
                   </div>
                   <div className="mm-db-row">
                     <span>Search</span>
-                    <span>FTS5 lexical + optional ONNX vec</span>
+                    <span>FTS5 + optional ONNX</span>
                   </div>
                   <div className="mm-db-row">
                     <span>Privacy</span>
@@ -140,7 +231,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
             </div>
             <div className="mm-bento-copy">
               <h3>Central Local SQLite Brain</h3>
-              <p>One hidden database (<code>~/.memorymesh/memory.db</code>) with sub-second local recall, zero cloud lock-in, and zero telemetry.</p>
+              <p>One single-file database (<code>~/.memorymesh/memory.db</code>) with sub-millisecond local recall, zero cloud lock-in, and zero telemetry.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "graph", "connect")}>
                 Explore Local DB <ArrowRight size={12} />
               </button>
@@ -151,12 +242,11 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <div className="mm-query-stack">
-                <div className="mm-query-ctx mono">Turn 1 · payments-api uses PostgreSQL 17</div>
+                <div className="mm-query-ctx mono">Turn 1 · payments-api uses PostgreSQL&#160;17</div>
                 <div className="mm-query-bubble">Q: What is its database?</div>
                 <div className="mm-team-tags">
                   <span className="mm-team-tag">SQLite · HISTORICAL</span>
-                  <span className="mm-team-tag hit">[ Postgres · ACTIVE ]</span>
-                  <span className="mm-team-tag">MySQL · SUPERSEDED</span>
+                  <span className="mm-team-tag hit">[ PostgreSQL&#160;17 · ACTIVE ]</span>
                   <span className="mm-team-tag">Redis · PROPOSAL</span>
                 </div>
               </div>
@@ -171,22 +261,20 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           </article>
 
           {/* 4. 13 Core · 26 Full MCP Tools · Multi-Agent (Wide Row 2) */}
-          <article className="mm-bento-card wide mm-blur-reveal" onPointerMove={handleCardMove}>
+          <article className={`mm-bento-card wide mm-blur-reveal${extraCardClass}`} onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <div className="mm-iso-diamonds" aria-hidden="true">
-                <div className="mm-iso-tile"><span className="mm-iso-mono">CC</span>Claude</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">CU</span>Cursor</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">WS</span>Windsurf</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">VS</span>VS Code</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">AG</span>Antigravity</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">CX</span>Codex</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">GM</span>Gemini</div>
-                <div className="mm-iso-tile"><span className="mm-iso-mono">ZD</span>Zed</div>
+                {AGENT_TILES.map((agent) => (
+                  <div key={agent.id} className="mm-iso-tile">
+                    <span className="mm-iso-icon">{agent.icon}</span>
+                    <span>{agent.name}</span>
+                  </div>
+                ))}
               </div>
             </div>
             <div className="mm-bento-copy">
-              <h3>13 Core / 26 Full MCP Tools · Shared Across Agents</h3>
-              <p>Wire Claude Code, Cursor, Windsurf, VS Code, Antigravity, Codex, Gemini, and Zed once globally. What one agent verifies is immediately queryable with provenance by every other agent.</p>
+              <h3>13 Core / 26 Full MCP Tools · Multi-Agent</h3>
+              <p>Default 13 core tools keep agent context windows lean (expandable to 26 full tools). Wire Claude Code, Cursor, Windsurf, VS Code, Antigravity, Codex CLI, Gemini CLI, and Zed once globally.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "sync")}>
                 Connect &amp; Sync <ArrowRight size={12} />
               </button>
@@ -194,18 +282,20 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           </article>
 
           {/* 5. Bi-Temporal Time Travel */}
-          <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
+          <article className={`mm-bento-card mm-blur-reveal${extraCardClass}`} onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
-              <svg viewBox="0 0 320 152" width="100%" height="146" style={{ maxWidth: 320 }} aria-hidden="true">
-                <path d="M 58 64 Q 160 12 262 50" fill="none" stroke="#cbd5e1" strokeWidth="1.2" strokeDasharray="3 3" />
+              <svg viewBox="0 0 320 162" width="100%" height="154" style={{ maxWidth: 320 }} aria-hidden="true">
+                <path d="M 58 64 Q 160 14 262 50" fill="none" stroke="#94a3b8" strokeWidth="1.2" strokeDasharray="3 3" />
+                <text x="160" y="21" textAnchor="middle" fontFamily="monospace" fontSize="9.5" fontWeight="600" fill="#475569">recorded · known_at</text>
                 <line className="mm-flow-dash" x1="82" y1="70" x2="134" y2="86" stroke="#4338ca" strokeWidth="1.6" strokeDasharray="4 3" />
                 <line className="mm-flow-dash" x1="186" y1="84" x2="238" y2="60" stroke="#4338ca" strokeWidth="1.6" strokeDasharray="4 3" />
                 <circle cx="58" cy="64" r="24" fill="#ffffff" stroke="#475569" strokeWidth="1.3" strokeDasharray="3.5 2.5" />
                 <text x="58" y="67" textAnchor="middle" fontFamily="monospace" fontSize="10" fontWeight="700" fill="#334155">SQLite</text>
                 <text x="58" y="106" textAnchor="middle" fontFamily="monospace" fontSize="11" fontWeight="600" fill="#334155">Jan · as_of</text>
-                <circle cx="160" cy="92" r="25" fill="#ffffff" stroke="#4338ca" strokeWidth="1.6" />
-                <text x="160" y="95" textAnchor="middle" fontFamily="monospace" fontSize="10.5" fontWeight="700" fill="#4338ca">diff()</text>
-                <text x="160" y="135" textAnchor="middle" fontFamily="monospace" fontSize="10.5" fontWeight="700" fill="#4338ca">SUPERSEDED</text>
+                <circle cx="160" cy="90" r="24" fill="#ffffff" stroke="#4338ca" strokeWidth="1.6" />
+                <text x="160" y="93" textAnchor="middle" fontFamily="monospace" fontSize="10.5" fontWeight="700" fill="#4338ca">diff()</text>
+                <rect x="116" y="126" width="88" height="20" rx="4" fill="#ffffff" stroke="#c7d2fe" strokeWidth="1" />
+                <text x="160" y="139.5" textAnchor="middle" fontFamily="monospace" fontSize="10" fontWeight="700" fill="#3730a3">SUPERSEDED</text>
                 <circle cx="262" cy="50" r="24" fill="#eef2ff" stroke="#4338ca" strokeWidth="1.6" />
                 <text x="262" y="53" textAnchor="middle" fontFamily="monospace" fontSize="10" fontWeight="700" fill="#312e81">PG 17</text>
                 <text x="262" y="92" textAnchor="middle" fontFamily="monospace" fontSize="11" fontWeight="600" fill="#312e81">Now · active</text>
@@ -221,7 +311,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           </article>
 
           {/* 6. Dispute Queue & Draft Verifier */}
-          <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
+          <article className={`mm-bento-card mm-blur-reveal${extraCardClass}`} onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <div className="mm-pr-rows">
                 <div className="mm-pr-item"><span>framework → FastAPI</span><span className="mm-pr-pill active">ACTIVE</span></div>
@@ -239,7 +329,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           </article>
 
           {/* 7. Injection Firewall & Live Ingestion */}
-          <article className="mm-bento-card mm-blur-reveal" onPointerMove={handleCardMove}>
+          <article className={`mm-bento-card mm-blur-reveal${extraCardClass}`} onPointerMove={handleCardMove}>
             <div className="mm-bento-visual mm-bento-pad">
               <div className="mm-fw-micro">
                 <div className="mm-fw-row blocked">
@@ -269,6 +359,15 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
             </div>
           </article>
         </div>
+
+        {/* Mobile-Only Progressive Disclosure Toggle for Bento Cards */}
+        <button
+          type="button"
+          className="mm-bento-mob-toggle mono"
+          onClick={() => setShowAllMobileBento((v) => !v)}
+        >
+          {showAllMobileBento ? "Show fewer features ↑" : "Show all 7 features (+4 more) ↓"}
+        </button>
       </div>
     </section>
   );

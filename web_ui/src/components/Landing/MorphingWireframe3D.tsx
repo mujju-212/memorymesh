@@ -53,7 +53,7 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
                   <MessageSquare size={12} className="mm-arch-ic indigo" />
                   <span className="mono mm-arch-k">Chat / PR #418</span>
                 </div>
-                <div className="mm-arch-quote">“Migrated to PostgreSQL 17”</div>
+                <div className="mm-arch-quote">“Migrated to PostgreSQL&#160;17”</div>
               </div>
               <div className="mm-arch-card">
                 <div className="mm-arch-card-head">
@@ -93,11 +93,11 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
                 <span className="mono mm-arch-badge ok">ACTIVE</span>
               </div>
               <div className="mm-arch-output-main">
-                payments-api <span className="mm-arch-dim">→</span> <strong>PostgreSQL 17</strong>
+                payments-api <span className="mm-arch-dim">→</span> <strong>PostgreSQL&#160;17</strong>
               </div>
               <div className="mono mm-arch-meta">
                 <span><GitCommit size={10} /> PR #418</span>
-                <span>sha256:4d19e7b1</span>
+                <span>sha256:7c3a9e04</span>
               </div>
             </div>
           </div>
@@ -125,7 +125,7 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
                 <div className="mm-arch-tl-item active">
                   <span className="mono mm-arch-tl-date">2026-03</span>
                   <div className="mm-arch-tl-body">
-                    <strong>PostgreSQL 17</strong>
+                    <strong>PostgreSQL&#160;17</strong>
                     <span className="mono mm-arch-badge ok">ACTIVE</span>
                   </div>
                 </div>
@@ -195,7 +195,7 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
               </div>
               <div className="mono mm-arch-meta">
                 <span>PR #418 · VERIFIED</span>
-                <span>sha256:4d19e7b1</span>
+                <span>sha256:7c3a9e04</span>
               </div>
             </div>
           </div>

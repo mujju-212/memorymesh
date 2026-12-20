@@ -1,9 +1,10 @@
+import { ArrowRight } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useTypewriter } from "../../hooks/useScrollEffects";
 
 type Vec3 = [number, number, number];
 type Segment = [Vec3, Vec3];
-type TrustShape = "globe" | "helix" | "poly" | "wave";
+type TrustShape = "globe" | "prism" | "poly" | "wave";
 
 export interface TrustSectionProps {
   onOpenDocs: () => void;
@@ -16,9 +17,9 @@ const TRUST_CARDS: Array<{ shape: TrustShape; title: string; desc: string }> = [
     desc: "All beliefs, quotes, and code symbols live in ~/.memorymesh/memory.db using SQLite WAL + FTS5 with zero cloud requirement.",
   },
   {
-    shape: "helix",
+    shape: "prism",
     title: "Zero Telemetry",
-    desc: "No usage pings, no crash reports, and no hidden LLM API calls. Deterministic conflict resolution runs locally on your CPU.",
+    desc: "No usage pings, no crash reports, and no hidden LLM API calls. Extraction and conflict resolution run deterministically on your CPU.",
   },
   {
     shape: "poly",
@@ -55,20 +56,36 @@ function buildTrustMesh(type: TrustShape): Segment[] {
         ]);
       }
     }
-  } else if (type === "helix") {
-    const steps = 34;
-    for (let s = 0; s < 2; s++) {
-      const off = s * Math.PI;
-      for (let i = 0; i < steps; i++) {
-        const t0 = i / steps;
-        const t1 = (i + 1) / steps;
-        const a0 = t0 * Math.PI * 4 + off;
-        const a1 = t1 * Math.PI * 4 + off;
-        const p0: Vec3 = [Math.cos(a0) * 0.65, (t0 - 0.5) * 1.9, Math.sin(a0) * 0.65];
-        const p1: Vec3 = [Math.cos(a1) * 0.65, (t1 - 0.5) * 1.9, Math.sin(a1) * 0.65];
-        segs.push([p0, p1]);
-        if (s === 0 && i % 4 === 0) segs.push([p0, [-p0[0], p0[1], -p0[2]]]);
-      }
+  } else if (type === "prism") {
+    // Symmetric nested octahedron + equatorial ring (cohesive with globe/icosahedron/wave)
+    const outer: Vec3[] = [
+      [0, 1.0, 0],
+      [0, -1.0, 0],
+      [1.0, 0, 0],
+      [-1.0, 0, 0],
+      [0, 0, 1.0],
+      [0, 0, -1.0],
+    ];
+    const eq = [2, 4, 3, 5];
+    for (let i = 0; i < 4; i++) {
+      const a = outer[eq[i]];
+      const b = outer[eq[(i + 1) % 4]];
+      segs.push([a, b]);
+      segs.push([outer[0], a]);
+      segs.push([outer[1], a]);
+    }
+    // Inner concentric octahedron for architectural depth
+    const inner = outer.map(([x, y, z]): Vec3 => [x * 0.52, y * 0.52, z * 0.52]);
+    for (let i = 0; i < 4; i++) {
+      const a = inner[eq[i]];
+      const b = inner[eq[(i + 1) % 4]];
+      segs.push([a, b]);
+      segs.push([inner[0], a]);
+      segs.push([inner[1], a]);
+    }
+    // Axis struts linking outer & inner vertices
+    for (let i = 0; i < outer.length; i++) {
+      segs.push([outer[i], inner[i]]);
     }
   } else if (type === "poly") {
     const t = (1 + Math.sqrt(5)) / 2;
@@ -113,8 +130,8 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
       const c = canvasRefs.current[idx];
       if (!c) return null;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      c.width = Math.round(112 * dpr);
-      c.height = Math.round(112 * dpr);
+      c.width = Math.round(132 * dpr);
+      c.height = Math.round(132 * dpr);
       const tctx = c.getContext("2d");
       if (!tctx) return null;
       tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -186,7 +203,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
         const cosX = Math.cos(rx), sinX = Math.sin(rx);
 
         const c = item.ctx;
-        c.clearRect(0, 0, 112, 112);
+        c.clearRect(0, 0, 132, 132);
         c.lineWidth = 1.0 + item.glow * 0.35;
         c.setLineDash([]);
         c.lineCap = "round";
@@ -200,19 +217,19 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
           const az1 = -a[0] * sinY + a[2] * cosY;
           const ay2 = a[1] * cosX - az1 * sinX;
           const az2 = a[1] * sinX + az1 * cosX;
-          const fa = (4.8 / Math.max(0.5, 4.8 - az2)) * 31;
+          const fa = (4.8 / Math.max(0.5, 4.8 - az2)) * 39;
 
           const bx1 = b[0] * cosY + b[2] * sinY;
           const bz1 = -b[0] * sinY + b[2] * cosY;
           const by2 = b[1] * cosX - bz1 * sinX;
           const bz2 = b[1] * sinX + bz1 * cosX;
-          const fb = (4.8 / Math.max(0.5, 4.8 - bz2)) * 31;
+          const fb = (4.8 / Math.max(0.5, 4.8 - bz2)) * 39;
 
           const d = Math.max(0, Math.min(1, ((az2 + bz2) * 0.5 + 1.1) / 2.2));
           c.strokeStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${(0.22 + d * 0.68 + item.glow * 0.12).toFixed(2)})`;
           c.beginPath();
-          c.moveTo(56 + ax1 * fa, 56 - ay2 * fa);
-          c.lineTo(56 + bx1 * fb, 56 - by2 * fb);
+          c.moveTo(66 + ax1 * fa, 66 - ay2 * fa);
+          c.lineTo(66 + bx1 * fb, 66 - by2 * fb);
           c.stroke();
         }
       }
@@ -232,7 +249,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
         <div className="mm-eyebrow">Trust &amp; privacy</div>
         <div className="mm-sec-head">
           <div>
-            <h2 ref={title.ref} className={`mm-sec-title${title.typing ? " typing" : ""}`}>
+            <h2 ref={title.ref} className="mm-sec-title">
               {title.text}
             </h2>
             <p className="mm-sec-sub">
@@ -240,7 +257,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
             </p>
           </div>
           <button type="button" className="mm-btn-ghost" onClick={onOpenDocs}>
-            Security & privacy docs →
+            Security &amp; privacy docs <ArrowRight size={13} />
           </button>
         </div>
 
@@ -252,10 +269,12 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
               className="mm-trust-card mm-blur-reveal"
             >
               <div className="mm-trust-canvas-box">
-                <canvas ref={(el) => { canvasRefs.current[i] = el; }} width={112} height={112} />
+                <canvas ref={(el) => { canvasRefs.current[i] = el; }} width={132} height={132} />
               </div>
-              <h3>{card.title}</h3>
-              <p>{card.desc}</p>
+              <div className="mm-trust-copy">
+                <h3>{card.title}</h3>
+                <p>{card.desc}</p>
+              </div>
             </article>
           ))}
         </div>

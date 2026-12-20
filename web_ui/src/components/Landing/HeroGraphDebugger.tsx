@@ -8,7 +8,7 @@ interface GraphNodeDef {
   kind: "ENTITY" | "BELIEF" | "SOURCE" | "FILE";
   label: string;
   sublabel: string;
-  status: "ACTIVE" | "HISTORICAL" | "DISPUTED" | "SOURCE" | "ENTITY" | "VERIFIED";
+  status: "ACTIVE" | "HISTORICAL" | "DISPUTED" | "SOURCE" | "SERVICE" | "VERIFIED";
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   quote: string;
@@ -57,7 +57,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "ENTITY",
         label: "payments-api",
         sublabel: "Service · 14 beliefs",
-        status: "ENTITY",
+        status: "SERVICE",
         x: 16,
         y: 46,
         quote: "Core billing & settlement service tracked across Claude Code and Cursor sessions.",
@@ -135,7 +135,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "ENTITY",
         label: "auth-service",
         sublabel: "Service · 2 disputes",
-        status: "SOURCE",
+        status: "SERVICE",
         x: 16,
         y: 46,
         quote: "OAuth2 & token issuance boundary shared by web and mobile clients.",
@@ -213,7 +213,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "ENTITY",
         label: "payments-api",
         sublabel: "Snapshot · Feb 1, 2026",
-        status: "SOURCE",
+        status: "SERVICE",
         x: 16,
         y: 46,
         quote: "Deterministic replay filters events with valid_from <= 2026-02-01.",
@@ -258,7 +258,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "SOURCE",
         label: "Event #104",
         sublabel: "Append-only ledger",
-        status: "SOURCE",
+        status: "VERIFIED",
         x: 85,
         y: 22,
         quote: "Zero destructive updates: every historical state remains auditable at any timestamp.",
@@ -290,7 +290,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "ENTITY",
         label: "Docu-Chain",
         sublabel: "Indexed local repo",
-        status: "SOURCE",
+        status: "SERVICE",
         x: 16,
         y: 46,
         quote: "Local repository indexed into SQLite with manifest, config, and git-history extraction.",
@@ -335,7 +335,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "FILE",
         label: "solidity 0.8.20",
         sublabel: "Compiler config",
-        status: "SOURCE",
+        status: "VERIFIED",
         x: 85,
         y: 46,
         quote: "Solidity compiler version 0.8.20 linked to smart contract symbols and deployment scripts.",
@@ -539,7 +539,7 @@ export function HeroGraphDebugger({
             const b = nodeMap.get(edge.to);
             if (!a || !b) return null;
             const lx = (a.x + b.x) / 2;
-            const ly = (a.y + b.y) / 2 - (edge.id === "e2" ? 4.5 : 0);
+            const ly = (a.y + b.y) / 2;
             const isConnected = connectedEdgeIds.has(edge.id);
             return (
               <span
@@ -634,12 +634,13 @@ export function HeroGraphDebugger({
 
                     {nextNode && (
                       <div className={`mm-dbg-mob-conn tone-${directEdge?.tone ?? "source"}`} aria-hidden="true">
-                        <span className="mm-dbg-mob-arrow">↓</span>
+                        <span className="mm-dbg-mob-stem" />
                         {directEdge && (
                           <span className={`mono mm-dbg-mob-edge tone-${directEdge.tone}`}>
                             {directEdge.label}
                           </span>
                         )}
+                        <span className="mm-dbg-mob-stem arrow" />
                       </div>
                     )}
                   </div>
@@ -655,7 +656,7 @@ export function HeroGraphDebugger({
             </span>
             <span className="mono mm-dbg-swipe-hint">Swipe graph →</span>
             <button type="button" className="mono mm-dbg-open-link" onClick={onOpenWorkspace}>
-              Open full graph →
+              Open full graph <ArrowRight size={12} />
             </button>
           </div>
         </div>

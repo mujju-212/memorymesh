@@ -1,9 +1,9 @@
 import {
+  ArrowDown,
   ArrowRight,
   Check,
   ChevronDown,
   Copy,
-  FolderGit2,
   Network,
   X,
 } from "lucide-react";
@@ -23,7 +23,23 @@ export interface LandingPageProps {
   onOpenDocs: () => void;
 }
 
-const INSTALL_CMD = "pip install git+https://github.com/mujju-212/memorymesh.git";
+const INSTALL_CMDS = {
+  pip: "pip install git+https://github.com/mujju-212/memorymesh.git",
+  uv: "uv tool install git+https://github.com/mujju-212/memorymesh.git",
+} as const;
+
+const VERIFY_CMD = "memorymesh doctor && memorymesh scan .";
+
+function InstallCmdDisplay({ pkgMgr }: { pkgMgr: "pip" | "uv" }) {
+  const prefix = pkgMgr === "pip" ? "$ pip install git+https://github.com/" : "$ uv tool install git+https://github.com/";
+  return (
+    <>
+      <span className="mm-nowrap">{prefix}</span>
+      <br className="mm-mob-cli-br" />
+      <span className="mm-nowrap">mujju-212/memorymesh.git</span>
+    </>
+  );
+}
 
 const SETUP_TABS = [
   { id: "claude", label: "Claude Code", cmd: "memorymesh setup claude-code --global" },
@@ -41,7 +57,7 @@ const HOW_IT_WORKS = [
     id: "capture",
     num: "01",
     title: "Learn from conversations & repos",
-    body: "Ingest agent chats, transcripts, documents, and local repositories into a unified knowledge graph. Proposals, pending decisions, and confirmed updates are separated automatically so tentative ideas never overwrite production truth.",
+    body: "Capture structured claims from MCP agents alongside deterministic local AST/manifest scanners and rule-based extractors—with zero hidden LLM calls. Proposals, pending decisions, and confirmed updates are separated automatically so tentative ideas never overwrite production truth.",
   },
   {
     id: "resolve",
@@ -88,7 +104,7 @@ const COMPARISON_ROWS = [
   },
   {
     cap: "Knowledge & Repo Wiki",
-    mm: { icon: "✓", kind: "yes", text: "Living belief + subsystem Wiki (0 extra LLM cost)" },
+    mm: { icon: "✓", kind: "yes", text: "Living belief + subsystem Wiki (0\u00A0LLM\u00A0cost)" },
     graphify: { icon: "✓", kind: "yes", text: "Deep cloud-LLM prose onboarding Wiki" },
     rag: { icon: "✕", kind: "no", text: "None" },
     append: { icon: "✕", kind: "no", text: "None" },
@@ -102,7 +118,7 @@ const COMPARISON_ROWS = [
   },
   {
     cap: "Privacy & local execution",
-    mm: { icon: "✓", kind: "yes", text: "Local SQLite WAL · sub-second recall · 0 telemetry" },
+    mm: { icon: "✓", kind: "yes", text: "Local SQLite WAL · sub-ms recall · 0\u00A0telemetry" },
     graphify: { icon: "✓", kind: "yes", text: "Open-source CLI + optional cloud" },
     rag: { icon: "◐", kind: "part", text: "Often requires cloud vector DB" },
     append: { icon: "✓", kind: "yes", text: "Local log" },
@@ -116,7 +132,7 @@ const FAQS = [
   },
   {
     q: "Does it run completely locally without cloud uploads?",
-    a: "Yes. By default everything lives inside one central hidden SQLite database (~/.memorymesh/memory.db) shared by all your agents with sub-second local recall and zero telemetry. When you want multi-machine sync across laptops, you can optionally link your own Vercel + Supabase Cloud Sync hub with a revocable personal token.",
+    a: "Yes. By default everything lives inside one single-file SQLite database (~/.memorymesh/memory.db) shared by all your agents with sub-millisecond local recall and zero telemetry. When you want multi-machine sync across laptops, you can optionally link your own Vercel + Supabase Cloud Sync hub with a revocable personal token.",
   },
   {
     q: "Can multiple AI agents share the same memory?",
@@ -130,6 +146,10 @@ const FAQS = [
     q: "How does the Knowledge Wiki work?",
     a: "MemoryMesh automatically synthesizes a readable Wiki page for every entity and connected repository—organizing active verified beliefs, open disputes, proposals, architectural decisions, historical changes, and linked README context in one place.",
   },
+  {
+    q: "What are the runtime requirements, scale limits, and how do I uninstall?",
+    a: "MemoryMesh requires Python 3.10+ and runs with zero required LLM API keys. It is tested on repositories with 5,000+ files and thousands of beliefs using SQLite WAL + FTS5. To uninstall cleanly, run pip uninstall memorymesh and remove ~/.memorymesh.",
+  },
 ];
 
 const SAMPLE_PROMPTS = [
@@ -139,15 +159,31 @@ const SAMPLE_PROMPTS = [
   "Search files, symbols, or beliefs...",
 ];
 
+function StatusGlyph({ kind, icon }: { kind: string; icon: string }) {
+  if (kind === "part") {
+    return (
+      <span className="mm-st-ic part" aria-label="Partial support">
+        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M7 1.5A5.5 5.5 0 0 0 7 12.5V1.5Z" fill="currentColor" />
+        </svg>
+      </span>
+    );
+  }
+  return <span className={`mm-st-ic ${kind}`}>{icon}</span>;
+}
+
 export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }: LandingPageProps) {
   const rootRef = useBlurRevealContainer();
   const cmpTitle = useTypewriter("Belief engine vs. vector chunks.");
   const ctaTitle = useTypewriter("Give every coding agent one verified memory.");
 
   const [bannerOpen, setBannerOpen] = useState(true);
+  const [pkgMgr, setPkgMgr] = useState<"pip" | "uv">("pip");
   const [setupIdx, setSetupIdx] = useState(0);
   const [copied, setCopied] = useState(false);
   const [heroCliCopied, setHeroCliCopied] = useState(false);
+  const [verifyCopied, setVerifyCopied] = useState(false);
   const [installCopied, setInstallCopied] = useState(false);
   const [activeStep, setActiveStep] = useState(0);
   const [openFaq, setOpenFaq] = useState<number>(0);
@@ -161,6 +197,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
   }, []);
 
   const currentSetup = SETUP_TABS[setupIdx];
+  const activeInstall = INSTALL_CMDS[pkgMgr];
 
   const copyText = (text: string, onDone: () => void) => {
     if (navigator.clipboard?.writeText) {
@@ -301,26 +338,8 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               </button>
 
               <a href="#quick-setup" className="mm-btn-hero-secondary" style={{ textDecoration: "none" }}>
-                <FolderGit2 size={14} /> Quickstart CLI
+                Install &amp; Agent Setup <ArrowDown size={14} />
               </a>
-
-              <button
-                type="button"
-                className="mono mm-hero-cli-pill"
-                onClick={() =>
-                  copyText(INSTALL_CMD, () => {
-                    setHeroCliCopied(true);
-                    window.setTimeout(() => setHeroCliCopied(false), 1800);
-                  })
-                }
-                title={INSTALL_CMD}
-              >
-                <span className="mm-hero-cli-text">$ pip install git+https://github.com/<br className="mm-mob-url-br" />mujju-212/memorymesh.git</span>
-                <span className="mm-cli-copy">
-                  {heroCliCopied ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{heroCliCopied ? "Copied" : "Copy"}</span>
-                </span>
-              </button>
             </div>
           </div>
 
@@ -338,40 +357,122 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             />
           </div>
 
-          {/* Unified Compatibility & 1-Command Quick-Setup Strip */}
+          {/* Unified 2-Step Quickstart Strip (Step 1: Install + Step 2: Wire Agent) */}
           <div id="quick-setup" className="mm-hero-strip">
             <div className="mm-setup-box">
-              <div className="mm-setup-head">
-                <span className="mono mm-works-label">Works with — pick your agent for 1-command setup:</span>
-                <div className="mm-setup-tabs" role="tablist" aria-label="Agent setup commands">
-                  {SETUP_TABS.map((t, i) => (
+              {/* Step 1: Install CLI */}
+              <div className="mm-setup-step1">
+                <div className="mm-setup-head">
+                  <span className="mono mm-works-label">
+                    Step 1 · Install locally <span className="mm-py-badge">Python 3.10+<span className="mm-ann-desktop"> · v0.1.0</span></span>
+                  </span>
+                  <div className="mm-pkg-toggle mono" role="tablist" aria-label="Install package manager">
                     <button
-                      key={t.id}
                       type="button"
                       role="tab"
-                      aria-selected={setupIdx === i}
-                      onClick={() => setSetupIdx(i)}
-                      className={`mono mm-setup-tab${setupIdx === i ? " active" : ""}`}
+                      aria-selected={pkgMgr === "pip"}
+                      className={`mm-pkg-btn${pkgMgr === "pip" ? " active" : ""}`}
+                      onClick={() => setPkgMgr("pip")}
                     >
-                      {t.label}
+                      pip
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={pkgMgr === "uv"}
+                      className={`mm-pkg-btn${pkgMgr === "uv" ? " active" : ""}`}
+                      onClick={() => setPkgMgr("uv")}
+                    >
+                      uv
+                    </button>
+                  </div>
+                </div>
+                <div className="mm-setup-cmd-row">
+                  <code className="mono mm-setup-cmd"><InstallCmdDisplay pkgMgr={pkgMgr} /></code>
+                  <button
+                    type="button"
+                    className="mm-copy-btn mono"
+                    onClick={() =>
+                      copyText(activeInstall, () => {
+                        setHeroCliCopied(true);
+                        window.setTimeout(() => setHeroCliCopied(false), 1800);
+                      })
+                    }
+                  >
+                    {heroCliCopied ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{heroCliCopied ? "Copied" : "Copy"}</span>
+                  </button>
                 </div>
               </div>
-              <div className="mm-setup-cmd-row">
-                <code className="mono mm-setup-cmd">$ {currentSetup.cmd}</code>
-                <button
-                  type="button"
-                  className="mm-copy-btn mono"
-                  onClick={() =>
-                    copyText(currentSetup.cmd, () => {
-                      setCopied(true);
-                      window.setTimeout(() => setCopied(false), 1600);
-                    })
-                  }
-                >
-                  {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? "Copied" : "Copy"}
-                </button>
+
+              <div className="mm-setup-divider" />
+
+              {/* Step 2: Wire Agent */}
+              <div className="mm-setup-step2">
+                <div className="mm-setup-head">
+                  <span className="mono mm-works-label">Step 2 · Wire your agent globally</span>
+                  <div className="mm-setup-tabs" role="tablist" aria-label="Agent setup commands">
+                    {SETUP_TABS.map((t, i) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={setupIdx === i}
+                        onClick={() => setSetupIdx(i)}
+                        className={`mono mm-setup-tab${setupIdx === i ? " active" : ""}`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mm-setup-cmd-row">
+                  <code className="mono mm-setup-cmd">$ {currentSetup.cmd}</code>
+                  <button
+                    type="button"
+                    className="mm-copy-btn mono"
+                    onClick={() =>
+                      copyText(currentSetup.cmd, () => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1600);
+                      })
+                    }
+                  >
+                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+                <div className="mono mm-setup-hint">
+                  Writes a local stdio MCP entry to your agent&apos;s config · macOS, Linux &amp; Windows
+                </div>
+              </div>
+
+              <div className="mm-setup-divider" />
+
+              {/* Step 3: Verify & Index Repo */}
+              <div className="mm-setup-step3">
+                <div className="mm-setup-head">
+                  <span className="mono mm-works-label">Step 3 · Verify &amp; index your repo</span>
+                </div>
+                <div className="mm-setup-cmd-row">
+                  <code className="mono mm-setup-cmd">$ {VERIFY_CMD}</code>
+                  <button
+                    type="button"
+                    className="mm-copy-btn mono"
+                    onClick={() =>
+                      copyText(VERIFY_CMD, () => {
+                        setVerifyCopied(true);
+                        window.setTimeout(() => setVerifyCopied(false), 1600);
+                      })
+                    }
+                  >
+                    {verifyCopied ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{verifyCopied ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+                <div className="mono mm-setup-hint">
+                  Confirms MCP wiring, scans manifests, AST &amp; git history · restart your agent to load MCP
+                </div>
               </div>
             </div>
           </div>
@@ -440,7 +541,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           <div className="mm-eyebrow">Side by side</div>
           <div className="mm-sec-head">
             <div>
-              <h2 ref={cmpTitle.ref} className={`mm-sec-title${cmpTitle.typing ? " typing" : ""}`}>
+              <h2 ref={cmpTitle.ref} className="mm-sec-title">
                 {cmpTitle.text}
               </h2>
               <p className="mm-sec-sub">
@@ -448,7 +549,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               </p>
             </div>
             <button type="button" className="mm-btn-ghost" onClick={onOpenDocs}>
-              Architecture &amp; eval docs →
+              Architecture &amp; eval docs <ArrowRight size={13} />
             </button>
           </div>
 
@@ -468,16 +569,16 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                   <tr key={row.cap}>
                     <td className="mm-cap-name">{row.cap}</td>
                     <td className="hl">
-                      <span className="mm-st"><span className={`mm-st-ic ${row.mm.kind}`}>{row.mm.icon}</span>{row.mm.text}</span>
+                      <span className="mm-st"><StatusGlyph kind={row.mm.kind} icon={row.mm.icon} />{row.mm.text}</span>
                     </td>
                     <td>
-                      <span className="mm-st"><span className={`mm-st-ic ${row.graphify.kind === "yes" ? "yes-muted" : row.graphify.kind}`}>{row.graphify.icon}</span>{row.graphify.text}</span>
+                      <span className="mm-st"><StatusGlyph kind={row.graphify.kind === "yes" ? "yes-muted" : row.graphify.kind} icon={row.graphify.icon} />{row.graphify.text}</span>
                     </td>
                     <td>
-                      <span className="mm-st"><span className={`mm-st-ic ${row.rag.kind === "yes" ? "yes-muted" : row.rag.kind}`}>{row.rag.icon}</span>{row.rag.text}</span>
+                      <span className="mm-st"><StatusGlyph kind={row.rag.kind === "yes" ? "yes-muted" : row.rag.kind} icon={row.rag.icon} />{row.rag.text}</span>
                     </td>
                     <td>
-                      <span className="mm-st"><span className={`mm-st-ic ${row.append.kind === "yes" ? "yes-muted" : row.append.kind}`}>{row.append.icon}</span>{row.append.text}</span>
+                      <span className="mm-st"><StatusGlyph kind={row.append.kind === "yes" ? "yes-muted" : row.append.kind} icon={row.append.icon} />{row.append.text}</span>
                     </td>
                   </tr>
                 ))}
@@ -492,19 +593,19 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 <div className="mm-cmp-mob-title">{row.cap}</div>
                 <div className="mm-cmp-mob-row hl">
                   <span className="mono mm-cmp-mob-vendor">MemoryMesh</span>
-                  <span className="mm-st"><span className={`mm-st-ic ${row.mm.kind}`}>{row.mm.icon}</span>{row.mm.text}</span>
+                  <span className="mm-st"><StatusGlyph kind={row.mm.kind} icon={row.mm.icon} />{row.mm.text}</span>
                 </div>
                 <div className="mm-cmp-mob-row">
                   <span className="mono mm-cmp-mob-vendor">Graphify</span>
-                  <span className="mm-st"><span className={`mm-st-ic ${row.graphify.kind === "yes" ? "yes-muted" : row.graphify.kind}`}>{row.graphify.icon}</span>{row.graphify.text}</span>
+                  <span className="mm-st"><StatusGlyph kind={row.graphify.kind === "yes" ? "yes-muted" : row.graphify.kind} icon={row.graphify.icon} />{row.graphify.text}</span>
                 </div>
                 <div className="mm-cmp-mob-row">
                   <span className="mono mm-cmp-mob-vendor">Vector RAG</span>
-                  <span className="mm-st"><span className={`mm-st-ic ${row.rag.kind === "yes" ? "yes-muted" : row.rag.kind}`}>{row.rag.icon}</span>{row.rag.text}</span>
+                  <span className="mm-st"><StatusGlyph kind={row.rag.kind === "yes" ? "yes-muted" : row.rag.kind} icon={row.rag.icon} />{row.rag.text}</span>
                 </div>
                 <div className="mm-cmp-mob-row">
                   <span className="mono mm-cmp-mob-vendor">Append-Only</span>
-                  <span className="mm-st"><span className={`mm-st-ic ${row.append.kind === "yes" ? "yes-muted" : row.append.kind}`}>{row.append.icon}</span>{row.append.text}</span>
+                  <span className="mm-st"><StatusGlyph kind={row.append.kind === "yes" ? "yes-muted" : row.append.kind} icon={row.append.icon} />{row.append.text}</span>
                 </div>
               </div>
             ))}
@@ -518,9 +619,9 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           </div>
 
           <p className="mm-cmp-footnote">
-            <span className="mono">¹</span> 42-case temporal superseding eval (<a href="https://github.com/mujju-212/memorymesh/tree/main/eval" target="_blank" rel="noreferrer" className="mm-fn-link">eval/ on GitHub ↗</a>): exact current-fact accuracy vs. rate of queries leaking ≥1 superseded fact (non-exclusive).{" "}
-            <span className={showAllMobileCmp ? "" : "mm-fn2-desktop"}>
-              <span className="mono">²</span> QuickCart polyglot static symbol benchmark (see Architecture &amp; eval docs).
+            <span className="mono">¹</span> 42-case synthetic temporal superseding suite (<a href="https://github.com/mujju-212/memorymesh/tree/main/eval" target="_blank" rel="noreferrer" className="mm-fn-link">eval/ on GitHub ↗</a>): exact current-fact accuracy vs. rate of queries leaking ≥1 superseded fact against a top-k dense Vector RAG baseline (non-exclusive).
+            <span className={showAllMobileCmp ? "mm-fn2-block" : "mm-fn2-desktop mm-fn2-block"}>
+              <span className="mono">²</span> QuickCart polyglot benchmark repo (<button type="button" className="mm-fn-link mm-fn-btn" onClick={onOpenDocs}>Architecture &amp; eval docs ↗</button>).
             </span>
           </p>
 
@@ -530,15 +631,15 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               <button
                 type="button"
                 className="mm-cmd-btn mono"
-                title={INSTALL_CMD}
+                title={activeInstall}
                 onClick={() =>
-                  copyText(INSTALL_CMD, () => {
+                  copyText(activeInstall, () => {
                     setInstallCopied(true);
                     window.setTimeout(() => setInstallCopied(false), 1800);
                   })
                 }
               >
-                <span className="mm-hero-cli-text">$ pip install git+https://github.com/<br className="mm-mob-url-br" />mujju-212/memorymesh.git</span>
+                <span className="mm-hero-cli-text"><InstallCmdDisplay pkgMgr={pkgMgr} /></span>
                 <span className="mm-cli-copy">
                   {installCopied ? <Check size={12} /> : <Copy size={12} />}
                   <span>{installCopied ? "Copied" : "Copy"}</span>
@@ -600,7 +701,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         <div className="mm-cta-hatch-frame">
           <div className="mm-cta-inner">
             <div className="mm-cta-wrap">
-              <h2 ref={ctaTitle.ref} className={`mm-cta-lead${ctaTitle.typing ? " typing" : ""}`}>
+              <h2 ref={ctaTitle.ref} className="mm-cta-lead">
                 {ctaTitle.text}
               </h2>
               <div className="mm-cta-sub mono" aria-label="Local SQLite, No account required, Apache 2.0">
@@ -625,14 +726,14 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 type="button"
                 className="mono mm-hero-cli-pill mm-cta-cli"
                 onClick={() =>
-                  copyText(INSTALL_CMD, () => {
+                  copyText(activeInstall, () => {
                     setInstallCopied(true);
                     window.setTimeout(() => setInstallCopied(false), 1800);
                   })
                 }
-                title={INSTALL_CMD}
+                title={activeInstall}
               >
-                <span className="mm-hero-cli-text">$ pip install git+https://github.com/<br className="mm-mob-url-br" />mujju-212/memorymesh.git</span>
+                <span className="mm-hero-cli-text"><InstallCmdDisplay pkgMgr={pkgMgr} /></span>
                 <span className="mm-cli-copy">
                   {installCopied ? <Check size={12} /> : <Copy size={12} />}
                   <span>{installCopied ? "Copied" : "Copy"}</span>
@@ -658,7 +759,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           </div>
           <div className="mm-ft-actions">
             <button type="button" className="mm-ft-btn-sky" onClick={() => onEnterExplorer(undefined, "graph")}>
-              Try Live Explorer →
+              Try Live Explorer <ArrowRight size={14} />
             </button>
             <button type="button" className="mm-ft-btn-ghost" onClick={() => onEnterExplorer(undefined, "wiki")}>
               Knowledge Wiki
@@ -666,7 +767,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           </div>
         </div>
 
-        <div className="mm-ft-links mono">
+        <div className="mm-ft-links">
           <div className="mm-ft-links-left">
             <a href="#how-it-works">How it works</a>
             <a href="#features">Features</a>
@@ -685,11 +786,13 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             <a href="https://github.com/mujju-212/memorymesh" target="_blank" rel="noreferrer">
               GitHub ↗
             </a>
+          </div>
+          <span className="mm-ft-copy mono">
             <a href="https://github.com/mujju-212/memorymesh/blob/main/LICENSE" target="_blank" rel="noreferrer">
               Apache 2.0
             </a>
-          </div>
-          <span className="mm-ft-copy">© 2026 MemoryMesh</span>
+            {" · "}© 2026 MemoryMesh
+          </span>
         </div>
 
         <FooterWordmark />

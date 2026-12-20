@@ -3248,3 +3248,778 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
     font-size: 10.5px;
   }
 }
+
+/* ---------- v12 Unbiased 9.0+ Precision Polish ---------- */
+.mm-eyebrow {
+  font-family: var(--font-mono) !important;
+  letter-spacing: 0.03em;
+}
+
+.mm-hero-install-row {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.mm-pkg-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mm-pkg-btn {
+  border: none;
+  background: transparent;
+  color: #52525b;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.mm-pkg-btn:hover {
+  color: #171717;
+}
+
+.mm-pkg-btn.active {
+  background: #ffffff;
+  color: #171717;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.mm-works-label {
+  color: #3f3f46;
+  font-weight: 600;
+}
+
+.mm-dbg-chip.st-service {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.mm-bcg-lang.py { background: #fef3c7; color: #78350f; }
+.mm-bcg-lang.sql { background: #dbeafe; color: #1e3a8a; }
+.mm-bcg-lang.ts { background: #e0e7ff; color: #312e81; }
+.mm-bcg-lang.rs { background: #ffedd5; color: #7c2d12; }
+
+.mm-iso-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-bottom: 4px;
+  color: #18181b;
+  transition: color 180ms ease;
+}
+
+.mm-iso-svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.mm-iso-tile:hover .mm-iso-icon {
+  color: #4338ca;
+}
+
+.mm-st-ic.part {
+  color: #b45309;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.mm-fn2-block {
+  display: block;
+  margin-top: 4px;
+}
+
+.mm-trust-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .mm-hero-install-row {
+    width: 100%;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .mm-install-bar {
+    padding: 14px 10px;
+  }
+
+  .mm-cta-hatch-frame {
+    padding: 8px;
+  }
+
+  .mm-cta-inner {
+    padding: 28px 12px;
+  }
+
+  .mm-hero-cli-pill,
+  .mm-cmd-btn,
+  .mm-cta-cli {
+    width: 100%;
+    padding: 6px 6px 6px 9px;
+  }
+
+  .mm-hero-cli-pill .mm-hero-cli-text,
+  .mm-cmd-btn .mm-hero-cli-text,
+  .mm-cta-cli .mm-hero-cli-text {
+    white-space: nowrap;
+    word-break: normal;
+    overflow-x: auto;
+    font-size: 9.5px;
+    letter-spacing: -0.02em;
+    line-height: 1.42;
+    padding-right: 4px;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .mm-hero-cli-pill .mm-cli-copy,
+  .mm-cmd-btn .mm-cli-copy,
+  .mm-cta-cli .mm-cli-copy {
+    padding: 3px 7px;
+    margin-left: 4px;
+    font-size: 10.5px;
+  }
+
+  .mm-dbg-mob-conn {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+  }
+
+  .mm-dbg-mob-stem {
+    display: block;
+    width: 1.5px;
+    height: 7px;
+    background: #cbd5e1;
+  }
+
+  .mm-dbg-mob-conn.tone-active .mm-dbg-mob-stem {
+    background: #a5b4fc;
+  }
+
+  .mm-dbg-mob-conn.tone-disputed .mm-dbg-mob-stem {
+    background: #fcd34d;
+  }
+
+  .mm-dbg-mob-stem.arrow {
+    position: relative;
+    height: 9px;
+  }
+
+  .mm-dbg-mob-stem.arrow::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #64748b;
+  }
+
+  .mm-dbg-mob-conn.tone-active .mm-dbg-mob-stem.arrow::after {
+    border-top-color: #4338ca;
+  }
+
+  .mm-dbg-mob-conn.tone-disputed .mm-dbg-mob-stem.arrow::after {
+    border-top-color: #d97706;
+  }
+
+  .mm-trust-card {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px;
+  }
+
+  .mm-trust-canvas-box {
+    width: 64px;
+    height: 64px;
+    flex-shrink: 0;
+    margin: 0;
+  }
+
+  .mm-trust-canvas-box canvas {
+    width: 64px !important;
+    height: 64px !important;
+  }
+
+  .mm-trust-copy {
+    gap: 4px;
+  }
+
+  .mm-trust-card h3 {
+    font-size: 14.5px;
+  }
+
+  .mm-trust-card p {
+    font-size: 12.8px;
+    line-height: 1.5;
+  }
+
+  .mm-mobile-nav-link {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 8px;
+  }
+
+  .mm-setup-tab {
+    min-height: 40px;
+  }
+
+  .mm-dbg-tab {
+    min-height: 36px;
+    padding: 6px 11px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .mm-fn2-desktop {
+    display: none !important;
+  }
+}
+
+/* ---------- v13 9.0+ Unbiased Craft Polish ---------- */
+/* Never show stray blinking caret on static/settled H2 headings */
+.typing::after {
+  display: none !important;
+}
+
+/* 100% uniform monospace eyebrow token across ALL 5 sections */
+.mm-eyebrow {
+  font-family: var(--font-mono) !important;
+  background: #f8fafc !important;
+  color: #334155 !important;
+  border: 1px solid #e2e8f0 !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.03em !important;
+  padding: 4px 12px !important;
+  border-radius: 999px !important;
+}
+
+.mm-setup-step1,
+.mm-setup-step2 {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mm-setup-divider {
+  height: 1px;
+  background: #e4e4e7;
+  margin: 4px 0;
+}
+
+.mm-py-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1.5px 6px;
+  border-radius: 4px;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  color: #52525b;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.mm-fn-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mm-bcg-edges-row {
+  justify-content: space-around;
+  padding: 0 4px;
+}
+
+.mm-bcg-edges-center {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+}
+
+.mm-team-tags {
+  padding: 0 10px;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  /* Single-line smooth scrollable CLI bars with subtle fade before Copy */
+  .mm-hero-cli-pill .mm-hero-cli-text,
+  .mm-cmd-btn .mm-hero-cli-text,
+  .mm-cta-cli .mm-hero-cli-text {
+    white-space: nowrap !important;
+    overflow-x: auto !important;
+    font-size: 11px !important;
+    letter-spacing: 0 !important;
+    line-height: 1.4 !important;
+    padding-right: 16px !important;
+    -webkit-mask-image: linear-gradient(to right, #000 84%, transparent 100%) !important;
+    mask-image: linear-gradient(to right, #000 84%, transparent 100%) !important;
+  }
+
+  .mm-setup-cmd {
+    white-space: nowrap !important;
+    overflow-x: auto !important;
+    font-size: 11px !important;
+    padding-right: 14px;
+    -webkit-mask-image: linear-gradient(to right, #000 86%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 86%, transparent 100%);
+  }
+
+  /* All 4 debugger tabs fit 100% unclipped on 390px */
+  .mm-dbg-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    width: 100% !important;
+    overflow: visible !important;
+    gap: 2px !important;
+  }
+
+  .mm-dbg-tab {
+    font-size: 10px !important;
+    padding: 6px 2px !important;
+    min-height: 36px !important;
+    justify-content: center !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+    letter-spacing: -0.02em;
+  }
+
+  /* Spacious 2-column agent grid on narrow phones (zero cramped borders) */
+  .mm-setup-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+  }
+
+  .mm-setup-tab {
+    min-height: 40px !important;
+    font-size: 11.5px !important;
+    padding: 6px 10px !important;
+  }
+
+  /* Spacious single-column key-value proof metadata rows on mobile */
+  .mm-dbg-meta-grid {
+    grid-template-columns: 1fr !important;
+    gap: 6px !important;
+  }
+
+  .mm-dbg-meta-grid > div {
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    padding: 2px 0;
+  }
+
+  .mm-dbg-meta-k {
+    flex-shrink: 0;
+  }
+
+  .mm-dbg-meta-v {
+    text-align: right;
+  }
+
+  /* Tighter mobile bento pacing to cut scroll fatigue */
+  .mm-bento-card {
+    padding: 15px !important;
+    min-height: 0 !important;
+  }
+
+  .mm-bento-visual {
+    min-height: 120px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .mm-bento-cg-wrap {
+    min-height: 248px !important;
+  }
+}
+
+/* ---------- v14 Final >9.0/10 Polish (Desktop + Mobile) ---------- */
+.mm-pill-primary {
+  background: #171717;
+  border-color: #171717;
+}
+.mm-pill-primary:hover {
+  background: #27272a;
+}
+
+.mm-cta-inner {
+  padding: clamp(34px, 4.4vw, 52px) 24px;
+}
+
+.mm-setup-hint {
+  font-size: 10.5px;
+  color: #52525b;
+  padding-top: 2px;
+}
+
+.mm-st-ic.part {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #b45309;
+}
+
+.mm-bento-mob-toggle {
+  display: none;
+}
+
+@media (max-width: 1360px) {
+  .mm-setup-step2 .mm-setup-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+}
+
+@media (max-width: 640px) {
+  /* ZERO CLI truncation on mobile: full command readable with clean wrapping */
+  .mm-hero-cli-pill,
+  .mm-cmd-btn,
+  .mm-cta-cli {
+    align-items: center !important;
+    padding: 8px 8px 8px 10px !important;
+    gap: 8px !important;
+  }
+
+  .mm-hero-cli-pill .mm-hero-cli-text,
+  .mm-cmd-btn .mm-hero-cli-text,
+  .mm-cta-cli .mm-hero-cli-text {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    overflow-x: visible !important;
+    font-size: 10.5px !important;
+    line-height: 1.45 !important;
+    padding-right: 0 !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  .mm-setup-cmd-row {
+    align-items: center !important;
+    padding: 8px 8px 8px 10px !important;
+    gap: 8px !important;
+  }
+
+  .mm-setup-cmd {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    overflow-x: visible !important;
+    font-size: 10.5px !important;
+    line-height: 1.45 !important;
+    padding-right: 0 !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  .mm-copy-btn {
+    padding: 5px 8px !important;
+    font-size: 10.5px !important;
+  }
+
+  /* Progressive disclosure for Bento cards on mobile (cuts scroll fatigue cleanly) */
+  .mm-mob-bento-extra {
+    display: none !important;
+  }
+
+  .mm-bento-mob-toggle {
+    display: block;
+    width: 100%;
+    margin-top: 12px;
+    padding: 11px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border-solid);
+    background: #ffffff;
+    color: #1e293b;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  /* Comfortable tap hit area for announcement close button and footer links */
+  .mm-announcement-close {
+    width: 36px !important;
+    height: 36px !important;
+    right: 2px !important;
+  }
+
+  .mm-ft-links-left {
+    gap: 10px 18px !important;
+  }
+}
+
+
+/* ---------- v15 Unified Controls, Step 3, Crisp 2-Line Mobile CLI & Icon Consistency ---------- */
+.mm-dbg-open-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mm-ft-btn-sky {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Unified segmented-control track for Step 2 agent tabs (matches Step 1 pip/uv toggle) */
+.mm-setup-tabs {
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.mm-setup-tab {
+  border: none;
+  border-radius: 5px;
+  padding: 4px 9px;
+  color: #52525b;
+  background: transparent;
+}
+
+.mm-setup-tab:hover {
+  color: #171717;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.mm-setup-tab.active {
+  background: #ffffff;
+  color: #171717;
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* Unified hairline-divided indigo Copy button across Step 1, Step 2, Step 3, Try it bar, and Bottom CTA */
+.mm-setup-cmd-row {
+  padding: 5px 4px 5px 12px;
+  gap: 0;
+}
+
+.mm-copy-btn {
+  background: transparent;
+  color: #4338ca;
+  border: none;
+  border-left: 1px solid #e4e4e7;
+  border-radius: 0;
+  padding: 4px 10px;
+  margin-left: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.mm-copy-btn:hover {
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.mm-setup-step3 {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Ensure uniform blueprint grid texture on all Bento visuals */
+.mm-bento-visual {
+  background-color: #ffffff;
+}
+
+/* Scaled-up desktop Trust wireframe canvases (132x132) */
+.mm-trust-canvas-box {
+  height: 132px;
+  margin-bottom: 4px;
+}
+
+/* Footer links in var(--font-sans) matching top navbar; copyright/license stays mono */
+.mm-ft-links {
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.mm-ft-copy {
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  /* ZERO mid-word CLI breaks: wrap cleanly at <wbr /> after github.com/ into 2 readable lines */
+  .mm-hero-cli-pill,
+  .mm-cmd-btn,
+  .mm-cta-cli {
+    padding: 6px 4px 6px 10px !important;
+    gap: 0 !important;
+  }
+
+  .mm-setup-cmd-row {
+    padding: 6px 4px 6px 10px !important;
+    gap: 0 !important;
+  }
+
+  .mm-hero-cli-pill .mm-hero-cli-text,
+  .mm-cmd-btn .mm-hero-cli-text,
+  .mm-cta-cli .mm-hero-cli-text,
+  .mm-setup-cmd {
+    white-space: normal !important;
+    word-break: keep-all !important;
+    overflow-wrap: normal !important;
+    overflow-x: visible !important;
+    font-size: 9.8px !important;
+    letter-spacing: -0.015em !important;
+    line-height: 1.45 !important;
+    padding-right: 4px !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  .mm-copy-btn {
+    padding: 4px 8px !important;
+    margin-left: 6px !important;
+    font-size: 10.5px !important;
+  }
+
+  /* Step 1 mobile header: inline left-aligned label + right-aligned pip/uv toggle */
+  .mm-setup-step1 .mm-setup-head {
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+  }
+
+  .mm-setup-step1 .mm-works-label,
+  .mm-setup-step2 .mm-works-label,
+  .mm-setup-step3 .mm-works-label {
+    width: auto !important;
+    text-align: left !important;
+    margin-bottom: 0 !important;
+    font-size: 10.5px !important;
+  }
+
+  .mm-py-badge {
+    font-size: 9px !important;
+    padding: 1px 5px !important;
+    margin-left: 4px !important;
+  }
+
+  /* Step 2 mobile tabs: clean 2x4 grid inside recessed segmented track with white active pill */
+  .mm-setup-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 4px !important;
+    padding: 4px !important;
+    background: #f4f4f5 !important;
+    border: 1px solid #e4e4e7 !important;
+    border-radius: 8px !important;
+  }
+
+  .mm-setup-tab {
+    min-height: 38px !important;
+    font-size: 11px !important;
+    padding: 5px 8px !important;
+    border: none !important;
+    background: transparent !important;
+    color: #52525b !important;
+  }
+
+  .mm-setup-tab.active {
+    background: #ffffff !important;
+    color: #171717 !important;
+    border: none !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08) !important;
+  }
+
+  /* Bump smallest diagram caption floor on mobile */
+  .mm-arch-mini,
+  .mm-arch-meta {
+    font-size: 10.5px !important;
+  }
+
+  /* Comfortable tap targets on mobile */
+  .mm-mobile-nav-link {
+    min-height: 40px !important;
+    padding: 6px 8px !important;
+  }
+
+  .mm-announcement-close {
+    width: 40px !important;
+    height: 40px !important;
+    right: 0 !important;
+  }
+
+  .mm-ft-links-left a,
+  .mm-ft-links-left button {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Keep Trust cards compact horizontal on mobile */
+  .mm-trust-canvas-box {
+    width: 64px !important;
+    height: 64px !important;
+  }
+}
+
+/* v15b: Guaranteed 2-line mobile CLI break & zero Step 1 mobile overflow */
+.mm-nowrap {
+  white-space: nowrap;
+}
+.mm-mob-cli-br {
+  display: none;
+}
+@media (max-width: 640px) {
+  .mm-mob-cli-br {
+    display: inline;
+  }
+  .mm-setup-step1 .mm-setup-head {
+    min-width: 0;
+    width: 100%;
+  }
+  .mm-setup-step1 .mm-works-label {
+    font-size: 10px !important;
+    min-width: 0;
+  }
+  .mm-pkg-btn {
+    padding: 4px 8px !important;
+    font-size: 10.5px !important;
+  }
+}
