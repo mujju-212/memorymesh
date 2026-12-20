@@ -10,7 +10,7 @@ export interface MorphingWireframe3DProps {
 const STEP_LABELS = [
   { tag: "01 · DUAL-LAYER INGEST", sub: "Beliefs + Repo · Drag" },
   { tag: "02 · BI-TEMPORAL ENGINE", sub: "Valid × Recorded · Drag" },
-  { tag: "03 · MCP PROOF CORE", sub: "25 MCP Tools · Drag" },
+  { tag: "03 · MCP PROOF CORE", sub: "13 Core · 26 Full MCP · Drag" },
 ];
 
 function subdivideEdge(a: Vec3, b: Vec3, parts: number, accent = false): Segment[] {

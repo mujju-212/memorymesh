@@ -290,7 +290,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
             </div>
           </article>
 
-          {/* 4. 25 MCP Tools · Multi-Agent (Wide Row 2) */}
+          {/* 4. 13 Core · 26 Full MCP Tools · Multi-Agent (Wide Row 2) */}
           <article className="mm-bento-card wide mm-blur-reveal" onPointerMove={handleCardMove}>
             <div className="mm-bento-visual">
               <div className="mm-iso-diamonds" aria-hidden="true">
@@ -299,11 +299,11 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4338ca" }} />Antigrav</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4f46e5" }} />Codex</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4f46e5" }} />Gemini</div>
-                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#312e81" }} />25 MCP</div>
+                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#312e81" }} />26 MCP</div>
               </div>
             </div>
             <div className="mm-bento-copy">
-              <h3>25 MCP Tools · Shared Across Agents</h3>
+              <h3>13 Core · 26 Full MCP Tools · Shared Across Agents</h3>
               <p>Wire Claude Code, Cursor, Antigravity, and Codex once globally. What one agent verifies is immediately queryable with provenance by every other agent.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "sync")}>
                 Connect & Sync <ArrowRight size={12} />

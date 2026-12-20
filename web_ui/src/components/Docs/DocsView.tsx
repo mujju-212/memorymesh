@@ -146,7 +146,7 @@ mm.close()`,
       },
       {
         heading: "1. Installation (Python 3.11+)",
-        body: "Core install includes SQLite WAL + FTS5 + HashedNgram vectors + FastAPI/React Web UI + 25-tool MCP server. Add .[search] for local neural ONNX embeddings (BAAI/bge-small-en-v1.5):",
+        body: "Core install includes SQLite WAL + FTS5 + HashedNgram vectors + FastAPI/React Web UI + 13 core · 26 full MCP server. Add .[search] for local neural ONNX embeddings (BAAI/bge-small-en-v1.5):",
         code: `pip install -e .
 
 # Optional: Neural ONNX dense embeddings (BAAI/bge-small-en-v1.5)
@@ -154,7 +154,7 @@ pip install -e ".[search]"`,
       },
       {
         heading: "2. One-Time Global Harness Setup",
-        body: "Run setup once per AI coding harness. Each --global command initializes ~/.memorymesh/memory.db, installs the Global Skill (SKILL.md), and merges the 25-tool MCP server config:",
+        body: "Run setup once per AI coding harness. Each --global command initializes ~/.memorymesh/memory.db, installs the Global Skill (SKILL.md), and merges the 13 core · 26 full MCP server config:",
         code: `memorymesh setup antigravity --global
 memorymesh setup claude-code --global
 memorymesh setup cursor --global
@@ -411,7 +411,7 @@ memorymesh cloud logout`,
   {
     id: "cli-mcp",
     num: "06",
-    title: "CLI, 25 MCP Tools & REST API",
+    title: "CLI, MCP Tools (13 Core / 26 Full) & REST API",
     badge: "REFERENCE",
     summary:
       "Complete verified reference for all MemoryMesh CLI subcommands, the 24 exact MCP tools (17 core + 7 workspace), and all 33+ FastAPI REST endpoints.",
@@ -441,7 +441,7 @@ memorymesh export --format json|mermaid|graphml|html|wiki-md [--out FILE]
 memorymesh cloud login <url> <tok> | cloud sync | cloud status | cloud logout`,
       },
       {
-        heading: "All 25 MCP Server Tools (Exact Names)",
+        heading: "MCP Server Tools (13 Core · 26 Full)",
         body: "Start manually via python -m memorymesh.mcp_server.server (17 core tools in mcp_server/server.py + 7 workspace tools in mcp_server/workspace_tools.py):",
         table: {
           headers: ["Category", "Exact Tool Names", "Count"],

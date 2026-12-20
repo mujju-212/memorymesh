@@ -443,6 +443,8 @@ export function HeroGraphDebugger({
       <div className="mm-dbg-body">
         {/* Left: Interactive Light-Mode Architectural Node-Graph Canvas */}
         <div className="mm-dbg-canvas" role="region" aria-label="Interactive belief graph canvas">
+          <div className="mm-dbg-canvas-scroll">
+            <div className="mm-dbg-stage">
           {/* SVG Orthogonal / Elbow Connectors */}
           <svg
             className="mm-dbg-svg"
@@ -565,6 +567,9 @@ export function HeroGraphDebugger({
               </button>
             );
           })}
+
+            </div>
+          </div>
 
           {/* Canvas Bottom Hint Bar */}
           <div className="mm-dbg-canvas-foot">
