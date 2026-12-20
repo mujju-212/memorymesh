@@ -23,30 +23,17 @@ export interface LandingPageProps {
   onOpenDocs: () => void;
 }
 
-const INSTALL_CMD = "pip install git+https://github.com/mujju-212/memorymesh.git && memorymesh";
+const INSTALL_CMD = "pip install git+https://github.com/mujju-212/memorymesh.git";
 
 const SETUP_TABS = [
   { id: "claude", label: "Claude Code", cmd: "memorymesh setup claude-code --global" },
   { id: "cursor", label: "Cursor", cmd: "memorymesh setup cursor --global" },
   { id: "windsurf", label: "Windsurf", cmd: "memorymesh setup windsurf --global" },
   { id: "vscode", label: "VS Code", cmd: "memorymesh setup vscode --global" },
-  {
-    id: "prompt",
-    label: "Setup Prompt",
-    cmd: "Install MemoryMesh (pip install git+https://github.com/mujju-212/memorymesh.git), run `memorymesh setup claude-code --global`, then call `init_project` on this repo and use `get_context` / `remember` for all decisions.",
-  },
-  { id: "mcp", label: "MCP Server", cmd: "python -m memorymesh.mcp_server.server" },
-];
-
-const WORKS_WITH = [
-  "Claude Code",
-  "Cursor",
-  "Windsurf",
-  "VS Code",
-  "Antigravity",
-  "Codex CLI",
-  "Gemini CLI",
-  "Any MCP Client",
+  { id: "antigravity", label: "Antigravity", cmd: "memorymesh setup antigravity --global" },
+  { id: "codex", label: "Codex CLI", cmd: "memorymesh setup codex --global" },
+  { id: "gemini", label: "Gemini CLI", cmd: "memorymesh setup gemini-cli --global" },
+  { id: "zed", label: "Zed", cmd: "memorymesh setup zed --global" },
 ];
 
 const HOW_IT_WORKS = [
@@ -66,17 +53,17 @@ const HOW_IT_WORKS = [
     id: "query",
     num: "03",
     title: "Query with proof across agents",
-    body: "Ask what is true today, what was true last month (as_of), or what conflicts right now. Every answer includes exact evidence quotes, auto-generated Wiki pages, and token-budgeted context over 13 core · 26 full MCP tools.",
+    body: "Ask what is true today, what was true last month (as_of), or what conflicts right now. Every answer includes exact evidence quotes, auto-generated Wiki pages, and token-budgeted context over 13 core / 26 full MCP tools.",
   },
 ];
 
 const COMPARISON_ROWS = [
   {
     cap: "Conflict resolution & dispute queue",
-    mm: { icon: "✓", kind: "yes", text: "Deterministic replay · supersedes stale facts" },
-    graphify: { icon: "◧", kind: "part", text: "Repo memory notes; no dispute ladder" },
-    rag: { icon: "✕", kind: "no", text: "Returns conflicting chunks together" },
-    append: { icon: "✕", kind: "no", text: "11.9% accuracy (92.8% stale)" },
+    mm: { icon: "✓", kind: "yes", text: "100% exact · 0% stale-leak (42-case eval¹)" },
+    graphify: { icon: "◐", kind: "part", text: "Repo memory notes; no dispute ladder" },
+    rag: { icon: "✕", kind: "no", text: "76.6% exact · 43.8% stale-leak¹" },
+    append: { icon: "✕", kind: "no", text: "11.9% exact · 92.8% stale-leak¹" },
   },
   {
     cap: "Bi-temporal time travel (as_of / diff)",
@@ -93,8 +80,8 @@ const COMPARISON_ROWS = [
     append: { icon: "✕", kind: "no", text: "Treats suggestions as active facts" },
   },
   {
-    cap: "Static code symbols (QuickCart test)",
-    mm: { icon: "◧", kind: "part", text: "2,193 nodes · 2,620 edges (zero-dep polyglot)" },
+    cap: "Static code symbols (QuickCart test²)",
+    mm: { icon: "◐", kind: "part", text: "2,193 nodes · 2,620 edges (zero-dep polyglot)" },
     graphify: { icon: "✓", kind: "yes", text: "2,610 nodes · 6,045 edges (40-lang tree-sitter)" },
     rag: { icon: "✕", kind: "no", text: "Flat text chunks only" },
     append: { icon: "✕", kind: "no", text: "Not supported" },
@@ -109,15 +96,15 @@ const COMPARISON_ROWS = [
   {
     cap: "User deletion & rollback (Forget/Undo)",
     mm: { icon: "✓", kind: "yes", text: "Hard GDPR tombstone + 1-click Undo ledger" },
-    graphify: { icon: "◧", kind: "part", text: "Delete repo / note manually" },
-    rag: { icon: "◧", kind: "part", text: "Manual vector deletion" },
+    graphify: { icon: "◐", kind: "part", text: "Delete repo / note manually" },
+    rag: { icon: "◐", kind: "part", text: "Manual vector deletion" },
     append: { icon: "✕", kind: "no", text: "Append-only" },
   },
   {
     cap: "Privacy & local execution",
     mm: { icon: "✓", kind: "yes", text: "Local SQLite WAL · sub-second recall · 0 telemetry" },
     graphify: { icon: "✓", kind: "yes", text: "Open-source CLI + optional cloud" },
-    rag: { icon: "◧", kind: "part", text: "Often requires cloud vector DB" },
+    rag: { icon: "◐", kind: "part", text: "Often requires cloud vector DB" },
     append: { icon: "✓", kind: "yes", text: "Local log" },
   },
 ];
@@ -133,7 +120,7 @@ const FAQS = [
   },
   {
     q: "Can multiple AI agents share the same memory?",
-    a: "Yes. MemoryMesh exposes a 13 core · 26 full MCP tool server (stdio & HTTP) and tracks per-agent identity and authority tiers. What Claude Code learns in one session is immediately queryable with full provenance by Cursor, Windsurf, VS Code, Antigravity, Codex, or any other MCP client.",
+    a: "Yes. MemoryMesh exposes a 13 core / 26 full MCP tool server (stdio & HTTP) and tracks per-agent identity and authority tiers. What Claude Code learns in one session is immediately queryable with full provenance by Cursor, Windsurf, VS Code, Antigravity, Codex, Zed, or any other MCP client.",
   },
   {
     q: "What happens when two reliable sources disagree?",
@@ -146,7 +133,7 @@ const FAQS = [
 ];
 
 const SAMPLE_PROMPTS = [
-  "Ask about dependencies, decisions, or impact...",
+  "Ask about decisions, files, or disputes...",
   "Which database is active right now?",
   "Show unresolved disputes & conflicts",
   "Search files, symbols, or beliefs...",
@@ -164,6 +151,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
   const [installCopied, setInstallCopied] = useState(false);
   const [activeStep, setActiveStep] = useState(0);
   const [openFaq, setOpenFaq] = useState<number>(0);
+  const [showAllMobileCmp, setShowAllMobileCmp] = useState(false);
   const [promptIdx, setPromptIdx] = useState(0);
   const [promptInput, setPromptInput] = useState("");
 
@@ -209,9 +197,12 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
       {bannerOpen && (
         <div className="mm-announcement">
           <span className="mono mm-announcement-badge">v0.1.0</span>
-          <span>Bi-temporal memory for AI coding agents &amp; repos</span>
+          <span className="mm-ann-desktop">Bi-temporal memory for AI coding agents &amp; repos</span>
+          <span className="mm-ann-mobile">Bi-temporal agent memory</span>
           <button type="button" className="mm-announcement-link" onClick={() => onEnterExplorer(undefined, "wiki")}>
-            Knowledge Wiki <ArrowRight size={12} />
+            <span className="mm-ann-desktop">Knowledge Wiki</span>
+            <span className="mm-ann-mobile">Wiki</span>
+            <ArrowRight size={12} />
           </button>
           <button
             type="button"
@@ -251,11 +242,24 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               rel="noreferrer"
               className="mm-landing-anchor"
             >
-              GitHub
+              GitHub ↗
             </a>
           </nav>
 
           <div className="mm-landing-actions">
+            <div className="mm-mobile-nav-links" aria-label="Quick links">
+              <button type="button" className="mm-mobile-nav-link" onClick={onOpenDocs}>
+                Docs
+              </button>
+              <a
+                href="https://github.com/mujju-212/memorymesh"
+                target="_blank"
+                rel="noreferrer"
+                className="mm-mobile-nav-link"
+              >
+                GitHub
+              </a>
+            </div>
             {apiOnline && (
               <span className="mono mm-landing-stats">
                 <span className="mm-live-dot" />
@@ -263,7 +267,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               </span>
             )}
             <button type="button" className="mm-header-cta" onClick={() => onEnterExplorer(undefined, "graph")}>
-              Open Workspace <ArrowRight size={14} />
+              Live Explorer <ArrowRight size={14} />
             </button>
           </div>
         </div>
@@ -277,10 +281,9 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         <div className="mm-rail-column">
           {/* Centered Authoritative Copy Stack */}
           <div className="mm-hero-header">
-            <div className="mono mm-hero-eyebrow" aria-label="Event-sourced belief graph, Local SQLite, 13 core and 26 full MCP tools, Apache 2.0">
+            <div className="mono mm-hero-eyebrow" aria-label="Event-sourced belief graph, Local SQLite, Apache 2.0">
               <span className="mm-eyebrow-chip"><span className="mm-eyebrow-dot" />Event-sourced belief graph</span>
               <span className="mm-eyebrow-chip">Local SQLite</span>
-              <span className="mm-eyebrow-chip">13 core · 26 full MCP tools</span>
               <span className="mm-eyebrow-chip">Apache 2.0</span>
             </div>
 
@@ -294,12 +297,12 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
             <div className="mm-hero-actions">
               <button type="button" className="mm-btn-hero-primary" onClick={() => onEnterExplorer(undefined, "graph")}>
-                Open Workspace <ArrowRight size={14} />
+                Try Live Explorer <ArrowRight size={14} />
               </button>
 
-              <button type="button" className="mm-btn-hero-secondary" onClick={() => onEnterExplorer(undefined, "graph", "connect")}>
-                <FolderGit2 size={14} /> Connect Repo
-              </button>
+              <a href="#quick-setup" className="mm-btn-hero-secondary" style={{ textDecoration: "none" }}>
+                <FolderGit2 size={14} /> Quickstart CLI
+              </a>
 
               <button
                 type="button"
@@ -312,7 +315,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 }
                 title={INSTALL_CMD}
               >
-                <span className="mm-hero-cli-text">$ {INSTALL_CMD}</span>
+                <span className="mm-hero-cli-text">$ pip install git+https://github.com/<br className="mm-mob-url-br" />mujju-212/memorymesh.git</span>
                 <span className="mm-cli-copy">
                   {heroCliCopied ? <Check size={12} /> : <Copy size={12} />}
                   <span>{heroCliCopied ? "Copied" : "Copy"}</span>
@@ -335,27 +338,25 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             />
           </div>
 
-          {/* Integrated Compatibility & Setup Command Strip */}
-          <div className="mm-hero-strip">
-            <div className="mm-works-with">
-              <span className="mono mm-works-label">Works with</span>
-              {WORKS_WITH.map((w) => (
-                <span key={w} className="mono mm-works-chip">{w}</span>
-              ))}
-            </div>
-
+          {/* Unified Compatibility & 1-Command Quick-Setup Strip */}
+          <div id="quick-setup" className="mm-hero-strip">
             <div className="mm-setup-box">
-              <div className="mm-setup-tabs">
-                {SETUP_TABS.map((t, i) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setSetupIdx(i)}
-                    className={`mono mm-setup-tab${setupIdx === i ? " active" : ""}`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <div className="mm-setup-head">
+                <span className="mono mm-works-label">Works with — pick your agent for 1-command setup:</span>
+                <div className="mm-setup-tabs" role="tablist" aria-label="Agent setup commands">
+                  {SETUP_TABS.map((t, i) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={setupIdx === i}
+                      onClick={() => setSetupIdx(i)}
+                      className={`mono mm-setup-tab${setupIdx === i ? " active" : ""}`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="mm-setup-cmd-row">
                 <code className="mono mm-setup-cmd">$ {currentSetup.cmd}</code>
@@ -408,7 +409,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                           }
                         }}
                       >
-                        <h2>{step.title}</h2>
+                        <h2><span className="mono mm-step-num">{step.num}</span>{step.title}</h2>
                         <div className="mm-stepbody">
                           <p>{step.body}</p>
                         </div>
@@ -470,19 +471,58 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                       <span className="mm-st"><span className={`mm-st-ic ${row.mm.kind}`}>{row.mm.icon}</span>{row.mm.text}</span>
                     </td>
                     <td>
-                      <span className="mm-st"><span className={`mm-st-ic ${row.graphify.kind}`}>{row.graphify.icon}</span>{row.graphify.text}</span>
+                      <span className="mm-st"><span className={`mm-st-ic ${row.graphify.kind === "yes" ? "yes-muted" : row.graphify.kind}`}>{row.graphify.icon}</span>{row.graphify.text}</span>
                     </td>
                     <td>
-                      <span className="mm-st"><span className={`mm-st-ic ${row.rag.kind}`}>{row.rag.icon}</span>{row.rag.text}</span>
+                      <span className="mm-st"><span className={`mm-st-ic ${row.rag.kind === "yes" ? "yes-muted" : row.rag.kind}`}>{row.rag.icon}</span>{row.rag.text}</span>
                     </td>
                     <td>
-                      <span className="mm-st"><span className={`mm-st-ic ${row.append.kind}`}>{row.append.icon}</span>{row.append.text}</span>
+                      <span className="mm-st"><span className={`mm-st-ic ${row.append.kind === "yes" ? "yes-muted" : row.append.kind}`}>{row.append.icon}</span>{row.append.text}</span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {/* Mobile-Only Stacked Comparison Cards (<= 640px, zero horizontal clipping) */}
+          <div className="mm-cmp-mobile-cards" aria-label="Capability comparison cards">
+            {(showAllMobileCmp ? COMPARISON_ROWS : COMPARISON_ROWS.slice(0, 3)).map((row) => (
+              <div key={`mob-cmp-${row.cap}`} className="mm-cmp-mob-card">
+                <div className="mm-cmp-mob-title">{row.cap}</div>
+                <div className="mm-cmp-mob-row hl">
+                  <span className="mono mm-cmp-mob-vendor">MemoryMesh</span>
+                  <span className="mm-st"><span className={`mm-st-ic ${row.mm.kind}`}>{row.mm.icon}</span>{row.mm.text}</span>
+                </div>
+                <div className="mm-cmp-mob-row">
+                  <span className="mono mm-cmp-mob-vendor">Graphify</span>
+                  <span className="mm-st"><span className={`mm-st-ic ${row.graphify.kind === "yes" ? "yes-muted" : row.graphify.kind}`}>{row.graphify.icon}</span>{row.graphify.text}</span>
+                </div>
+                <div className="mm-cmp-mob-row">
+                  <span className="mono mm-cmp-mob-vendor">Vector RAG</span>
+                  <span className="mm-st"><span className={`mm-st-ic ${row.rag.kind === "yes" ? "yes-muted" : row.rag.kind}`}>{row.rag.icon}</span>{row.rag.text}</span>
+                </div>
+                <div className="mm-cmp-mob-row">
+                  <span className="mono mm-cmp-mob-vendor">Append-Only</span>
+                  <span className="mm-st"><span className={`mm-st-ic ${row.append.kind === "yes" ? "yes-muted" : row.append.kind}`}>{row.append.icon}</span>{row.append.text}</span>
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="mm-cmp-mob-toggle mono"
+              onClick={() => setShowAllMobileCmp((v) => !v)}
+            >
+              {showAllMobileCmp ? "Show fewer comparisons ↑" : `Show all ${COMPARISON_ROWS.length} comparisons (+${COMPARISON_ROWS.length - 3} more) ↓`}
+            </button>
+          </div>
+
+          <p className="mm-cmp-footnote">
+            <span className="mono">¹</span> 42-case temporal superseding eval (<a href="https://github.com/mujju-212/memorymesh/tree/main/eval" target="_blank" rel="noreferrer" className="mm-fn-link">eval/ on GitHub ↗</a>): exact current-fact accuracy vs. rate of queries leaking ≥1 superseded fact (non-exclusive).{" "}
+            <span className={showAllMobileCmp ? "" : "mm-fn2-desktop"}>
+              <span className="mono">²</span> QuickCart polyglot static symbol benchmark (see Architecture &amp; eval docs).
+            </span>
+          </p>
 
           <div className="mm-install-bar mm-blur-reveal">
             <div className="mm-install-left">
@@ -498,7 +538,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                   })
                 }
               >
-                <span className="mm-hero-cli-text">$ {INSTALL_CMD}</span>
+                <span className="mm-hero-cli-text">$ pip install git+https://github.com/<br className="mm-mob-url-br" />mujju-212/memorymesh.git</span>
                 <span className="mm-cli-copy">
                   {installCopied ? <Check size={12} /> : <Copy size={12} />}
                   <span>{installCopied ? "Copied" : "Copy"}</span>
@@ -507,11 +547,17 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             </div>
             <div className="mm-install-actions">
               <button type="button" className="mm-pill-primary" onClick={() => onEnterExplorer(undefined, "graph")}>
-                Open Workspace <ArrowRight size={14} className="mm-pill-arrow" />
+                Try Live Explorer <ArrowRight size={14} className="mm-pill-arrow" />
               </button>
-              <button type="button" className="mm-btn-ghost" onClick={onOpenDocs}>
-                Read Docs
-              </button>
+              <a
+                href="https://github.com/mujju-212/memorymesh/tree/main/eval"
+                target="_blank"
+                rel="noreferrer"
+                className="mm-btn-ghost"
+                style={{ textDecoration: "none" }}
+              >
+                Inspect eval/ ↗
+              </a>
             </div>
           </div>
         </div>
@@ -564,7 +610,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               </div>
               <div className="mm-cta-actions">
                 <button type="button" className="mm-pill-primary lg" onClick={() => onEnterExplorer(undefined, "graph")}>
-                  Open Workspace <ArrowRight size={16} className="mm-pill-arrow" />
+                  Try Live Explorer <ArrowRight size={16} className="mm-pill-arrow" />
                 </button>
                 <a
                   href="https://github.com/mujju-212/memorymesh"
@@ -575,6 +621,23 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                   Star on GitHub
                 </a>
               </div>
+              <button
+                type="button"
+                className="mono mm-hero-cli-pill mm-cta-cli"
+                onClick={() =>
+                  copyText(INSTALL_CMD, () => {
+                    setInstallCopied(true);
+                    window.setTimeout(() => setInstallCopied(false), 1800);
+                  })
+                }
+                title={INSTALL_CMD}
+              >
+                <span className="mm-hero-cli-text">$ pip install git+https://github.com/<br className="mm-mob-url-br" />mujju-212/memorymesh.git</span>
+                <span className="mm-cli-copy">
+                  {installCopied ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{installCopied ? "Copied" : "Copy"}</span>
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -590,12 +653,12 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             </div>
             <p className="mm-ft-brand-sub">
               Conflict-aware, bi-temporal, event-sourced memory infrastructure for AI agents. Runs 100% locally in
-              SQLite with 13 core · 26 full MCP tools and optional Vercel + Supabase cloud sync.
+              SQLite with 13 core / 26 full MCP tools and optional Vercel + Supabase cloud sync.
             </p>
           </div>
           <div className="mm-ft-actions">
             <button type="button" className="mm-ft-btn-sky" onClick={() => onEnterExplorer(undefined, "graph")}>
-              Open Workspace →
+              Try Live Explorer →
             </button>
             <button type="button" className="mm-ft-btn-ghost" onClick={() => onEnterExplorer(undefined, "wiki")}>
               Knowledge Wiki
@@ -605,18 +668,25 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
         <div className="mm-ft-links mono">
           <div className="mm-ft-links-left">
-            <a href="https://github.com/mujju-212/memorymesh" target="_blank" rel="noreferrer">
-              GitHub
-            </a>
+            <a href="#how-it-works">How it works</a>
+            <a href="#features">Features</a>
+            <a href="#compare">Compare</a>
+            <a href="#trust">Trust</a>
+            <a href="#faq">FAQ</a>
+            <button type="button" onClick={() => onEnterExplorer(undefined, "sync")}>
+              Cloud Sync
+            </button>
+            <button type="button" onClick={() => onEnterExplorer(undefined, "wiki")}>
+              Wiki
+            </button>
             <button type="button" onClick={onOpenDocs}>
               Docs
             </button>
-            <a href="#trust">Security</a>
-            <button type="button" onClick={() => onEnterExplorer(undefined, "wiki")}>
-              Knowledge Wiki
-            </button>
+            <a href="https://github.com/mujju-212/memorymesh" target="_blank" rel="noreferrer">
+              GitHub ↗
+            </a>
             <a href="https://github.com/mujju-212/memorymesh/blob/main/LICENSE" target="_blank" rel="noreferrer">
-              Apache 2.0 License
+              Apache 2.0
             </a>
           </div>
           <span className="mm-ft-copy">© 2026 MemoryMesh</span>

@@ -200,13 +200,13 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
           const az1 = -a[0] * sinY + a[2] * cosY;
           const ay2 = a[1] * cosX - az1 * sinX;
           const az2 = a[1] * sinX + az1 * cosX;
-          const fa = (4.8 / Math.max(0.5, 4.8 - az2)) * 35;
+          const fa = (4.8 / Math.max(0.5, 4.8 - az2)) * 31;
 
           const bx1 = b[0] * cosY + b[2] * sinY;
           const bz1 = -b[0] * sinY + b[2] * cosY;
           const by2 = b[1] * cosX - bz1 * sinX;
           const bz2 = b[1] * sinX + bz1 * cosX;
-          const fb = (4.8 / Math.max(0.5, 4.8 - bz2)) * 35;
+          const fb = (4.8 / Math.max(0.5, 4.8 - bz2)) * 31;
 
           const d = Math.max(0, Math.min(1, ((az2 + bz2) * 0.5 + 1.1) / 2.2));
           c.strokeStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${(0.22 + d * 0.68 + item.glow * 0.12).toFixed(2)})`;
@@ -229,14 +229,14 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
   return (
     <section id="trust" ref={sectionRef} className="mm-section">
       <div className="mm-container">
-        <div className="mm-eyebrow">Trust & Privacy</div>
+        <div className="mm-eyebrow">Trust &amp; privacy</div>
         <div className="mm-sec-head">
           <div>
             <h2 ref={title.ref} className={`mm-sec-title${title.typing ? " typing" : ""}`}>
               {title.text}
             </h2>
             <p className="mm-sec-sub">
-              MemoryMesh runs completely locally by default. Your code and conversations never leave your disk unless you explicitly enable cloud sync.
+              MemoryMesh runs locally by default. Your code and conversations stay on disk unless you opt into cloud sync.
             </p>
           </div>
           <button type="button" className="mm-btn-ghost" onClick={onOpenDocs}>
@@ -263,7 +263,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
         <div className="mm-soc2-bar mm-blur-reveal">
           <span className="mm-soc2-left">SHA-256 Content-Addressed Quotes · Append-Only Event Log</span>
           <button type="button" className="mm-soc2-right" onClick={onOpenDocs}>
-            ○ Deterministic Replay & Provenance Docs ↗
+            Deterministic Replay & Provenance Docs ↗
           </button>
         </div>
       </div>

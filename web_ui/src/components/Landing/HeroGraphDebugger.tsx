@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Clock, FileCode2, GitCommit, Scale, Search, ShieldAlert } from "lucide-react";
+import { ArrowRight, CheckCircle2, Clock, FileCode2, GitCommit, Hash, Search, ShieldAlert } from "lucide-react";
 import { type FormEvent, useState } from "react";
 
 export type DebuggerScenarioId = "supersede" | "dispute" | "timetravel" | "codegraph";
@@ -86,7 +86,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         id: "sqlite",
         kind: "BELIEF",
         label: "SQLite",
-        sublabel: "database · superseded",
+        sublabel: "superseded · Mar 14",
         status: "HISTORICAL",
         x: 50,
         y: 68,
@@ -459,8 +459,11 @@ export function HeroGraphDebugger({
               <marker id="mm-arrow-disputed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#d97706" />
               </marker>
+              <marker id="mm-arrow-source" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#1e293b" />
+              </marker>
               <marker id="mm-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#94a3b8" />
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#64748b" />
               </marker>
             </defs>
 
@@ -474,12 +477,16 @@ export function HeroGraphDebugger({
               const x2 = b.x * 10;
               const y2 = b.y * 3.6;
 
-              // Orthogonal elbow path (or vertical connector when x1 == x2)
+              // Orthogonal elbow path trimmed to node borders so directional arrowheads stay visible
               const sameCol = Math.abs(x1 - x2) < 12;
               const midX = (x1 + x2) / 2;
+              const padX = 96;
+              const padY = 38;
+              const tx2 = sameCol ? x2 : x2 > x1 ? x2 - padX : x2 + padX;
+              const ty2 = sameCol ? (y2 > y1 ? y2 - padY : y2 + padY) : y2;
               const d = sameCol
-                ? `M ${x1} ${y1} L ${x2} ${y2}`
-                : `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
+                ? `M ${x1} ${y1} L ${tx2} ${ty2}`
+                : `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${ty2} L ${tx2} ${ty2}`;
 
               const isConnected = connectedEdgeIds.has(edge.id);
               const stroke =
@@ -496,6 +503,8 @@ export function HeroGraphDebugger({
                   ? "url(#mm-arrow-disputed)"
                   : edge.tone === "active"
                   ? "url(#mm-arrow-active)"
+                  : edge.tone === "source"
+                  ? "url(#mm-arrow-source)"
                   : "url(#mm-arrow-muted)";
 
               return (
@@ -571,6 +580,74 @@ export function HeroGraphDebugger({
             </div>
           </div>
 
+          {/* Mobile-Only Vertical Belief-Flow Stack (<= 640px) */}
+          <div className="mm-dbg-mobile-flow" aria-label="Interactive belief flow stack">
+            {(() => {
+              const sourceNode = scenario.id === "supersede" ? scenario.nodes[3] : null;
+              const mainNodes =
+                scenario.id === "supersede"
+                  ? [scenario.nodes[0], scenario.nodes[1], scenario.nodes[2]]
+                  : scenario.nodes;
+              return mainNodes.map((node, idx) => {
+                const isSelected = node.id === selectedNode.id;
+                const isConnected = connectedNodeIds.has(node.id);
+                const nextNode = mainNodes[idx + 1];
+                const directEdge = nextNode
+                  ? scenario.edges.find(
+                      (e) =>
+                        (e.from === node.id && e.to === nextNode.id) ||
+                        (e.to === node.id && e.from === nextNode.id)
+                    )
+                  : undefined;
+                const attachProof = scenario.id === "supersede" && node.id === "pg17" && sourceNode;
+
+                return (
+                  <div key={`mob-${node.id}`} className="mm-dbg-mob-step">
+                    <button
+                      type="button"
+                      className={`mm-dbg-mob-node st-${node.status.toLowerCase()}${isSelected ? " selected" : ""}${!isConnected ? " dimmed" : ""}`}
+                      onClick={() => setSelectedNodeId(node.id)}
+                      aria-pressed={isSelected}
+                    >
+                      <div className="mm-dbg-node-top">
+                        <span className="mono mm-dbg-node-kind">{node.kind}</span>
+                        <span className={`mono mm-dbg-chip st-${node.status.toLowerCase()}`}>
+                          {node.status}
+                        </span>
+                      </div>
+                      <div className="mm-dbg-mob-title">{node.label}</div>
+                      <div className="mono mm-dbg-mob-sub">{node.sublabel}</div>
+                    </button>
+
+                    {attachProof && (
+                      <button
+                        type="button"
+                        className={`mm-dbg-mob-proof-branch${selectedNode.id === sourceNode.id ? " selected" : ""}`}
+                        onClick={() => setSelectedNodeId(sourceNode.id)}
+                        aria-pressed={selectedNode.id === sourceNode.id}
+                      >
+                        <span className="mono mm-dbg-mob-branch-edge">↳ PROVEN BY</span>
+                        <span className="mm-dbg-mob-branch-title">{sourceNode.label}</span>
+                        <span className="mono mm-dbg-chip st-verified">{sourceNode.status}</span>
+                      </button>
+                    )}
+
+                    {nextNode && (
+                      <div className={`mm-dbg-mob-conn tone-${directEdge?.tone ?? "source"}`} aria-hidden="true">
+                        <span className="mm-dbg-mob-arrow">↓</span>
+                        {directEdge && (
+                          <span className={`mono mm-dbg-mob-edge tone-${directEdge.tone}`}>
+                            {directEdge.label}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+
           {/* Canvas Bottom Hint Bar */}
           <div className="mm-dbg-canvas-foot">
             <span className="mono mm-dbg-canvas-hint">
@@ -640,7 +717,7 @@ export function HeroGraphDebugger({
               <div>
                 <span className="mm-dbg-meta-k">checksum</span>
                 <span className="mm-dbg-meta-v">
-                  <Scale size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+                  <Hash size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
                   {selectedNode.hash}
                 </span>
               </div>
