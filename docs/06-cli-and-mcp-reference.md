@@ -25,10 +25,12 @@ Complete reference for all MemoryMesh CLI subcommands, the **13 `core` / 26 `ful
 | `memorymesh update [--project <id>]` | Incremental rescan of modified files & CodeGraph since last commit | `memorymesh update` |
 | `memorymesh verify [--project <id>]` | Non-destructive drift check (memory vs. disk) + prompt-injection scan | `memorymesh verify` |
 | `memorymesh verify-diff [--base <ref>] [--diff-file <path>] [--format text\|json\|markdown] [--strict] [--project <id>]` | Diff-aware PR check against active invariants/decisions/draft contradictions with CodeGraph & cross-repo blast radius | `memorymesh verify-diff --base origin/main --format markdown` |
+| `memorymesh ingest-pr [--repo owner/name] [--pr N] [--limit 10] [--pr-json <file>] [--project <id>] [--db <path>] [--json]` | Ingest merged GitHub PR titles, bodies, and review/discussion comments with bi-temporal `valid_from` and provenance | `memorymesh ingest-pr --repo owner/name --limit 10` |
+| `memorymesh export-wiki [--out <dir>] [--project <id>] [--db <path>] [--json]` | Export a 5-page interlinked Markdown repo wiki (`README.md`, `architecture.md`, `invariants.md`, `disputes.md`, `dependencies.md`) | `memorymesh export-wiki --out .memorymesh/wiki` |
 | `memorymesh pending [--project <id>]` | List pending agent documentation/commit review tasks | `memorymesh pending` |
 | `memorymesh graph build\|impact\|explain\|export` | Build Python/polyglot CodeGraph (with optional `pip install "memorymesh[treesitter]"`, edge provenance, and cross-repo blast radius), check impact, or export | `memorymesh graph impact --file core/engine.py` |
 | `memorymesh search index\|query` | Build/refresh `ws_claim_vec` or run hybrid FTS5 + vector search | `memorymesh search query "auth cookies"` |
-| `memorymesh setup <harness> --global [--profile core\|full]` | Install global `SKILL.md` + MCP config (`antigravity`, `claude-code`, `cursor`, `codex`, `gemini-cli`, `windsurf`) | `memorymesh setup gemini-cli --global` |
+| `memorymesh setup <harness> --global [--profile core\|full]` | Install global `SKILL.md` + MCP config across **10 supported harnesses** (`antigravity`, `claude-code`, `cursor`, `codex`, `gemini-cli`, `windsurf`, `vscode` / `copilot`, `opencode`, `zed`, `cline` / `roo`) | `memorymesh setup gemini-cli --global` |
 | `memorymesh hooks install\|status\|uninstall` | Install git post-commit/merge/checkout hooks for incremental sync | `memorymesh hooks install` |
 | `memorymesh watch [--path .] [--interval 1.0]` | Background file-watcher daemon keeping memory & CodeGraph live | `memorymesh watch` |
 
@@ -60,6 +62,8 @@ Complete reference for all MemoryMesh CLI subcommands, the **13 `core` / 26 `ful
 ## 2. MCP Server Tools (13 `core` / 26 `full` Exact Tools)
 
 Start the stdio MCP server manually with `python -m memorymesh.mcp_server.server` (default `core` profile exposes 13 tools; `--profile full` or `MEMORYMESH_MCP_PROFILE=full` exposes all 26 tools).
+
+Remote clients can also connect over **Streamable HTTP MCP** at the `/mcp` endpoint with **OAuth PKCE** authentication support (in addition to stdio transport).
 
 ### Core Memory & Graph Tools (`mcp_server/server.py` — 19 Tools)
 | Tool Name | Purpose |

@@ -673,6 +673,26 @@ async def cloud_explorer_proxy(path: str, request: Request) -> Response:
             mm.close()
 
 
+def _mcp_cloud_on_write(mm: MemoryMesh, identity: dict[str, Any], before_seq: int) -> None:
+    uid = str(identity.get("id") or "")
+    if not uid:
+        return
+    inserted = _sync_new_events_to_cloud(mm, uid, before_seq)
+    if inserted:
+        _invalidate_user_mesh_cache(uid)
+
+
+from memorymesh.routes.mcp_http import register_mcp_http_routes
+
+register_mcp_http_routes(
+    app,
+    user_resolver=_require_user,
+    mesh_resolver=lambda identity, use_cache: _build_user_mesh(str(identity["id"]), use_cache=use_cache),
+    on_write=_mcp_cloud_on_write,
+    auth_required=True,
+)
+
+
 _WEB_STATIC = _REPO_ROOT / "web_static"
 if (_WEB_STATIC / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(_WEB_STATIC / "assets")), name="web-assets")

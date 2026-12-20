@@ -1,0 +1,1216 @@
+"""Streamable HTTP MCP endpoint + OAuth 2.0 Discovery, PKCE & DCR (RFC 9728 / 8414 / 7591).
+
+Allows remote MCP clients (Claude Web, Cursor, Codex, etc.) to connect via URL
+with zero manual configuration:
+  - GET  /.well-known/oauth-protected-resource
+  - GET  /.well-known/oauth-authorization-server
+  - POST /oauth/register
+  - GET  /oauth/authorize
+  - POST /oauth/authorize
+  - POST /oauth/token
+  - POST /mcp  (JSON-RPC 2.0 Streamable HTTP)
+  - GET  /mcp  (Endpoint metadata / SSE readiness)
+  - DELETE /mcp (Session termination)
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import html
+import json
+import os
+import secrets
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+
+from memorymesh.core.engine import MemoryMesh
+from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
+from memorymesh.mcp_server.server import CORE_MCP_TOOLS, SERVER_INSTRUCTIONS, _normalize_predicate
+
+MCP_PROTOCOL_VERSION = "2025-03-26"
+MCP_SERVER_NAME = "memorymesh"
+MCP_SERVER_VERSION = "0.1.0"
+
+_AUTH_CODE_TTL_SEC = 300.0
+_ACCESS_TOKEN_TTL_SEC = 3600.0
+_MAX_STORE_ENTRIES = 4096
+
+
+@dataclass
+class _OAuthState:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    clients: dict[str, dict[str, Any]] = field(default_factory=dict)
+    auth_codes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    access_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def _prune_unlocked(self, now: float) -> None:
+        expired_codes = [k for k, v in self.auth_codes.items() if v["expires_at"] <= now]
+        for k in expired_codes:
+            self.auth_codes.pop(k, None)
+        expired_tokens = [k for k, v in self.access_tokens.items() if v["expires_at"] <= now]
+        for k in expired_tokens:
+            self.access_tokens.pop(k, None)
+        if len(self.clients) > _MAX_STORE_ENTRIES:
+            oldest = sorted(self.clients.items(), key=lambda kv: kv[1].get("created_at", 0.0))
+            for k, _ in oldest[: len(self.clients) - _MAX_STORE_ENTRIES]:
+                self.clients.pop(k, None)
+        if len(self.sessions) > _MAX_STORE_ENTRIES:
+            oldest_s = sorted(self.sessions.items(), key=lambda kv: kv[1].get("created_at", 0.0))
+            for k, _ in oldest_s[: len(self.sessions) - _MAX_STORE_ENTRIES]:
+                self.sessions.pop(k, None)
+
+
+def _request_origin(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if proto and host:
+        return f"{proto}://{host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+def _compute_s256_challenge(code_verifier: str) -> str:
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _append_query_params(url: str, params: dict[str, str]) -> str:
+    parsed = urlparse(url)
+    existing = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    existing.update(params)
+    return urlunparse(parsed._replace(query=urlencode(existing)))
+
+
+def _is_valid_redirect_uri(uri: Any) -> bool:
+    if not isinstance(uri, str) or not uri.strip():
+        return False
+    parsed = urlparse(uri.strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+# ---------------------------------------------------------------------------
+# Tool definitions & schemas (matching mcp_server/server.py & workspace_tools.py)
+# ---------------------------------------------------------------------------
+
+def _tool_schema(
+    name: str,
+    description: str,
+    properties: dict[str, Any],
+    required: list[str] | None = None,
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+    }
+    if required:
+        schema["required"] = required
+    return {"name": name, "description": description, "inputSchema": schema}
+
+
+_ALL_MCP_TOOL_DEFS: list[dict[str, Any]] = [
+    _tool_schema(
+        "get_context",
+        "Project memory for the current project: profile, open disputes, pending items, relevant facts, within a token budget.",
+        {
+            "query": {"type": "string"},
+            "budget_tokens": {"type": "integer", "default": 2000},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "scope": {"type": "string", "default": "project"},
+            "refresh": {"type": "boolean", "default": False},
+        },
+    ),
+    _tool_schema(
+        "ask",
+        "Ask a natural-language question against bi-temporal context-aware memory.",
+        {
+            "question": {"type": "string"},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "scope": {"type": "string"},
+        },
+        required=["question"],
+    ),
+    _tool_schema(
+        "recall",
+        "Query memory with intent routing (current, as_of, history, disputes, impact).",
+        {
+            "subject": {"type": "string"},
+            "predicate": {"type": "string"},
+            "query": {"type": "string"},
+            "intent": {"type": "string", "default": "current"},
+            "as_of": {"type": "string"},
+            "known_at": {"type": "string"},
+            "context": {"type": "object"},
+            "include_rejected": {"type": "boolean", "default": False},
+            "context_mode": {"type": "string", "default": "applicable"},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "scope": {"type": "string"},
+        },
+    ),
+    _tool_schema(
+        "remember",
+        "Commit a structured factual claim and get the deterministic merge decision.",
+        {
+            "subject": {"type": "string"},
+            "predicate": {"type": "string"},
+            "value": {"type": "string"},
+            "quote": {"type": "string"},
+            "evidence_basis": {"type": "string", "default": "OBSERVED"},
+            "source_id": {"type": "string"},
+            "source_class": {"type": "string", "default": "AUTHORITATIVE_USER"},
+            "context": {"type": "object"},
+            "valid_from": {"type": "string"},
+            "valid_to": {"type": "string"},
+            "event_type": {"type": "string", "default": "STATE"},
+            "confidence_label": {"type": "string", "default": "EXTRACTED"},
+            "polarity": {"type": "boolean", "default": True},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "level": {"type": "string"},
+        },
+        required=["subject", "predicate", "value"],
+    ),
+    _tool_schema(
+        "remember_note",
+        "Low-friction write: save a concise natural-language decision, convention, or preference with automatic secret scrubbing.",
+        {
+            "note": {"type": "string"},
+            "subject": {"type": "string"},
+            "predicate": {"type": "string"},
+            "context": {"type": "object"},
+            "event_type": {"type": "string", "default": "STATE"},
+            "source_class": {"type": "string", "default": "AUTHORITATIVE_USER"},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "level": {"type": "string"},
+            "ttl_days": {"type": "integer"},
+        },
+        required=["note"],
+    ),
+    _tool_schema(
+        "history",
+        "Return the full chronological version chain for an entity and optional predicate.",
+        {
+            "subject": {"type": "string"},
+            "predicate": {"type": "string"},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "scope": {"type": "string"},
+        },
+        required=["subject"],
+    ),
+    _tool_schema(
+        "explain",
+        "Explain a fact's episode provenance, evidence, graph edges, and decisions.",
+        {"fact_id": {"type": "string"}, "path": {"type": "string"}},
+        required=["fact_id"],
+    ),
+    _tool_schema(
+        "list_disputes",
+        "List open disputes and items in the human review queue.",
+        {"path": {"type": "string"}},
+    ),
+    _tool_schema(
+        "retract_claim",
+        "Retract a single claim by claim_id without affecting other claims in the same episode.",
+        {"claim_id": {"type": "string"}, "reason": {"type": "string"}, "path": {"type": "string"}},
+        required=["claim_id", "reason"],
+    ),
+    _tool_schema(
+        "init_project",
+        "Scan the project's structured files and return an enrichment brief.",
+        {
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "force": {"type": "boolean", "default": False},
+            "create_workspace": {"type": "boolean", "default": False},
+            "git_history": {"type": "integer", "default": 30},
+            "include_codebase": {"type": "boolean", "default": False},
+        },
+    ),
+    _tool_schema(
+        "update_project",
+        "Re-scan changed files; new values supersede old, removed facts end.",
+        {
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "plan": {"type": "boolean", "default": False},
+            "force": {"type": "boolean", "default": False},
+            "backfill_history": {"type": "integer", "default": 30},
+            "include_codebase": {"type": "boolean", "default": False},
+        },
+    ),
+    _tool_schema(
+        "impact",
+        "Impact analysis for a source file: direct/transitive importers, tests, and linked facts.",
+        {"file_path": {"type": "string"}, "path": {"type": "string"}, "project": {"type": "string"}},
+        required=["file_path"],
+    ),
+    _tool_schema(
+        "verify_project",
+        "Dry-run check comparing active memory facts against current project files.",
+        {"path": {"type": "string"}, "project": {"type": "string"}},
+    ),
+    # Full-profile additional tools
+    _tool_schema(
+        "resolve_dispute",
+        "Admin-only: resolve an open dispute by selecting winner and loser claims.",
+        {
+            "winner_claim_id": {"type": "string"},
+            "loser_claim_ids": {"type": "array", "items": {"type": "string"}},
+            "reason": {"type": "string"},
+            "path": {"type": "string"},
+        },
+        required=["winner_claim_id", "loser_claim_ids", "reason"],
+    ),
+    _tool_schema(
+        "retract_episode",
+        "Admin-only: retract an episode and replay to remove its influence.",
+        {"episode_id": {"type": "string"}, "reason": {"type": "string"}, "path": {"type": "string"}},
+        required=["episode_id", "reason"],
+    ),
+    _tool_schema(
+        "forget_episode",
+        "Admin-only: tombstone an episode (redact raw text while preserving audit hash).",
+        {"episode_id": {"type": "string"}, "reason": {"type": "string"}, "path": {"type": "string"}},
+        required=["episode_id", "reason"],
+    ),
+    _tool_schema(
+        "diff_beliefs",
+        "Compare belief states between two timestamps (from_time -> to_time).",
+        {
+            "from_time": {"type": "string"},
+            "to_time": {"type": "string"},
+            "subject": {"type": "string"},
+            "path": {"type": "string"},
+        },
+        required=["from_time", "to_time"],
+    ),
+    _tool_schema(
+        "export_graph",
+        "Export the derived memory graph as json, mermaid, graphml, or interactive html.",
+        {
+            "fmt": {"type": "string", "default": "json"},
+            "subject": {"type": "string"},
+            "as_of": {"type": "string"},
+            "include_historical": {"type": "boolean", "default": False},
+            "layer": {"type": "string", "default": "all"},
+            "path": {"type": "string"},
+        },
+    ),
+    _tool_schema(
+        "graph_insights",
+        "Analyze graph communities, god nodes, code-chat bridges, and k-hop neighborhood.",
+        {
+            "subject": {"type": "string"},
+            "layer": {"type": "string", "default": "all"},
+            "as_of": {"type": "string"},
+            "hops": {"type": "integer", "default": 2},
+            "include_historical": {"type": "boolean", "default": False},
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+        },
+    ),
+    _tool_schema(
+        "verify_draft",
+        "Verify an LLM draft against ACTIVE, negated, and historical memory beliefs.",
+        {
+            "draft_text": {"type": "string"},
+            "subject": {"type": "string"},
+            "project": {"type": "string"},
+            "path": {"type": "string"},
+        },
+        required=["draft_text"],
+    ),
+    _tool_schema(
+        "promote_predicate",
+        "Admin-only: promote an unmapped predicate into the active schema.",
+        {
+            "name": {"type": "string"},
+            "cardinality": {"type": "string", "default": "single"},
+            "value_type": {"type": "string", "default": "string"},
+            "aliases": {"type": "array", "items": {"type": "string"}},
+            "half_life_days": {"type": "number"},
+            "path": {"type": "string"},
+        },
+        required=["name"],
+    ),
+    _tool_schema(
+        "register_alias",
+        "Admin-only: bind a new alias to a canonical entity.",
+        {
+            "canonical_entity": {"type": "string"},
+            "alias": {"type": "string"},
+            "entity_type": {"type": "string", "default": "Unknown"},
+            "path": {"type": "string"},
+        },
+        required=["canonical_entity", "alias"],
+    ),
+    _tool_schema(
+        "project_status",
+        "Scan state of the project: last scan, staleness vs git HEAD, pending count.",
+        {"path": {"type": "string"}, "project": {"type": "string"}},
+    ),
+    _tool_schema(
+        "project_pending",
+        "List items needing attention (changed docs, decision candidates from commits).",
+        {"path": {"type": "string"}, "project": {"type": "string"}, "ack": {"type": "array"}},
+    ),
+]
+
+
+def _list_tools_for_profile(profile: str) -> list[dict[str, Any]]:
+    norm = (profile or "full").strip().lower()
+    if norm == "core":
+        return [t for t in _ALL_MCP_TOOL_DEFS if t["name"] in CORE_MCP_TOOLS]
+    return list(_ALL_MCP_TOOL_DEFS)
+
+
+_WRITE_TOOLS: frozenset[str] = frozenset({
+    "remember",
+    "remember_note",
+    "retract_claim",
+    "retract_episode",
+    "forget_episode",
+    "resolve_dispute",
+    "promote_predicate",
+    "register_alias",
+})
+
+
+def _dispatch_tool(
+    mm: MemoryMesh,
+    name: str,
+    args: dict[str, Any],
+    *,
+    agent_id: str,
+) -> Any:
+    from memorymesh.capture.scrub import scrub_secrets
+    from memorymesh.scan.injection import detect_injections
+    from memorymesh.scan.runner import load_scrubber
+
+    def _clean(text: str) -> str:
+        return scrub_secrets(load_scrubber()(text))
+
+    if name == "remember":
+        subject = str(args["subject"])
+        raw_pred = str(args["predicate"])
+        predicate = _normalize_predicate(raw_pred)
+        value = str(args["value"])
+        raw_quote = str(args["quote"]) if args.get("quote") is not None else f"{subject} {predicate}: {value}"
+        sc = SourceClass(str(args.get("source_class") or "AUTHORITATIVE_USER"))
+        if detect_injections(f"{raw_quote}\n{value}\n{subject}"):
+            sc = SourceClass.EXTERNAL_UNTRUSTED
+        ev_type = EventType(str(args.get("event_type") or "STATE"))
+        ext_label = ExtractionLabel(str(args.get("confidence_label") or "EXTRACTED"))
+        ev_basis = EvidenceBasis(str(args.get("evidence_basis") or "OBSERVED"))
+        role = (
+            Role.WEB
+            if sc == SourceClass.EXTERNAL_UNTRUSTED
+            else (
+                Role.TOOL_OUTPUT
+                if sc in {SourceClass.SYSTEM_OF_RECORD, SourceClass.VERIFIED_TOOL}
+                else Role.USER
+            )
+        )
+        return mm.remember(
+            subject=subject,
+            predicate=predicate,
+            value=_clean(value),
+            quote=_clean(raw_quote),
+            source_id=str(args.get("source_id") or agent_id),
+            source_class=sc,
+            agent_id=agent_id,
+            role=role,
+            context=args.get("context"),
+            valid_from=args.get("valid_from"),
+            valid_to=args.get("valid_to"),
+            valid_from_explicit=(args.get("valid_from") is not None),
+            event_type=ev_type,
+            extraction_label=ext_label,
+            evidence_basis=ev_basis,
+            polarity=bool(args.get("polarity", True)),
+        )
+
+    if name == "remember_note":
+        text = str(args.get("note") or "").strip()
+        if not text:
+            raise ValueError("note must be non-empty")
+        clean_note = _clean(text)
+        eff_subject = str(args.get("subject") or "").strip() or (
+            f"project:{args['project']}" if args.get("project") else "general"
+        )
+        eff_pred = _normalize_predicate(str(args.get("predicate") or "decision_note"))
+        eff_ctx = dict(args["context"]) if isinstance(args.get("context"), dict) else None
+        ttl_days = args.get("ttl_days")
+        if ttl_days is not None:
+            if isinstance(ttl_days, bool) or not isinstance(ttl_days, int) or ttl_days <= 0:
+                raise ValueError("ttl_days must be a positive integer")
+            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+            expires_at = (_dt.now(_tz.utc) + _td(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            eff_ctx = dict(eff_ctx or {})
+            eff_ctx["expires_at"] = expires_at
+        res = _dispatch_tool(
+            mm,
+            "remember",
+            {
+                "subject": eff_subject,
+                "predicate": eff_pred,
+                "value": clean_note,
+                "quote": clean_note,
+                "source_class": args.get("source_class", "AUTHORITATIVE_USER"),
+                "context": eff_ctx,
+                "event_type": args.get("event_type", "STATE"),
+            },
+            agent_id=agent_id,
+        )
+        if isinstance(res, dict) and "error" in res:
+            return res
+        return {"mode": "note", "saved": 1, "scrubbed_note": clean_note, "result": res}
+
+    if name == "recall":
+        return mm.recall(
+            subject=args.get("subject"),
+            predicate=args.get("predicate"),
+            query=args.get("query"),
+            intent=str(args.get("intent") or "current"),
+            as_of=args.get("as_of"),
+            known_at=args.get("known_at"),
+            context=args.get("context"),
+            include_rejected=bool(args.get("include_rejected", False)),
+            agent_id=agent_id,
+            context_mode=str(args.get("context_mode") or "applicable"),
+        )
+
+    if name == "history":
+        return mm.history(subject=str(args["subject"]), predicate=args.get("predicate"))
+
+    if name == "explain":
+        return mm.explain(fact_id=str(args["fact_id"]))
+
+    if name == "list_disputes":
+        return mm.list_disputes()
+
+    if name == "retract_claim":
+        return mm.retract_claim(
+            claim_id=str(args["claim_id"]),
+            reason=str(args["reason"]),
+            retracted_by=agent_id,
+        )
+
+    if name == "retract_episode":
+        return mm.retract_episode(
+            episode_id=str(args["episode_id"]),
+            reason=str(args["reason"]),
+            retracted_by=agent_id,
+        )
+
+    if name == "forget_episode":
+        return mm.forget_episode(
+            episode_id=str(args["episode_id"]),
+            reason=str(args["reason"]),
+            redacted_by=agent_id,
+        )
+
+    if name == "resolve_dispute":
+        return mm.resolve_dispute(
+            winner_claim_id=str(args["winner_claim_id"]),
+            loser_claim_ids=list(args["loser_claim_ids"]),
+            reason=str(args["reason"]),
+            resolver_agent_id=agent_id,
+        )
+
+    if name == "ask":
+        return mm.ask(question=str(args["question"]), agent_id=agent_id)
+
+    if name == "diff_beliefs":
+        return mm.diff(
+            from_time=str(args["from_time"]),
+            to_time=str(args["to_time"]),
+            subject=args.get("subject"),
+        )
+
+    if name == "export_graph":
+        content = mm.export_graph(
+            fmt=str(args.get("fmt") or "json"),
+            subject=args.get("subject"),
+            as_of=args.get("as_of"),
+            include_historical=bool(args.get("include_historical", False)),
+            layer=str(args.get("layer") or "all"),
+        )
+        return {"format": str(args.get("fmt") or "json"), "content": content}
+
+    if name == "graph_insights":
+        return mm.analyze_graph(
+            as_of=args.get("as_of"),
+            layer=str(args.get("layer") or "all"),
+            include_historical=bool(args.get("include_historical", False)),
+            subject=args.get("subject"),
+            hops=int(args.get("hops", 2)),
+            project_id=args.get("project"),
+        )
+
+    if name == "verify_draft":
+        return mm.verify_draft(
+            draft_text=str(args["draft_text"]),
+            subject=args.get("subject"),
+            project=args.get("project"),
+        )
+
+    if name == "promote_predicate":
+        return mm.promote_predicate(
+            name=str(args["name"]),
+            cardinality=str(args.get("cardinality") or "single"),
+            value_type=str(args.get("value_type") or "string"),
+            aliases=args.get("aliases"),
+            half_life_days=args.get("half_life_days"),
+            admin_agent_id=agent_id,
+        )
+
+    if name == "register_alias":
+        return mm.register_alias(
+            canonical_entity=str(args["canonical_entity"]),
+            alias=str(args["alias"]),
+            entity_type=str(args.get("entity_type") or "Unknown"),
+            admin_agent_id=agent_id,
+        )
+
+    if name == "get_context":
+        try:
+            from memorymesh.context import build_context
+            from memorymesh.locate import locate
+
+            loc = locate(path=args.get("path"), project_id=args.get("project"))
+            return build_context(
+                loc,
+                query=args.get("query"),
+                budget_tokens=int(args.get("budget_tokens", 2000)),
+                scope=str(args.get("scope") or "project"),
+            ).text
+        except Exception:
+            q = args.get("query")
+            facts = mm.store.list_facts(statuses=["ACTIVE"])
+            if q:
+                ql = str(q).lower()
+                facts = [
+                    f for f in facts
+                    if ql in str(f.get("entity_id", "")).lower()
+                    or ql in str(f.get("predicate", "")).lower()
+                    or ql in str(f.get("value", "")).lower()
+                ]
+            lines = ["# MemoryMesh Context"]
+            for f in facts[:25]:
+                lines.append(f"- **{f.get('entity_id')}.{f.get('predicate')}** = {f.get('value')}")
+            if len(lines) == 1:
+                lines.append("No active facts found.")
+            return "\n".join(lines)
+
+    if name == "impact":
+        import dataclasses
+        from memorymesh.codegraph.store import CodeGraphStore
+        from memorymesh.locate import locate
+
+        loc = locate(path=args.get("path"), project_id=args.get("project"))
+        cg = CodeGraphStore(loc.db_path)
+        facts = mm.store.list_facts()
+        facts_by_id = {f["fact_id"]: f for f in facts}
+        rep = cg.impact(loc.project_id, str(args["file_path"]), facts_by_id=facts_by_id)
+        return {"ok": True, **dataclasses.asdict(rep)}
+
+    if name == "verify_project":
+        from memorymesh.locate import locate
+        from memorymesh.scan.verify import verify_project as _verify_project
+        from memorymesh.workspace import DEFAULT_IGNORE, load_project
+
+        loc = locate(path=args.get("path"), project_id=args.get("project"))
+        row = loc.registry().get(loc.project_id)
+        proj_cfg = load_project(loc.project_dir, loc.ws.root)
+        ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE
+        rep = _verify_project(
+            loc.project_dir,
+            loc.project_id,
+            mm,
+            ignore=ignore,
+            last_commit=row.last_commit if row else None,
+        )
+        return {"ok": True, **rep.as_dict()}
+
+    if name in {"init_project", "update_project", "project_status", "project_pending"}:
+        from memorymesh.harness import ops
+        from memorymesh.locate import locate
+
+        if name == "init_project":
+            if args.get("create_workspace"):
+                r = ops.ensure_ready(args.get("path") or os.getcwd(), bootstrap=True, do_update=False)
+                if r.loc is None:
+                    return {"ok": False, "error": "; ".join(r.notes) or "could not create workspace"}
+                loc = r.loc
+            else:
+                loc = locate(path=args.get("path"), project_id=args.get("project"))
+            res = ops.init_project(
+                loc,
+                force=bool(args.get("force", False)),
+                git_history=int(args.get("git_history", 30)),
+                include_codebase=bool(args.get("include_codebase", False)),
+            )
+            return {"ok": res.ok, "project": loc.project_id, "data": res.data}
+        loc = locate(path=args.get("path"), project_id=args.get("project"))
+        if name == "project_status":
+            return {"ok": True, **ops.project_status(loc)}
+        if name == "project_pending":
+            return ops.pending(loc, args.get("ack"))
+        res = ops.update_project(
+            loc,
+            plan=bool(args.get("plan", False)),
+            force=bool(args.get("force", False)),
+            backfill_history=int(args.get("backfill_history", 30)),
+            include_codebase=bool(args.get("include_codebase", False)),
+            timeout=60,
+        )
+        return {"ok": res.ok, "code": res.code, "report": res.data if res.data is not None else res.out.strip()}
+
+    raise KeyError(f"Unknown tool: {name}")
+
+
+def _jsonrpc_error(req_id: Any, code: int, message: str, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(
+        content={"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}},
+        status_code=status_code,
+    )
+
+
+def build_mcp_http_router(
+    mm: MemoryMesh | None = None,
+    *,
+    db_path: str | Path | None = None,
+    auth_guard: Callable[[str | None, str | None], str] | None = None,
+    user_resolver: Callable[[str | None], dict[str, Any]] | None = None,
+    mesh_resolver: Callable[[dict[str, Any], bool], MemoryMesh] | None = None,
+    on_write: Callable[[MemoryMesh, dict[str, Any], int], Any] | None = None,
+    auth_required: bool | None = None,
+    default_profile: str | None = None,
+) -> APIRouter:
+    """Build a FastAPI router exposing OAuth 2.0 discovery/PKCE/DCR and Streamable HTTP `/mcp`."""
+    state = _OAuthState()
+    is_auth_required = (
+        auth_required if auth_required is not None else (auth_guard is not None or user_resolver is not None)
+    )
+    resolved_default_profile = (default_profile or os.environ.get("MEMORYMESH_MCP_PROFILE", "full")).strip().lower()
+    router = APIRouter(tags=["mcp-http"])
+
+    def _www_authenticate(request: Request) -> dict[str, str]:
+        origin = _request_origin(request)
+        return {
+            "WWW-Authenticate": f'Bearer resource_metadata="{origin}/.well-known/oauth-protected-resource"'
+        }
+
+    def _authenticate_raw_header(
+        authorization: str | None,
+        x_agent_id: str | None,
+        request: Request,
+    ) -> dict[str, Any]:
+        if authorization and authorization.lower().startswith("bearer "):
+            tok = authorization.split(" ", 1)[1].strip()
+            if tok.startswith("mm_oauth_"):
+                now = time.monotonic()
+                with state.lock:
+                    state._prune_unlocked(now)
+                    rec = state.access_tokens.get(tok)
+                    if rec is not None and rec["expires_at"] > now:
+                        return dict(rec["identity"])
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid or expired OAuth access token",
+                    headers=_www_authenticate(request),
+                )
+
+        if user_resolver is not None:
+            if not authorization or not authorization.lower().startswith("bearer "):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Missing Bearer token",
+                    headers=_www_authenticate(request),
+                )
+            try:
+                user = user_resolver(authorization)
+            except HTTPException as exc:
+                hdrs = {**(exc.headers or {}), **_www_authenticate(request)}
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=hdrs) from exc
+            return {
+                "id": str(user.get("id") or "cloud"),
+                "agent_id": x_agent_id or f"mcp-oauth@{user.get('id') or 'cloud'}",
+                "via": user.get("via") or "cloud",
+                **user,
+            }
+
+        if auth_guard is not None:
+            try:
+                agent = auth_guard(authorization, x_agent_id)
+            except HTTPException as exc:
+                hdrs = {**(exc.headers or {}), **_www_authenticate(request)}
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=hdrs) from exc
+            return {"id": agent, "agent_id": agent, "via": "hub_token"}
+
+        if is_auth_required:
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required",
+                headers=_www_authenticate(request),
+            )
+        return {"id": "local", "agent_id": x_agent_id or "mcp-http@local", "via": "local"}
+
+    # ------------------------------------------------------------------
+    # OAuth 2.0 Discovery (RFC 9728 & RFC 8414)
+    # ------------------------------------------------------------------
+
+    @router.get("/.well-known/oauth-protected-resource")
+    def oauth_protected_resource(request: Request) -> dict[str, Any]:
+        origin = _request_origin(request)
+        return {
+            "resource": f"{origin}/mcp",
+            "authorization_servers": [origin],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ["mcp:read", "mcp:write"],
+        }
+
+    @router.get("/.well-known/oauth-authorization-server")
+    def oauth_authorization_server(request: Request) -> dict[str, Any]:
+        origin = _request_origin(request)
+        return {
+            "issuer": origin,
+            "authorization_endpoint": f"{origin}/oauth/authorize",
+            "token_endpoint": f"{origin}/oauth/token",
+            "registration_endpoint": f"{origin}/oauth/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+        }
+
+    # ------------------------------------------------------------------
+    # OAuth 2.0 Dynamic Client Registration (RFC 7591)
+    # ------------------------------------------------------------------
+
+    @router.post("/oauth/register")
+    async def oauth_register(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "invalid_request", "error_description": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "invalid_request", "error_description": "Expected JSON object"}, status_code=400)
+        redirect_uris = body.get("redirect_uris")
+        if not isinstance(redirect_uris, list) or not redirect_uris or not all(_is_valid_redirect_uri(u) for u in redirect_uris):
+            return JSONResponse(
+                {"error": "invalid_redirect_uri", "error_description": "redirect_uris must be a non-empty list of http/https URLs"},
+                status_code=400,
+            )
+        client_name = str(body.get("client_name") or "MCP Client")[:128]
+        client_id = f"mm_client_{secrets.token_urlsafe(16)}"
+        now = time.monotonic()
+        record = {
+            "client_id": client_id,
+            "client_name": client_name,
+            "redirect_uris": [u.strip() for u in redirect_uris],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "created_at": now,
+        }
+        with state.lock:
+            state._prune_unlocked(now)
+            state.clients[client_id] = record
+        return JSONResponse(
+            {
+                "client_id": record["client_id"],
+                "client_name": record["client_name"],
+                "redirect_uris": record["redirect_uris"],
+                "grant_types": record["grant_types"],
+                "response_types": record["response_types"],
+                "token_endpoint_auth_method": "none",
+            },
+            status_code=201,
+        )
+
+    # ------------------------------------------------------------------
+    # OAuth 2.0 Authorization Endpoint (PKCE S256)
+    # ------------------------------------------------------------------
+
+    @router.get("/oauth/authorize")
+    def oauth_authorize_get(
+        request: Request,
+        client_id: str = "",
+        redirect_uri: str = "",
+        response_type: str = "code",
+        code_challenge: str = "",
+        code_challenge_method: str = "S256",
+        scope: str = "mcp:read mcp:write",
+        state_param: str = "",
+    ) -> Response:
+        # Support standard `state` query param directly
+        oauth_state = request.query_params.get("state", state_param)
+        if response_type != "code":
+            return JSONResponse({"error": "unsupported_response_type"}, status_code=400)
+        if not code_challenge or code_challenge_method != "S256":
+            return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge required"}, status_code=400)
+        with state.lock:
+            client = state.clients.get(client_id)
+        if client is None or redirect_uri not in client["redirect_uris"]:
+            return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id or unregistered redirect_uri"}, status_code=400)
+
+        token_field = (
+            "<label style='display:block;margin-top:1rem;font-size:0.875rem'>"
+            "MemoryMesh Access Token"
+            "<input name='token' type='password' required "
+            "style='display:block;width:100%;margin-top:0.35rem;padding:0.5rem;border:1px solid #cbd5e1;border-radius:6px'/>"
+            "</label>"
+            if is_auth_required
+            else ""
+        )
+        esc = html.escape
+        page = (
+            "<!doctype html><html><head><meta charset='utf-8'><title>Authorize MemoryMesh MCP</title></head>"
+            "<body style='font-family:system-ui,sans-serif;max-width:440px;margin:4rem auto;padding:1.5rem;"
+            "border:1px solid #e2e8f0;border-radius:12px'>"
+            f"<h2 style='margin:0 0 0.5rem'>Connect {esc(client['client_name'])}</h2>"
+            f"<p style='color:#475569;font-size:0.9rem'>Allow access to your MemoryMesh MCP tools "
+            f"(<code>{esc(scope)}</code>).</p>"
+            "<form method='post' action='/oauth/authorize'>"
+            f"<input type='hidden' name='client_id' value='{esc(client_id)}'/>"
+            f"<input type='hidden' name='redirect_uri' value='{esc(redirect_uri)}'/>"
+            f"<input type='hidden' name='response_type' value='code'/>"
+            f"<input type='hidden' name='code_challenge' value='{esc(code_challenge)}'/>"
+            f"<input type='hidden' name='code_challenge_method' value='{esc(code_challenge_method)}'/>"
+            f"<input type='hidden' name='scope' value='{esc(scope)}'/>"
+            f"<input type='hidden' name='state' value='{esc(oauth_state)}'/>"
+            f"{token_field}"
+            "<button type='submit' style='margin-top:1.25rem;width:100%;padding:0.6rem;background:#0f172a;"
+            "color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer'>Authorize</button>"
+            "</form></body></html>"
+        )
+        return HTMLResponse(page)
+
+    async def _parse_body_params(request: Request) -> dict[str, Any]:
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            raw = await request.json()
+            return raw if isinstance(raw, dict) else {}
+        if "application/x-www-form-urlencoded" in ctype or "multipart/form-data" in ctype:
+            form = await request.form()
+            return {k: str(v) for k, v in form.items()}
+        raw_bytes = await request.body()
+        if raw_bytes:
+            text = raw_bytes.decode("utf-8", errors="replace").strip()
+            if text.startswith("{"):
+                parsed = json.loads(text)
+                return parsed if isinstance(parsed, dict) else {}
+            return dict(parse_qsl(text, keep_blank_values=True))
+        return {}
+
+    @router.post("/oauth/authorize")
+    async def oauth_authorize_post(request: Request) -> Response:
+        try:
+            params = await _parse_body_params(request)
+        except Exception:
+            return JSONResponse({"error": "invalid_request", "error_description": "Malformed request body"}, status_code=400)
+
+        client_id = str(params.get("client_id") or "")
+        redirect_uri = str(params.get("redirect_uri") or "")
+        code_challenge = str(params.get("code_challenge") or "")
+        code_challenge_method = str(params.get("code_challenge_method") or "S256")
+        scope = str(params.get("scope") or "mcp:read mcp:write")
+        oauth_state = str(params.get("state") or "")
+
+        if not code_challenge or code_challenge_method != "S256":
+            return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge required"}, status_code=400)
+
+        with state.lock:
+            client = state.clients.get(client_id)
+        if client is None or redirect_uri not in client["redirect_uris"]:
+            return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id or unregistered redirect_uri"}, status_code=400)
+
+        auth_header = request.headers.get("authorization")
+        if not auth_header and params.get("token"):
+            auth_header = f"Bearer {str(params['token']).strip()}"
+        identity = _authenticate_raw_header(auth_header, request.headers.get("x-agent-id"), request)
+
+        code = f"mm_code_{secrets.token_urlsafe(32)}"
+        now = time.monotonic()
+        with state.lock:
+            state._prune_unlocked(now)
+            state.auth_codes[code] = {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+                "scope": scope,
+                "identity": identity,
+                "expires_at": now + _AUTH_CODE_TTL_SEC,
+            }
+
+        redir_params = {"code": code}
+        if oauth_state:
+            redir_params["state"] = oauth_state
+        location = _append_query_params(redirect_uri, redir_params)
+        return RedirectResponse(url=location, status_code=302)
+
+    # ------------------------------------------------------------------
+    # OAuth 2.0 Token Endpoint (PKCE S256 verification)
+    # ------------------------------------------------------------------
+
+    @router.post("/oauth/token")
+    async def oauth_token(request: Request) -> JSONResponse:
+        try:
+            params = await _parse_body_params(request)
+        except Exception:
+            return JSONResponse({"error": "invalid_request", "error_description": "Malformed request body"}, status_code=400)
+
+        if str(params.get("grant_type") or "") != "authorization_code":
+            return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
+
+        code = str(params.get("code") or "")
+        code_verifier = str(params.get("code_verifier") or "")
+        client_id = str(params.get("client_id") or "")
+        redirect_uri = str(params.get("redirect_uri") or "")
+
+        if not code or not code_verifier:
+            return JSONResponse({"error": "invalid_request", "error_description": "Missing code or code_verifier"}, status_code=400)
+
+        now = time.monotonic()
+        with state.lock:
+            state._prune_unlocked(now)
+            rec = state.auth_codes.pop(code, None)
+
+        if rec is None or rec["expires_at"] <= now:
+            return JSONResponse({"error": "invalid_grant", "error_description": "Invalid, expired, or reused authorization code"}, status_code=400)
+
+        if client_id and rec["client_id"] != client_id:
+            return JSONResponse({"error": "invalid_grant", "error_description": "client_id mismatch"}, status_code=400)
+        if redirect_uri and rec["redirect_uri"] != redirect_uri:
+            return JSONResponse({"error": "invalid_grant", "error_description": "redirect_uri mismatch"}, status_code=400)
+
+        try:
+            expected_challenge = _compute_s256_challenge(code_verifier)
+        except UnicodeEncodeError:
+            return JSONResponse({"error": "invalid_grant", "error_description": "Invalid code_verifier encoding"}, status_code=400)
+
+        if not hmac.compare_digest(expected_challenge, rec["code_challenge"]):
+            return JSONResponse({"error": "invalid_grant", "error_description": "PKCE code_verifier verification failed"}, status_code=400)
+
+        access_token = f"mm_oauth_{secrets.token_urlsafe(32)}"
+        with state.lock:
+            state.access_tokens[access_token] = {
+                "identity": rec["identity"],
+                "scope": rec["scope"],
+                "client_id": rec["client_id"],
+                "expires_at": now + _ACCESS_TOKEN_TTL_SEC,
+            }
+
+        return JSONResponse(
+            {
+                "access_token": access_token,
+                "token_type": "Bearer",
+                "expires_in": int(_ACCESS_TOKEN_TTL_SEC),
+                "scope": rec["scope"],
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Streamable HTTP MCP Endpoint (/mcp)
+    # ------------------------------------------------------------------
+
+    @router.get("/mcp")
+    def mcp_get(request: Request) -> Response:
+        origin = _request_origin(request)
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/event-stream" in accept and "application/json" not in accept:
+            async def _ready_stream():
+                payload = json.dumps({"endpoint": f"{origin}/mcp", "protocolVersion": MCP_PROTOCOL_VERSION})
+                yield f"event: endpoint\ndata: {payload}\n\n"
+
+            return StreamingResponse(_ready_stream(), media_type="text/event-stream")
+        return JSONResponse(
+            {
+                "name": MCP_SERVER_NAME,
+                "version": MCP_SERVER_VERSION,
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "transport": "streamable-http",
+                "endpoint": f"{origin}/mcp",
+                "auth_required": is_auth_required,
+                "capabilities": {"tools": {}},
+                "oauth_protected_resource": f"{origin}/.well-known/oauth-protected-resource",
+            }
+        )
+
+    @router.delete("/mcp")
+    def mcp_delete(request: Request) -> Response:
+        session_id = request.headers.get("mcp-session-id")
+        if session_id:
+            with state.lock:
+                state.sessions.pop(session_id, None)
+        return Response(status_code=204)
+
+    @router.post("/mcp")
+    async def mcp_post(request: Request) -> Response:
+        identity = _authenticate_raw_header(
+            request.headers.get("authorization"),
+            request.headers.get("x-agent-id"),
+            request,
+        )
+        try:
+            body = await request.json()
+        except Exception:
+            return _jsonrpc_error(None, -32700, "Parse error", status_code=400)
+        if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or "method" not in body:
+            return _jsonrpc_error(body.get("id") if isinstance(body, dict) else None, -32600, "Invalid Request", status_code=400)
+
+        method = str(body["method"])
+        req_id = body.get("id")
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+
+        # Notifications return 202 empty
+        if method == "notifications/initialized" or (method.startswith("notifications/") and req_id is None):
+            return Response(status_code=202)
+
+        if method == "ping":
+            return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}})
+
+        if method == "initialize":
+            session_id = uuid.uuid4().hex
+            now = time.monotonic()
+            with state.lock:
+                state._prune_unlocked(now)
+                state.sessions[session_id] = {"identity": identity, "created_at": now}
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": MCP_SERVER_NAME, "version": MCP_SERVER_VERSION},
+                        "instructions": SERVER_INSTRUCTIONS,
+                    },
+                },
+                headers={"Mcp-Session-Id": session_id},
+            )
+
+        if method == "tools/list":
+            profile = (
+                request.query_params.get("profile")
+                or request.headers.get("x-mcp-profile")
+                or resolved_default_profile
+            )
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"tools": _list_tools_for_profile(profile)},
+                }
+            )
+
+        if method == "tools/call":
+            tool_name = str(params.get("name") or "")
+            tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            if not tool_name:
+                return _jsonrpc_error(req_id, -32602, "Missing tool name")
+
+            is_write = tool_name in _WRITE_TOOLS
+            target_mm: MemoryMesh | None = None
+            owns_mm = False
+            if mesh_resolver is not None:
+                target_mm = mesh_resolver(identity, not is_write)
+                owns_mm = is_write
+            elif mm is not None:
+                target_mm = mm
+            else:
+                return _jsonrpc_error(req_id, -32603, "MemoryMesh instance not configured")
+
+            try:
+                before_seq = 0
+                if is_write and on_write is not None:
+                    row = target_mm.store.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()
+                    before_seq = int(row[0]) if row else 0
+                result = _dispatch_tool(
+                    target_mm,
+                    tool_name,
+                    tool_args,
+                    agent_id=str(identity.get("agent_id") or identity.get("id") or "mcp-http"),
+                )
+                if is_write and on_write is not None:
+                    on_write(target_mm, identity, before_seq)
+                text = result if isinstance(result, str) else json.dumps(result, default=str)
+                return JSONResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "isError": False,
+                        },
+                    }
+                )
+            except KeyError as exc:
+                return _jsonrpc_error(req_id, -32601, str(exc))
+            except Exception as exc:
+                err_payload = json.dumps({"error": type(exc).__name__, "detail": str(exc)})
+                return JSONResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": err_payload}],
+                            "isError": True,
+                        },
+                    }
+                )
+            finally:
+                if owns_mm and target_mm is not None:
+                    try:
+                        target_mm.close()
+                    except Exception:
+                        pass
+
+        return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
+
+    return router
+
+
+def register_mcp_http_routes(
+    app: FastAPI,
+    mm: MemoryMesh | None = None,
+    *,
+    db_path: str | Path | None = None,
+    auth_guard: Callable[[str | None, str | None], str] | None = None,
+    user_resolver: Callable[[str | None], dict[str, Any]] | None = None,
+    mesh_resolver: Callable[[dict[str, Any], bool], MemoryMesh] | None = None,
+    on_write: Callable[[MemoryMesh, dict[str, Any], int], Any] | None = None,
+    auth_required: bool | None = None,
+    default_profile: str | None = None,
+) -> APIRouter:
+    """Register Streamable HTTP MCP + OAuth 2.0 routes directly onto a FastAPI app."""
+    router = build_mcp_http_router(
+        mm=mm,
+        db_path=db_path,
+        auth_guard=auth_guard,
+        user_resolver=user_resolver,
+        mesh_resolver=mesh_resolver,
+        on_write=on_write,
+        auth_required=auth_required,
+        default_profile=default_profile,
+    )
+    app.include_router(router)
+    return router

@@ -101,6 +101,9 @@ def mount_web_ui(
         allow_headers=["*"],
     )
     app.include_router(create_web_router(mm, db_path, auth_guard=auth_guard))
+    from memorymesh.routes.mcp_http import register_mcp_http_routes
+
+    register_mcp_http_routes(app, mm=mm, db_path=db_path, auth_guard=auth_guard)
 
     dist = static_dir or (Path(__file__).resolve().parent / "web_static")
     index_html = dist / "index.html"

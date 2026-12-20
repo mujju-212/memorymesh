@@ -72,10 +72,23 @@ def scan_package_json(text: str, ctx: ScanCtx) -> list[Finding]:
 
     p = PurePosixPath(ctx.relpath)
     group = "npm" if len(p.parts) == 1 else f"npm-{'-'.join(p.parts[:-1])}"
+    manifest_subject = f"manifest.{group}"
     out: list[Finding] = []
-    # Note: omit project_name/project_version here to avoid single-valued DISPUTED conflicts
-    # with root pyproject.toml/go.mod/Cargo.toml in polyglot repos (scan/verify.py only tracks
-    # project_name/project_version on root subject "").
+    # Emit ecosystem-scoped manifest_name/manifest_version so pure Node.js repos
+    # track name/version and polyglot repos avoid single-valued DISPUTED conflicts
+    # with root pyproject.toml/go.mod/Cargo.toml.
+    name = data.get("name")
+    if isinstance(name, str) and name.strip():
+        quote = f'"name": "{name}"'
+        if quote not in text:
+            quote = '"name"'
+        out.append(Finding(manifest_subject, "manifest_name", name.strip(), quote[:MAX_QUOTE], 1))
+    version = data.get("version")
+    if isinstance(version, str) and version.strip():
+        quote = f'"version": "{version}"'
+        if quote not in text:
+            quote = '"version"'
+        out.append(Finding(manifest_subject, "manifest_version", version.strip(), quote[:MAX_QUOTE], 1))
 
     for section in ("dependencies", "devDependencies"):
         deps = data.get(section)

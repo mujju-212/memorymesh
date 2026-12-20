@@ -75,13 +75,19 @@ memorymesh verify-diff --base origin/main --format markdown
 ```
 See `.github/workflows/memorymesh-verify-diff.yml` for the reusable GitHub Actions PR workflow.
 
+Ingest merged GitHub PR decisions/review comments and export a 5-page interlinked Markdown repo wiki with:
+```bash
+memorymesh ingest-pr --repo owner/name --limit 10
+memorymesh export-wiki --out .memorymesh/wiki
+```
+
 ### 2. Wire Your AI Agents Globally (One-Time Setup)
 ```bash
 memorymesh setup antigravity --global
 memorymesh setup claude-code --global
 memorymesh setup cursor --global
 ```
-This initializes `~/.memorymesh/memory.db`, installs the Global MemoryMesh Skill (`SKILL.md`), and merges the MCP server config (**13 `core`** tools by default, or **26 `full`** with `--profile full`)—so all your agents share one brain across every repository with zero extra LLM API keys.
+This initializes `~/.memorymesh/memory.db`, installs the Global MemoryMesh Skill (`SKILL.md`), and merges the MCP server config (**13 `core`** tools by default, or **26 `full`** with `--profile full`)—so all **10 supported harnesses** (`antigravity`, `claude-code`, `cursor`, `codex`, `gemini-cli`, `windsurf`, `vscode`/`copilot`, `opencode`, `zed`, `cline`/`roo`) share one brain across every repository with zero extra LLM API keys. Remote MCP clients can also connect over **Streamable HTTP MCP** at `/mcp` with **OAuth PKCE** support.
 
 <p align="center">
   <img src="docs/assets/diagrams/central-home-harnesses.svg" alt="Central ~/.memorymesh/ Home & Multi-Harness Architecture" width="100%" />

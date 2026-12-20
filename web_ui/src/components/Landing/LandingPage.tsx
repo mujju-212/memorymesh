@@ -42,6 +42,8 @@ const SETUP_TABS = [
 const WORKS_WITH = [
   "Claude Code",
   "Cursor",
+  "Windsurf",
+  "VS Code",
   "Antigravity",
   "Codex CLI",
   "Gemini CLI",
@@ -65,7 +67,7 @@ const HOW_IT_WORKS = [
     id: "query",
     num: "03",
     title: "Query with proof across agents",
-    body: "Ask what is true today, what was true last month (as_of), or what conflicts right now. Every answer includes exact evidence quotes, auto-generated Wiki pages, and token-budgeted context over 25 MCP tools.",
+    body: "Ask what is true today, what was true last month (as_of), or what conflicts right now. Every answer includes exact evidence quotes, auto-generated Wiki pages, and token-budgeted context over 13 core · 26 full MCP tools.",
   },
 ];
 
@@ -132,7 +134,7 @@ const FAQS = [
   },
   {
     q: "Can multiple AI agents share the same memory?",
-    a: "Yes. MemoryMesh exposes a 25-tool MCP server and tracks per-agent identity and authority tiers. What Claude Code learns in one session is immediately queryable with full provenance by Cursor, Antigravity, Codex, or any other MCP client.",
+    a: "Yes. MemoryMesh exposes a 13 core · 26 full MCP tool server (stdio & HTTP) and tracks per-agent identity and authority tiers. What Claude Code learns in one session is immediately queryable with full provenance by Cursor, Windsurf, VS Code, Antigravity, Codex, or any other MCP client.",
   },
   {
     q: "What happens when two reliable sources disagree?",
@@ -145,26 +147,11 @@ const FAQS = [
 ];
 
 const SAMPLE_PROMPTS = [
-  "Which framework and database does the backend currently use?",
-  "What dependencies or architecture decisions changed recently?",
-  "Show unresolved disputes and conflicting sources",
-  "Ask about any file, symbol, or verified belief in your workspace…",
+  "Ask about dependencies, decisions, or impact...",
+  "Which database is active right now?",
+  "Show unresolved disputes & conflicts",
+  "Search files, symbols, or beliefs...",
 ];
-
-function Crosshair({ pos }: { pos: "tl" | "tr" | "bl" | "br" }) {
-  return (
-    <svg
-      className={`mm-crosshair ${pos}`}
-      width="9"
-      height="9"
-      viewBox="0 0 9 9"
-      fill="none"
-      aria-hidden="true"
-    >
-      <path d="M4.5 0V9M0 4.5H9" stroke="currentColor" strokeWidth="1" />
-    </svg>
-  );
-}
 
 export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }: LandingPageProps) {
   const rootRef = useBlurRevealContainer();
@@ -281,14 +268,11 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         <div className="mm-hero-wash" aria-hidden="true" />
 
         <div className="mm-rail-column">
-          <Crosshair pos="tl" />
-          <Crosshair pos="tr" />
-
           {/* Centered Authoritative Copy Stack */}
           <div className="mm-hero-header">
             <div className="mono mm-hero-eyebrow">
               <span className="mm-eyebrow-dot" />
-              Event-sourced belief graph · Local SQLite · 25 MCP tools
+              Event-sourced belief graph · Local SQLite · 13 core · 26 full MCP tools · Apache 2.0
             </div>
 
             <h1 className="mm-hero-title">
@@ -330,11 +314,6 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
           {/* Interactive Light-Mode Graph & Provenance Debugger Centerpiece */}
           <div className="mm-hero-stage-wrap">
-            <Crosshair pos="tl" />
-            <Crosshair pos="tr" />
-            <Crosshair pos="bl" />
-            <Crosshair pos="br" />
-
             <HeroGraphDebugger
               factCount={factCount}
               disputeCount={disputeCount}
@@ -390,7 +369,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
       </section>
 
       {/* 2. HOW IT WORKS — 3-Step Accordion + Morphing 3D Wireframe */}
-      <section id="how-it-works" className="mm-section">
+      <section id="how-it-works" className="mm-section" style={{ paddingTop: "clamp(36px, 4.5vw, 56px)" }}>
         <div className="mm-container">
           <div className="mm-eyebrow">How it works</div>
           <div className="mm-how-row">
@@ -576,7 +555,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             </div>
             <p className="mm-ft-brand-sub">
               Conflict-aware, bi-temporal, event-sourced memory infrastructure for AI agents. Runs 100% locally in
-              SQLite with 25 MCP tools and optional Vercel + Supabase cloud sync.
+              SQLite with 13 core · 26 full MCP tools and optional Vercel + Supabase cloud sync.
             </p>
           </div>
           <div className="mm-ft-actions">

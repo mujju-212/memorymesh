@@ -11,12 +11,12 @@
 
 .mm-section {
   width: 100%;
-  padding: clamp(56px, 7vw, 92px) clamp(20px, 4vw, 48px);
+  padding: clamp(52px, 6vw, 84px) clamp(20px, 3vw, 40px);
 }
 
 .mm-container {
-  width: 100%;
-  max-width: 1120px;
+  width: min(1360px, 100%);
+  max-width: 1360px;
   margin: 0 auto;
 }
 
@@ -214,9 +214,10 @@
 }
 
 .mm-landing-header-inner {
-  max-width: 1160px;
+  width: min(1360px, 100%);
+  max-width: 1360px;
   margin: 0 auto;
-  padding: 10px 24px;
+  padding: 10px clamp(20px, 3vw, 40px);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -342,21 +343,21 @@
 .mm-hero {
   position: relative;
   overflow: hidden;
-  background: #fafafa;
+  background: linear-gradient(180deg, #fafafa 0%, #ffffff 100%);
   color: #171717;
-  padding: 0 24px;
-  border-bottom: 1px solid #e4e4e7;
+  padding: 0 clamp(20px, 3vw, 40px);
+  border-bottom: 1px solid #f0f0f3;
 }
 
 .mm-hero-grid {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
+    linear-gradient(to right, rgba(15, 23, 42, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.03) 1px, transparent 1px);
   background-size: 40px 40px;
-  -webkit-mask-image: radial-gradient(ellipse 80% 75% at 50% 25%, #000 35%, transparent 100%);
-  mask-image: radial-gradient(ellipse 80% 75% at 50% 25%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 35%, transparent 100%);
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 35%, transparent 100%);
   pointer-events: none;
 }
 
@@ -364,19 +365,18 @@
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 70% 42% at 50% -6%, rgba(67, 56, 202, 0.055), transparent 72%),
-    radial-gradient(ellipse 40% 35% at 85% 18%, rgba(24, 112, 58, 0.035), transparent 70%);
+    radial-gradient(ellipse 75% 45% at 50% -6%, rgba(67, 56, 202, 0.055), transparent 72%),
+    radial-gradient(ellipse 45% 35% at 85% 18%, rgba(24, 112, 58, 0.035), transparent 70%);
   pointer-events: none;
 }
 
 .mm-rail-column {
   position: relative;
   z-index: 2;
-  max-width: 1120px;
+  width: min(1360px, 100%);
+  max-width: 1360px;
   margin: 0 auto;
-  border-left: 1px solid #e4e4e7;
-  border-right: 1px solid #e4e4e7;
-  background: rgba(250, 250, 250, 0.52);
+  background: transparent;
 }
 
 .mm-crosshair {
@@ -392,7 +392,7 @@
 .mm-crosshair.br { bottom: -4.5px; right: -4.5px; }
 
 .mm-hero-header {
-  padding: clamp(22px, 2.6vw, 30px) clamp(20px, 4vw, 44px) clamp(18px, 2.2vw, 24px);
+  padding: clamp(32px, 3.8vw, 52px) clamp(12px, 2vw, 24px) clamp(22px, 2.8vw, 32px);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -407,11 +407,11 @@
   color: #52525b;
   font-size: 11.5px;
   font-weight: 500;
-  padding: 4px 12px;
+  padding: 5px 14px;
   border-radius: 999px;
   border: 1px solid #e4e4e7;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 .mm-eyebrow-dot {
@@ -422,21 +422,21 @@
 }
 
 .mm-hero-title {
-  margin: 0 0 14px;
-  font-size: clamp(34px, 4vw, 48px);
+  margin: 0 0 16px;
+  font-size: clamp(36px, 4.4vw, 56px);
   line-height: 1.06;
   letter-spacing: -0.04em;
   font-weight: 600;
   color: #171717;
-  max-width: 19ch;
+  max-width: 22ch;
   text-wrap: balance;
 }
 
 .mm-hero-sub {
-  margin: 0 0 18px;
-  max-width: 60ch;
-  font-size: 15px;
-  line-height: 1.52;
+  margin: 0 0 22px;
+  max-width: 66ch;
+  font-size: clamp(15px, 1.35vw, 17px);
+  line-height: 1.54;
   text-wrap: balance;
   color: #52525b;
   font-weight: 400;
@@ -528,10 +528,8 @@
 /* ---------- Interactive Light-Mode Belief Graph & Provenance Debugger ---------- */
 .mm-hero-stage-wrap {
   position: relative;
-  border-top: 1px solid #e4e4e7;
-  border-bottom: 1px solid #e4e4e7;
-  padding: clamp(14px, 1.6vw, 18px);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, rgba(244, 244, 245, 0.55) 100%);
+  padding: clamp(8px, 1.2vw, 14px) 0;
+  background: transparent;
 }
 
 .mm-dbg-frame {
@@ -634,14 +632,14 @@
 
 .mm-dbg-body {
   display: grid;
-  grid-template-columns: minmax(0, 1.58fr) minmax(0, 1fr);
-  min-height: 362px;
+  grid-template-columns: minmax(0, 1.48fr) minmax(360px, 1fr);
+  min-height: 386px;
 }
 
 /* Left Interactive Node-Graph Canvas */
 .mm-dbg-canvas {
   position: relative;
-  min-height: 362px;
+  min-height: 386px;
   background-color: #ffffff;
   background-image: radial-gradient(circle, rgba(15, 23, 42, 0.11) 1px, transparent 1px);
   background-size: 18px 18px;
@@ -861,6 +859,7 @@
   flex-direction: column;
   gap: 10px;
   justify-content: space-between;
+  min-width: 0;
 }
 
 .mm-dbg-query-bar {
@@ -1008,10 +1007,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   background: #ffffff;
   border: 1px solid #d4d4d8;
   border-radius: 8px;
-  padding: 5px 5px 5px 10px;
+  padding: 5px 5px 5px 11px;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -1026,13 +1027,16 @@
 }
 
 .mm-dbg-ask-form input {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
+  width: 100%;
   border: none;
   outline: none;
   background: transparent;
   font-size: 12px;
   color: #171717;
+  padding-right: 4px;
+  text-overflow: ellipsis;
 }
 
 .mm-dbg-ask-form input::placeholder {
@@ -1060,11 +1064,11 @@
 
 /* ---------- Below-Debugger Integration & Setup Strip ---------- */
 .mm-hero-strip {
-  padding: 18px clamp(18px, 2.5vw, 28px) 22px;
+  padding: 20px 0 clamp(28px, 3.4vw, 40px);
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  background: #ffffff;
+  gap: 16px;
+  background: transparent;
 }
 
 .mm-works-with {
@@ -1072,22 +1076,24 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
 }
 
 .mm-works-label {
   font-size: 11px;
   color: #71717a;
   margin-right: 4px;
+  white-space: nowrap;
 }
 
 .mm-works-chip {
   font-size: 11px;
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: 5px;
   background: #fafafa;
   border: 1px solid #e4e4e7;
   color: #3f3f46;
+  white-space: nowrap;
 }
 
 .mm-setup-box {
@@ -1654,8 +1660,8 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
 .mm-faq-body { padding: 0 18px 16px; font-size: 13.5px; color: var(--text-secondary); line-height: 1.62; }
 
 /* ---------- 7. Diagonal-Hatched CTA ---------- */
-.mm-cta-section { padding: 24px clamp(20px, 4vw, 48px) clamp(56px, 7vw, 88px); background: #ffffff; }
-.mm-cta-hatch-frame { position: relative; max-width: 1120px; margin: 0 auto; padding: clamp(22px, 3vw, 32px) clamp(22px, 3vw, 32px) 0; overflow: hidden; }
+.mm-cta-section { padding: 24px clamp(20px, 3vw, 40px) clamp(56px, 7vw, 88px); background: #ffffff; }
+.mm-cta-hatch-frame { position: relative; width: min(1360px, 100%); max-width: 1360px; margin: 0 auto; padding: clamp(22px, 3vw, 32px) clamp(22px, 3vw, 32px) 0; overflow: hidden; }
 .mm-cta-hatch-frame::before {
   content: "";
   position: absolute;
@@ -1686,9 +1692,10 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
 .mm-cta-lead { font-size: clamp(32px, 4.6vw, 52px); font-weight: 800; letter-spacing: -0.03em; color: var(--ink-black); margin: 0; min-height: 1.15em; }
 
 /* ---------- 8. Deep-Space Footer + 5-Layer Wordmark ---------- */
-.mm-site-footer { background: var(--ink-black); color: rgba(255, 255, 255, 0.78); padding: 56px 24px 36px; overflow: hidden; }
+.mm-site-footer { background: var(--ink-black); color: rgba(255, 255, 255, 0.78); padding: 56px clamp(20px, 3vw, 40px) 36px; overflow: hidden; }
 .mm-ft-top {
-  max-width: 1120px;
+  width: min(1360px, 100%);
+  max-width: 1360px;
   margin: 0 auto;
   display: flex;
   justify-content: space-between;
@@ -1698,7 +1705,7 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
   border-bottom: 1px solid rgba(129, 140, 248, 0.25);
 }
 
-.mm-ft-brand { max-width: 380px; }
+.mm-ft-brand { max-width: 420px; }
 .mm-ft-brand-title { display: flex; align-items: center; gap: 8px; color: #ffffff; font-weight: 700; font-size: 16px; margin-bottom: 10px; }
 .mm-ft-brand-sub { margin: 0; font-size: 13px; line-height: 1.6; color: rgba(255, 255, 255, 0.65); }
 .mm-ft-actions { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
@@ -1706,7 +1713,7 @@ table.mm-cmp-table tbody tr:last-child td.hl::after { bottom: 0; right: 0; borde
 .mm-ft-btn-sky { background: var(--fresh-sky); color: var(--ink-black); border: none; border-radius: 6px; padding: 9px 16px; font-weight: 700; cursor: pointer; }
 .mm-ft-btn-ghost { background: rgba(255, 255, 255, 0.08); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 6px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
 
-.mm-ft-wordmark-wrap { max-width: 1140px; margin: 28px auto 0; cursor: crosshair; }
+.mm-ft-wordmark-wrap { width: min(1360px, 100%); max-width: 1360px; margin: 28px auto 0; cursor: crosshair; }
 .mm-ft-mark { width: 100%; height: auto; display: block; overflow: visible; color: #818cf8; }
 .mm-ft-mark .mm-wm { will-change: transform; transition: color 220ms ease; }
 .mm-ft-wordmark-wrap:hover .mm-ft-mark { color: #a5b4fc; }

@@ -1,4 +1,4 @@
-"""`memorymesh setup claude-code|cursor|codex|gemini-cli|windsurf|antigravity`: configure harness, hooks & MCP."""
+"""`memorymesh setup <harness>`: configure harness, hooks & MCP."""
 from __future__ import annotations
 
 import copy
@@ -13,7 +13,28 @@ from pathlib import Path
 from memorymesh.harness.ops import ensure_ready, project_env, run_cli
 from memorymesh.locate import LocateError, NoProject, NoWorkspace, locate
 
-HARNESSES = ("claude-code", "cursor", "codex", "gemini-cli", "windsurf", "antigravity")
+HARNESSES = (
+    "claude-code",
+    "cursor",
+    "codex",
+    "gemini-cli",
+    "windsurf",
+    "antigravity",
+    "vscode",
+    "opencode",
+    "zed",
+    "cline",
+)
+SUPPORTED_HARNESSES = HARNESSES
+HARNESS_ALIASES: dict[str, str] = {
+    "copilot": "vscode",
+    "roo": "cline",
+}
+
+
+def resolve_harness(harness: str) -> str:
+    """Resolve CLI harness alias to its canonical harness name."""
+    return HARNESS_ALIASES.get(harness, harness)
 HOOK_MARK = "memorymesh.harness.claude_hook"
 PRE_COMPACT_MARK = "memorymesh.capture.hooks.pre_compact"
 STOP_MARK = "memorymesh.capture.hooks.stop"
@@ -50,11 +71,64 @@ def mcp_entry(
     return entry
 
 
-def merge_mcp_json(
-    existing: dict | None, entry: dict, overwrite: bool = False
+def vscode_mcp_entry(
+    python: str,
+    root=None,
+    agent_id: str | None = "vscode@local",
+    profile: str | None = "core",
+) -> dict:
+    return {"type": "stdio", **mcp_entry(python, root=root, agent_id=agent_id, profile=profile)}
+
+
+def opencode_mcp_entry(
+    python: str,
+    root=None,
+    agent_id: str | None = "opencode@local",
+    profile: str | None = "core",
+) -> dict:
+    entry: dict = {
+        "type": "local",
+        "command": [python, "-m", "memorymesh.mcp_server.server"],
+    }
+    env: dict[str, str] = {}
+    if root:
+        env["MEMORYMESH_ROOT"] = str(root)
+    if agent_id:
+        env["MEMORYMESH_AGENT_ID"] = agent_id
+    if profile:
+        env["MEMORYMESH_MCP_PROFILE"] = profile
+    if env:
+        entry["environment"] = env
+    return entry
+
+
+def zed_mcp_entry(
+    python: str,
+    root=None,
+    agent_id: str | None = "zed@local",
+    profile: str | None = "core",
+) -> dict:
+    cmd: dict = {"path": python, "args": ["-m", "memorymesh.mcp_server.server"]}
+    env: dict[str, str] = {}
+    if root:
+        env["MEMORYMESH_ROOT"] = str(root)
+    if agent_id:
+        env["MEMORYMESH_AGENT_ID"] = agent_id
+    if profile:
+        env["MEMORYMESH_MCP_PROFILE"] = profile
+    if env:
+        cmd["env"] = env
+    return {"command": cmd}
+
+
+def _merge_server_section(
+    existing: dict | None,
+    section: str,
+    entry: dict,
+    overwrite: bool = False,
 ) -> tuple[dict, str]:
     data = copy.deepcopy(existing) if existing else {}
-    servers = data.setdefault("mcpServers", {})
+    servers = data.setdefault(section, {})
     cur = servers.get(MCP_NAME)
     if cur is None:
         servers[MCP_NAME] = entry
@@ -65,6 +139,30 @@ def merge_mcp_json(
         servers[MCP_NAME] = entry
         return data, "updated"
     return data, "conflict"
+
+
+def merge_mcp_json(
+    existing: dict | None, entry: dict, overwrite: bool = False
+) -> tuple[dict, str]:
+    return _merge_server_section(existing, "mcpServers", entry, overwrite=overwrite)
+
+
+def merge_vscode_mcp_json(
+    existing: dict | None, entry: dict, overwrite: bool = False
+) -> tuple[dict, str]:
+    return _merge_server_section(existing, "servers", entry, overwrite=overwrite)
+
+
+def merge_opencode_json(
+    existing: dict | None, entry: dict, overwrite: bool = False
+) -> tuple[dict, str]:
+    return _merge_server_section(existing, "mcp", entry, overwrite=overwrite)
+
+
+def merge_zed_settings(
+    existing: dict | None, entry: dict, overwrite: bool = False
+) -> tuple[dict, str]:
+    return _merge_server_section(existing, "context_servers", entry, overwrite=overwrite)
 
 
 def merge_claude_settings(
@@ -322,8 +420,9 @@ def setup_harness(
     capture_hooks: bool = True,
     full_tools: bool = False,
 ) -> tuple[int, list[str]]:
-    """Wire a project into Claude Code, Cursor, Codex CLI, or Antigravity."""
+    """Wire a project into a supported coding harness."""
     out: list[str] = []
+    harness = resolve_harness(harness)
     root = Path(root).resolve()
     python = "python" if portable else sys.executable
     profile = "full" if full_tools else "core"
@@ -497,12 +596,77 @@ def setup_harness(
             "Run `memorymesh setup antigravity --global` or add this entry:"
         )
         out.append(json.dumps(antigravity_mcp_snippet(python, profile=profile), indent=2))
+    elif harness == "vscode":
+        mcp_path = pdir / ".vscode" / "mcp.json"
+        data, status = merge_vscode_mcp_json(
+            _read_json(mcp_path),
+            vscode_mcp_entry(python, root=pdir, agent_id="vscode@local", profile=profile),
+            overwrite,
+        )
+        out.append(f".vscode/mcp.json: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+        rp = Path(rules_path) if rules_path else pdir / ".github" / "copilot-instructions.md"
+        rstatus = _upsert_marked_block(rp, render_rules(pdir, pid), dry_run=dry_run)
+        out.append(f"{rp.name}: {rstatus}")
+    elif harness == "opencode":
+        mcp_path = pdir / "opencode.json"
+        data, status = merge_opencode_json(
+            _read_json(mcp_path),
+            opencode_mcp_entry(python, root=pdir, agent_id="opencode@local", profile=profile),
+            overwrite,
+        )
+        out.append(f"opencode.json: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+        agents_path = Path(rules_path) if rules_path else pdir / "AGENTS.md"
+        astatus = _upsert_agents_md(agents_path, pdir, pid, dry_run=dry_run)
+        out.append(f"{agents_path.name}: {astatus}")
+    elif harness == "zed":
+        settings_path = pdir / ".zed" / "settings.json"
+        data, status = merge_zed_settings(
+            _read_json(settings_path),
+            zed_mcp_entry(python, root=pdir, agent_id="zed@local", profile=profile),
+            overwrite,
+        )
+        out.append(f".zed/settings.json: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(settings_path, json.dumps(data, indent=2) + "\n", dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+    elif harness == "cline":
+        mcp_path = pdir / ".roo" / "mcp.json"
+        data, status = merge_mcp_json(
+            _read_json(mcp_path),
+            mcp_entry(python, root=pdir, agent_id="cline@local", profile=profile),
+            overwrite,
+        )
+        out.append(f".roo/mcp.json: {status} (profile={profile})")
+        if status in ("added", "updated"):
+            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
+        elif status == "conflict":
+            out.append(
+                "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
+            )
+        rp = Path(rules_path) if rules_path else pdir / ".clinerules" / "memorymesh.md"
+        _write(rp, render_rules(pdir, pid), dry_run, out)
     else:
         return 2, [f"unknown harness {harness!r}"]
     return 0, out
 
 
 def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, Path]:
+    harness = resolve_harness(harness)
     h = (home or Path.home()).resolve()
     mapping: dict[str, tuple[Path, Path]] = {
         "claude-code": (
@@ -528,6 +692,22 @@ def _global_destinations(harness: str, home: Path | None = None) -> tuple[Path, 
         "windsurf": (
             h / ".codeium" / "windsurf" / "memories" / "global_rules.md",
             h / ".codeium" / "windsurf" / "mcp_config.json",
+        ),
+        "vscode": (
+            h / ".copilot" / "copilot-instructions.md",
+            h / ".config" / "Code" / "User" / "mcp.json",
+        ),
+        "opencode": (
+            h / ".config" / "opencode" / "AGENTS.md",
+            h / ".config" / "opencode" / "opencode.json",
+        ),
+        "zed": (
+            h / ".config" / "zed" / "memorymesh.md",
+            h / ".config" / "zed" / "settings.json",
+        ),
+        "cline": (
+            h / ".cline" / "rules" / "memorymesh.md",
+            h / ".cline" / "mcp_settings.json",
         ),
     }
     if harness not in mapping:
@@ -666,6 +846,7 @@ def install_global_skill(
     """Initialize central ~/.memorymesh/, install Global SKILL.md, and wire shared global MCP config."""
     from memorymesh.workspace import ensure_global_workspace, global_home_dir
 
+    harness = resolve_harness(harness)
     src = Path(__file__).resolve().parent.parent / "integrations" / "skill" / "SKILL.md"
     if not src.is_file():
         return 2, [f"error: bundled skill template missing at {src}"]
@@ -677,8 +858,18 @@ def install_global_skill(
     profile = "full" if full_tools else "core"
     mm_home = global_home_dir()
     central_db = mm_home / "memory.db"
-    entry = mcp_entry(sys.executable, agent_id=f"{harness}@local", profile=profile)
-    entry.setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
+    if harness == "vscode":
+        entry = vscode_mcp_entry(sys.executable, agent_id="vscode@local", profile=profile)
+        entry.setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
+    elif harness == "opencode":
+        entry = opencode_mcp_entry(sys.executable, agent_id="opencode@local", profile=profile)
+        entry.setdefault("environment", {})["MEMORYMESH_HOME"] = str(mm_home)
+    elif harness == "zed":
+        entry = zed_mcp_entry(sys.executable, agent_id="zed@local", profile=profile)
+        entry.setdefault("command", {}).setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
+    else:
+        entry = mcp_entry(sys.executable, agent_id=f"{harness}@local", profile=profile)
+        entry.setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
 
     content = src.read_text(encoding="utf-8")
     if dry_run:
@@ -698,11 +889,11 @@ def install_global_skill(
         lines.append(f"central workspace configured: {mm_home}")
 
     # 2. Write Global Skill / Rules
-    if harness == "windsurf":
+    if harness in {"windsurf", "vscode", "opencode", "zed", "cline"}:
         ws_status = _upsert_marked_block(
             skill_dest, _strip_yaml_frontmatter(content), dry_run=dry_run
         )
-        lines.append(f"global Windsurf rules ({ws_status}) -> {skill_dest}")
+        lines.append(f"global {harness} rules ({ws_status}) -> {skill_dest}")
     else:
         skill_content = content
         if skill_dest.suffix == ".mdc":
@@ -740,7 +931,14 @@ def install_global_skill(
                 existing_mcp = json.loads(mcp_dest.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 existing_mcp = {}
-        merged, status = merge_mcp_json(existing_mcp, entry, overwrite=overwrite)
+        if harness == "vscode":
+            merged, status = merge_vscode_mcp_json(existing_mcp, entry, overwrite=overwrite)
+        elif harness == "opencode":
+            merged, status = merge_opencode_json(existing_mcp, entry, overwrite=overwrite)
+        elif harness == "zed":
+            merged, status = merge_zed_settings(existing_mcp, entry, overwrite=overwrite)
+        else:
+            merged, status = merge_mcp_json(existing_mcp, entry, overwrite=overwrite)
         if status in {"added", "updated"}:
             mcp_dest.parent.mkdir(parents=True, exist_ok=True)
             mcp_dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")

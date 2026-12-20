@@ -315,6 +315,12 @@ predicates:
   project_version:
     cardinality: single
     type: string
+  manifest_name:
+    cardinality: single
+    type: string
+  manifest_version:
+    cardinality: single
+    type: string
   python_requires:
     cardinality: single
     type: string

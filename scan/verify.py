@@ -15,7 +15,7 @@ from memorymesh.scan.scanners import SCANNERS
 from memorymesh.scope import qualify
 from memorymesh.workspace import DEFAULT_IGNORE
 
-_SCANNER_PREDS = frozenset(PREDICATES.keys())
+_SCANNER_PREDS = frozenset(PREDICATES.keys()) | {"manifest_name", "manifest_version"}
 
 _ROOT_SCANNER_PREDS = frozenset(
     {
@@ -51,6 +51,8 @@ _PREFIX_SCANNER_PREDS: dict[str, str] = {
     "env_var_declared": "env:",
     "dependency_spec": "dep.",
     "requirements_spec": "dep.",
+    "manifest_name": "manifest.",
+    "manifest_version": "manifest.",
 }
 
 

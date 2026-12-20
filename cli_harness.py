@@ -93,9 +93,12 @@ def cmd_context(args) -> int:
 
 
 def cmd_setup(args) -> int:
+    from memorymesh.harness.setup import resolve_harness
+
+    harness = resolve_harness(args.harness)
     if getattr(args, "global_skill", False):
         code, lines = install_global_skill(
-            args.harness,
+            harness,
             dry_run=args.dry_run,
             overwrite=args.force_config,
             capture_hooks=not getattr(args, "no_capture_hooks", False),
@@ -108,7 +111,7 @@ def cmd_setup(args) -> int:
         print(render_rules(None))
         return 0
     code, lines = setup_harness(
-        args.harness,
+        harness,
         args.root or ".",
         portable=args.portable,
         dry_run=args.dry_run,
@@ -124,9 +127,26 @@ def cmd_setup(args) -> int:
 
 def register_harness_commands(sub) -> None:
     s = sub.add_parser(
-        "setup", help="wire this project into a harness (Claude Code / Cursor / Codex / Gemini CLI / Windsurf / Antigravity)"
+        "setup",
+        help="wire this project into a harness (Claude Code / Cursor / Codex / Gemini CLI / Windsurf / Antigravity / VS Code / OpenCode / Zed / Cline)",
     )
-    s.add_argument("harness", choices=["claude-code", "antigravity", "cursor", "codex", "gemini-cli", "windsurf"])
+    s.add_argument(
+        "harness",
+        choices=[
+            "claude-code",
+            "antigravity",
+            "cursor",
+            "codex",
+            "gemini-cli",
+            "windsurf",
+            "vscode",
+            "copilot",
+            "opencode",
+            "zed",
+            "cline",
+            "roo",
+        ],
+    )
     s.add_argument("--root", default=None, help="project root (default: cwd)")
     s.add_argument("--global", dest="global_skill", action="store_true", help="install the cross-project global MemoryMesh SKILL.md for this harness")
     s.add_argument(
