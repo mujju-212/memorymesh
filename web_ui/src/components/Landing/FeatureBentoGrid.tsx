@@ -48,8 +48,8 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
       }
     }
 
-    let fw = 280;
-    let fh = 340;
+    let fw = 420;
+    let fh = 360;
     let visible = true;
     let hoverActive = false;
     let mx = -999;
@@ -61,51 +61,8 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
     let lastTime = performance.now();
     let rafId = 0;
 
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      const rect = parent.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      fw = Math.max(140, rect.width);
-      fh = Math.max(200, rect.height);
-      canvas.width = Math.round(fw * dpr);
-      canvas.height = Math.round(fh * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    const onMove = (e: PointerEvent) => {
-      const r = canvas.getBoundingClientRect();
-      hoverActive = true;
-      mx = e.clientX - r.left;
-      my = e.clientY - r.top;
-      targetY = ((mx / Math.max(1, r.width)) * 2 - 1) * 0.35;
-      targetX = -((my / Math.max(1, r.height)) * 2 - 1) * 0.28;
-    };
-
-    const onLeave = () => {
-      hoverActive = false;
-      targetX = 0;
-      targetY = 0;
-    };
-
-    canvas.addEventListener("pointermove", onMove);
-    canvas.addEventListener("pointerleave", onLeave);
-    window.addEventListener("resize", resize);
-    resize();
-
-    const io = new IntersectionObserver(
-      (entries) => {
-        visible = entries[0]?.isIntersecting ?? true;
-        if (visible) lastTime = performance.now();
-      },
-      { threshold: 0.05 }
-    );
-    io.observe(canvas);
-
-    const render = (now: number) => {
-      rafId = requestAnimationFrame(render);
-      if (!visible) return;
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+    const renderFrame = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
       tiltX += (targetX - tiltX) * Math.min(1, dt * 7);
@@ -114,9 +71,16 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
       ctx.clearRect(0, 0, fw, fh);
       const rotY = now * 0.00032 + tiltY;
       const rotX = 0.36 + Math.sin(now * 0.0004) * 0.12 + tiltX;
-      const scale = Math.min(fw, fh) * 0.34;
+      const scale = Math.min(fw, fh) * 0.36;
       const cx = fw * 0.5;
       const cy = fh * 0.5;
+
+      // Subtle architectural halo so the graph anchors the dotted grid
+      const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, Math.min(fw, fh) * 0.48);
+      halo.addColorStop(0, "rgba(67, 56, 202, 0.09)");
+      halo.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, fw, fh);
 
       const cosY = Math.cos(rotY);
       const sinY = Math.sin(rotY);
@@ -145,7 +109,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
       }
 
       const nbrs = new Set<number>();
-      ctx.setLineDash([2.5, 2.5]);
+      ctx.setLineDash([3, 3]);
       for (const [i, j] of edges) {
         const lit = hovered !== -1 && (i === hovered || j === hovered);
         if (lit) {
@@ -153,8 +117,8 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
           nbrs.add(j);
         }
         const z = (fp[i][2] + fp[j][2]) * 0.5;
-        const a = lit ? 0.94 : 0.16 + Math.max(0, Math.min(1, (z + 1.2) / 2.4)) * 0.34;
-        ctx.lineWidth = lit ? 1.6 : 0.9;
+        const a = lit ? 0.96 : 0.28 + Math.max(0, Math.min(1, (z + 1.2) / 2.4)) * 0.42;
+        ctx.lineWidth = lit ? 1.8 : 1.1;
         ctx.strokeStyle = lit ? `rgba(67, 56, 202, ${a})` : `rgba(49, 46, 129, ${a.toFixed(3)})`;
         ctx.beginPath();
         ctx.moveTo(fp[i][0], fp[i][1]);
@@ -167,19 +131,19 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
         const depth = Math.max(0, Math.min(1, (fp[i][2] + 1.2) / 2.4));
         const isMain = i === hovered;
         const isNbr = nbrs.has(i);
-        const rad = isMain ? 5.2 : isNbr ? 3.8 : (nodes[i][3] ? 3.2 : 2.1) + depth * 0.8;
+        const rad = isMain ? 5.6 : isNbr ? 4.2 : (nodes[i][3] ? 4.0 : 2.6) + depth * 0.9;
         ctx.fillStyle =
           isMain || isNbr || nodes[i][3]
-            ? `rgba(67, 56, 202, ${(isMain ? 1 : 0.62 + depth * 0.38).toFixed(2)})`
-            : `rgba(49, 46, 129, ${(0.38 + depth * 0.58).toFixed(2)})`;
+            ? `rgba(67, 56, 202, ${(isMain ? 1 : 0.78 + depth * 0.22).toFixed(2)})`
+            : `rgba(49, 46, 129, ${(0.52 + depth * 0.46).toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(fp[i][0], fp[i][1], rad, 0, Math.PI * 2);
         ctx.fill();
-        if (isMain) {
-          ctx.strokeStyle = "rgba(67, 56, 202, 0.35)";
-          ctx.lineWidth = 2;
+        if (isMain || nodes[i][3]) {
+          ctx.strokeStyle = isMain ? "rgba(67, 56, 202, 0.42)" : "rgba(67, 56, 202, 0.2)";
+          ctx.lineWidth = isMain ? 2 : 1.2;
           ctx.beginPath();
-          ctx.arc(fp[i][0], fp[i][1], 9, 0, Math.PI * 2);
+          ctx.arc(fp[i][0], fp[i][1], isMain ? 9.5 : 6.5, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
@@ -197,10 +161,68 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
       }
     };
 
+    const resize = () => {
+      const parent = canvas.parentElement;
+      const rect = parent ? parent.getBoundingClientRect() : canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      fw = rect.width >= 20 ? rect.width : 420;
+      fh = rect.height >= 20 ? rect.height : 360;
+      canvas.width = Math.round(fw * dpr);
+      canvas.height = Math.round(fh * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderFrame(performance.now());
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const r = canvas.getBoundingClientRect();
+      hoverActive = true;
+      mx = e.clientX - r.left;
+      my = e.clientY - r.top;
+      targetY = ((mx / Math.max(1, r.width)) * 2 - 1) * 0.35;
+      targetX = -((my / Math.max(1, r.height)) * 2 - 1) * 0.28;
+    };
+
+    const onLeave = () => {
+      hoverActive = false;
+      targetX = 0;
+      targetY = 0;
+    };
+
+    canvas.addEventListener("pointermove", onMove);
+    canvas.addEventListener("pointerleave", onLeave);
+    window.addEventListener("resize", resize);
+    const ro = typeof ResizeObserver !== "undefined" && canvas.parentElement
+      ? new ResizeObserver(() => resize())
+      : null;
+    if (ro && canvas.parentElement) ro.observe(canvas.parentElement);
+
+    resize();
+    // Draw synchronously on mount so canvas is never blank before rAF or IO
+    renderFrame(performance.now());
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        visible = entries[0]?.isIntersecting ?? true;
+        if (visible) {
+          lastTime = performance.now();
+          renderFrame(lastTime);
+        }
+      },
+      { threshold: 0.05 }
+    );
+    io.observe(canvas);
+
+    const render = (now: number) => {
+      rafId = requestAnimationFrame(render);
+      if (!visible) return;
+      renderFrame(now);
+    };
+
     rafId = requestAnimationFrame(render);
     return () => {
       cancelAnimationFrame(rafId);
       io.disconnect();
+      ro?.disconnect();
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerleave", onLeave);
       window.removeEventListener("resize", resize);
@@ -219,7 +241,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
         <div className="mm-eyebrow">Capabilities</div>
         <div className="mm-sec-head">
           <div>
-            <h2 ref={title.ref} className={`mm-sec-title mono${title.typing ? " typing" : ""}`}>
+            <h2 ref={title.ref} className={`mm-sec-title${title.typing ? " typing" : ""}`}>
               {title.text}
             </h2>
             <p className="mm-sec-sub">
@@ -231,8 +253,19 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
         <div className="mm-bento-grid">
           {/* 1. Interactive Memory & Code Graph (Tall Left Card) */}
           <article className="mm-bento-card tall mm-blur-reveal" onPointerMove={handleCardMove}>
-            <div className="mm-bento-visual" style={{ minHeight: 340 }}>
-              <canvas ref={canvasRef} style={{ width: "100%", height: "100%", display: "block", cursor: "crosshair" }} />
+            <div className="mm-bento-visual" style={{ minHeight: 340, position: "relative" }}>
+              <canvas
+                ref={canvasRef}
+                width={420}
+                height={360}
+                aria-hidden="true"
+                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", display: "block", cursor: "crosshair" }}
+              />
+              <span className="mono mm-graph-overlay-pill n1" aria-hidden="true">auth/jwt.py</span>
+              <span className="mono mm-graph-overlay-pill n2" aria-hidden="true">schema.sql</span>
+              <span className="mono mm-graph-overlay-pill n3 tone-accent" aria-hidden="true">payments-api</span>
+              <span className="mono mm-graph-overlay-pill n4 tone-edge" aria-hidden="true">depends_on</span>
+              <span className="mono mm-graph-overlay-pill n5 tone-verified" aria-hidden="true">PROVES</span>
             </div>
             <div className="mm-bento-copy">
               <h3>Interactive Memory & Code Graph</h3>
@@ -263,7 +296,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
               <h3>Central Local SQLite Brain</h3>
               <p>One hidden database (<code>~/.memorymesh/memory.db</code>) with sub-second local recall, zero cloud lock-in, and zero telemetry.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "graph", "connect")}>
-                Connect Repo <ArrowRight size={12} />
+                Explore Local DB <ArrowRight size={12} />
               </button>
             </div>
           </article>
@@ -274,9 +307,9 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
               <div className="mm-query-stack">
                 <div className="mm-query-bubble">Q: What is its database?</div>
                 <div className="mm-team-tags">
-                  <span className="mm-team-tag">Flask · HISTORICAL</span>
+                  <span className="mm-team-tag">SQLite · HISTORICAL</span>
                   <span className="mm-team-tag hit">[ Postgres · ACTIVE ]</span>
-                  <span className="mm-team-tag">FastAPI · UPDATE</span>
+                  <span className="mm-team-tag">MySQL · SUPERSEDED</span>
                   <span className="mm-team-tag">Redis · PROPOSAL</span>
                 </div>
               </div>
@@ -296,7 +329,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
               <div className="mm-iso-diamonds" aria-hidden="true">
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#d97757" }} />Claude</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#171717" }} />Cursor</div>
-                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4338ca" }} />Antigrav</div>
+                <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4338ca" }} />Antigravity</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4f46e5" }} />Codex</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#4f46e5" }} />Gemini</div>
                 <div className="mm-iso-tile"><span className="mm-iso-dot" style={{ background: "#312e81" }} />26 MCP</div>
@@ -370,7 +403,7 @@ export function FeatureBentoGrid({ onEnterExplorer }: FeatureBentoGridProps) {
               <h3>Injection Firewall & Provenance</h3>
               <p>Quarantines prompt injections automatically and backs every belief with SHA-256 verified verbatim quotes and 1-click Undo.</p>
               <button type="button" className="mm-card-cta mono" onClick={() => onEnterExplorer(undefined, "graph", "ingest")}>
-                Ingest Chat <ArrowRight size={12} />
+                View Provenance <ArrowRight size={12} />
               </button>
             </div>
           </article>

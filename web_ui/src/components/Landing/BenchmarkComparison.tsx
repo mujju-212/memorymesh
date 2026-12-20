@@ -9,7 +9,7 @@ import {
 
 type MobileCompetitorTab = "graphify" | "rag";
 
-const INSTALL_CMD = "pip install -e ./memorymesh && memorymesh init && memorymesh ui";
+const INSTALL_CMD = "pip install git+https://github.com/mujju-212/memorymesh.git && memorymesh";
 
 export function RichText({ segments }: { segments: RichSegment[] }) {
   return (
@@ -144,6 +144,9 @@ export function BenchmarkComparison() {
             </tbody>
           </table>
         </div>
+        <p className="mm-cmp-footnote mono">
+          Benchmarks from MemoryMesh&apos;s open reproducible eval suite &amp; QuickCart repo — full logs in Architecture &amp; eval docs.
+        </p>
 
         {/* Empirical Telemetry Bar Grid */}
         <div className="mm-bench-bars" aria-label="NexLab quantitative telemetry bars">
@@ -247,9 +250,9 @@ export function BenchmarkComparison() {
             <span className="mm-cli-prompt" aria-hidden="true">$</span>
             <span>{INSTALL_CMD}</span>
           </div>
-          <button type="button" className="mm-cli-copy" onClick={copyInstallCmd}>
-            {copiedCli ? <Check size={13} /> : <Copy size={13} />}
-            {copiedCli ? "Copied" : "Copy command"}
+          <button type="button" className="mm-copy-btn mono" onClick={copyInstallCmd}>
+            {copiedCli ? <Check size={12} /> : <Copy size={12} />}
+            {copiedCli ? "Copied" : "Copy"}
           </button>
         </div>
       </div>

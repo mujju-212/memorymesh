@@ -277,9 +277,9 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let width = 380;
-    let height = 380;
-    let visible = false;
+    let width = 420;
+    let height = 360;
+    let visible = true;
     const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
     let reducedMotion = motionQuery.matches;
     let rotY = 0.48;
@@ -302,12 +302,12 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
     const resize = () => {
       const rect = gbox.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = Math.max(120, rect.width);
-      height = Math.max(120, rect.height);
+      width = rect.width >= 20 ? rect.width : 420;
+      height = rect.height >= 20 ? rect.height : 360;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (reducedMotion && visible) redrawRef.current?.();
+      redrawRef.current?.();
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -492,14 +492,14 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
       for (let i = 0; i < SEG_COUNT; i++) {
         const s = projected[i];
         const depthNorm = Math.max(0, Math.min(1, (s.z + 1.45) / 2.9));
-        const alpha = Math.min(0.95, 0.16 + depthNorm * 0.72 + s.prox * 0.22);
+        const alpha = Math.min(0.98, 0.34 + depthNorm * 0.64 + s.prox * 0.16);
 
         if (s.accent || s.prox > 0.08) {
-          ctx.lineWidth = 1.25 + depthNorm * 0.55 + s.prox * 0.4;
+          ctx.lineWidth = 1.45 + depthNorm * 0.65 + s.prox * 0.4;
           ctx.strokeStyle = `rgba(67, 56, 202, ${alpha.toFixed(3)})`;
         } else {
-          ctx.lineWidth = 0.95 + depthNorm * 0.45;
-          ctx.strokeStyle = `rgba(55, 48, 163, ${(alpha * 0.52).toFixed(3)})`;
+          ctx.lineWidth = 1.15 + depthNorm * 0.5;
+          ctx.strokeStyle = `rgba(49, 46, 129, ${(alpha * 0.72).toFixed(3)})`;
         }
 
         ctx.beginPath();
@@ -508,12 +508,12 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
         ctx.stroke();
 
         // Crisp graph vertex joints on key front-facing accent segments
-        if (s.accent && depthNorm > 0.42 && s.idx % 3 === 0) {
+        if (s.accent && depthNorm > 0.35 && s.idx % 2 === 0) {
           ctx.fillStyle = "#ffffff";
           ctx.strokeStyle = `rgba(67, 56, 202, ${Math.min(1, alpha + 0.15).toFixed(3)})`;
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
-          ctx.arc(s.x1, s.y1, 2.4, 0, Math.PI * 2);
+          ctx.arc(s.x1, s.y1, 2.7, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
         }
@@ -527,11 +527,13 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
       }
     };
     const redraw = () => {
-      if (!visible) return;
       if (reducedMotion) morphRef.current.progress = 1;
       render(performance.now(), true);
     };
     redrawRef.current = redraw;
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => resize()) : null;
+    ro?.observe(gbox);
 
     const io = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -544,7 +546,6 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
         rafId = 0;
       }
     }, { threshold: 0.05 });
-    io.observe(gbox);
 
     const onVisibilityChange = () => {
       if (document.hidden && rafId) { cancelAnimationFrame(rafId); rafId = 0; }
@@ -561,6 +562,9 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
     motionQuery.addEventListener("change", onMotionChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
     resize();
+    // Always paint initial frame synchronously so the canvas is never blank before scroll/IO
+    render(performance.now(), true);
+    io.observe(gbox);
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
@@ -568,6 +572,7 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
       motionQuery.removeEventListener("change", onMotionChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       io.disconnect();
+      ro?.disconnect();
       window.removeEventListener("resize", resize);
       gbox.removeEventListener("pointerdown", onPointerDown);
       gbox.removeEventListener("pointermove", onPointerMove);
@@ -579,6 +584,27 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
   }, []);
 
   const stepMeta = STEP_LABELS[Math.max(0, Math.min(STEP_LABELS.length - 1, activeStep))];
+  const callouts =
+    activeStep === 1
+      ? [
+          { text: "valid_from · 2026-03-14", pos: "tl", tone: "active" },
+          { text: "as_of · 2026-02-01", pos: "tr", tone: "hist" },
+          { text: "DISPUTED · abstain=true", pos: "bl", tone: "warn" },
+          { text: "Event #104 · IMMUTABLE", pos: "br", tone: "neutral" },
+        ]
+      : activeStep === 2
+      ? [
+          { text: "get_context()", pos: "tl", tone: "active" },
+          { text: "Claude Code · Cursor", pos: "tr", tone: "neutral" },
+          { text: "SHA-256 · VERIFIED", pos: "bl", tone: "active" },
+          { text: "26 MCP tools", pos: "br", tone: "hist" },
+        ]
+      : [
+          { text: "payments-api.py", pos: "tl", tone: "neutral" },
+          { text: "PR #418 · VERIFIED", pos: "tr", tone: "active" },
+          { text: "PostgreSQL 17 · ACTIVE", pos: "bl", tone: "active" },
+          { text: "SQLite · HISTORICAL", pos: "br", tone: "hist" },
+        ];
 
   return (
     <div className="mm-gframe" aria-label="Interactive 3D MemoryMesh geometry">
@@ -602,7 +628,18 @@ export function MorphingWireframe3D({ activeStep }: MorphingWireframe3DProps) {
         tabIndex={0}
         aria-label="Interactive morphing MemoryMesh 3D geometry. Drag to rotate, or use arrow keys."
       >
-        <canvas ref={canvasRef} aria-hidden="true" />
+        <canvas
+          ref={canvasRef}
+          width={420}
+          height={360}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", display: "block" }}
+          aria-hidden="true"
+        />
+        {callouts.map((c) => (
+          <span key={c.text} className={`mono mm-gbox-pill pos-${c.pos} tone-${c.tone}`} aria-hidden="true">
+            {c.text}
+          </span>
+        ))}
       </div>
 
       <div className="mm-gframe-foot mono">

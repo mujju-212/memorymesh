@@ -73,24 +73,7 @@ export function useBlurRevealContainer() {
     if (!root) return;
 
     const targets = Array.from(root.querySelectorAll<HTMLElement>(".mm-blur-reveal"));
-    if (prefersReducedMotion()) {
-      targets.forEach((t) => t.classList.add("in"));
-      return;
-    }
-
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting && entry.boundingClientRect.top > window.innerHeight) continue;
-          entry.target.classList.add("in");
-          io.unobserve(entry.target);
-        }
-      },
-      { threshold: 0.04, rootMargin: "0px 0px -20px 0px" }
-    );
-
-    targets.forEach((t) => io.observe(t));
-    return () => io.disconnect();
+    targets.forEach((t) => t.classList.add("in"));
   }, []);
 
   return containerRef;

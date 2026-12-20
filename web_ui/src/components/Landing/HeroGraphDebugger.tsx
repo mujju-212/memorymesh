@@ -8,7 +8,7 @@ interface GraphNodeDef {
   kind: "ENTITY" | "BELIEF" | "SOURCE" | "FILE";
   label: string;
   sublabel: string;
-  status: "ACTIVE" | "HISTORICAL" | "DISPUTED" | "SOURCE";
+  status: "ACTIVE" | "HISTORICAL" | "DISPUTED" | "SOURCE" | "ENTITY" | "VERIFIED";
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   quote: string;
@@ -57,7 +57,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "ENTITY",
         label: "payments-api",
         sublabel: "Service · 14 beliefs",
-        status: "SOURCE",
+        status: "ENTITY",
         x: 16,
         y: 46,
         quote: "Core billing & settlement service tracked across Claude Code and Cursor sessions.",
@@ -102,7 +102,7 @@ const SCENARIOS: Record<DebuggerScenarioId, ScenarioDef> = {
         kind: "SOURCE",
         label: "PR #418",
         sublabel: "Verified migration",
-        status: "SOURCE",
+        status: "VERIFIED",
         x: 85,
         y: 22,
         quote: "infra/db.ts updated to pg@8.13; SQLite driver removed from production build.",
@@ -530,7 +530,7 @@ export function HeroGraphDebugger({
             const b = nodeMap.get(edge.to);
             if (!a || !b) return null;
             const lx = (a.x + b.x) / 2;
-            const ly = (a.y + b.y) / 2;
+            const ly = (a.y + b.y) / 2 - (edge.id === "e2" ? 4.5 : 0);
             const isConnected = connectedEdgeIds.has(edge.id);
             return (
               <span
@@ -574,8 +574,9 @@ export function HeroGraphDebugger({
           {/* Canvas Bottom Hint Bar */}
           <div className="mm-dbg-canvas-foot">
             <span className="mono mm-dbg-canvas-hint">
-              Click any node to inspect provenance &amp; active edges
+              Inspect any node for provenance
             </span>
+            <span className="mono mm-dbg-swipe-hint">Swipe graph →</span>
             <button type="button" className="mono mm-dbg-open-link" onClick={onOpenWorkspace}>
               Open full graph →
             </button>

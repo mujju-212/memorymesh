@@ -232,7 +232,7 @@ export function TrustSection({ onOpenDocs }: TrustSectionProps) {
         <div className="mm-eyebrow">Trust & Privacy</div>
         <div className="mm-sec-head">
           <div>
-            <h2 ref={title.ref} className={`mm-sec-title mono${title.typing ? " typing" : ""}`}>
+            <h2 ref={title.ref} className={`mm-sec-title${title.typing ? " typing" : ""}`}>
               {title.text}
             </h2>
             <p className="mm-sec-sub">

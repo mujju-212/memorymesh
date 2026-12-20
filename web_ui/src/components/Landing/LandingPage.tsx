@@ -1,13 +1,10 @@
 import {
   ArrowRight,
-  BookOpen,
   Check,
   ChevronDown,
-  Cloud,
   Copy,
   FolderGit2,
   Network,
-  Terminal,
   X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
@@ -26,16 +23,18 @@ export interface LandingPageProps {
   onOpenDocs: () => void;
 }
 
+const INSTALL_CMD = "pip install git+https://github.com/mujju-212/memorymesh.git && memorymesh";
+
 const SETUP_TABS = [
+  { id: "claude", label: "Claude Code", cmd: "memorymesh setup claude-code --global" },
+  { id: "cursor", label: "Cursor", cmd: "memorymesh setup cursor --global" },
+  { id: "windsurf", label: "Windsurf", cmd: "memorymesh setup windsurf --global" },
+  { id: "vscode", label: "VS Code", cmd: "memorymesh setup vscode --global" },
   {
     id: "prompt",
     label: "Setup Prompt",
-    cmd: "Install MemoryMesh (pip install -e .), run `memorymesh setup claude-code --global`, then call `init_project` on this repo and use `get_context` / `remember` for all decisions.",
+    cmd: "Install MemoryMesh (pip install git+https://github.com/mujju-212/memorymesh.git), run `memorymesh setup claude-code --global`, then call `init_project` on this repo and use `get_context` / `remember` for all decisions.",
   },
-  { id: "local", label: "Local UI", cmd: "pip install -e . && memorymesh" },
-  { id: "claude", label: "Claude Code", cmd: "memorymesh setup claude-code --global" },
-  { id: "antigravity", label: "Antigravity", cmd: "memorymesh setup antigravity --global" },
-  { id: "cloud", label: "Cloud Sync", cmd: "memorymesh cloud login https://your-app.vercel.app mm_tok_YOUR_TOKEN && memorymesh cloud sync" },
   { id: "mcp", label: "MCP Server", cmd: "python -m memorymesh.mcp_server.server" },
 ];
 
@@ -141,7 +140,7 @@ const FAQS = [
     a: "Instead of silently picking one or hallucinating a merge, MemoryMesh marks both claims DISPUTED, sets abstain=true on ambiguous queries, and surfaces both quotes side-by-side in the Disputes & Wiki views until resolved.",
   },
   {
-    q: "How does the Auto-Wiki work?",
+    q: "How does the Knowledge Wiki work?",
     a: "MemoryMesh automatically synthesizes a readable Wiki page for every entity and connected repository—organizing active verified beliefs, open disputes, proposals, architectural decisions, historical changes, and linked README context in one place.",
   },
 ];
@@ -156,10 +155,10 @@ const SAMPLE_PROMPTS = [
 export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }: LandingPageProps) {
   const rootRef = useBlurRevealContainer();
   const cmpTitle = useTypewriter("Belief engine vs. vector chunks.");
-  const ctaTitle = useTypewriter("Try MemoryMesh now.");
+  const ctaTitle = useTypewriter("Give every coding agent one verified memory.");
 
   const [bannerOpen, setBannerOpen] = useState(true);
-  const [setupIdx, setSetupIdx] = useState(1);
+  const [setupIdx, setSetupIdx] = useState(0);
   const [copied, setCopied] = useState(false);
   const [heroCliCopied, setHeroCliCopied] = useState(false);
   const [installCopied, setInstallCopied] = useState(false);
@@ -210,9 +209,9 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
       {bannerOpen && (
         <div className="mm-announcement">
           <span className="mono mm-announcement-badge">v0.1.0</span>
-          <span>Bi-temporal, conflict-aware memory for AI coding agents &amp; local repositories</span>
+          <span>Bi-temporal memory for AI coding agents &amp; repos</span>
           <button type="button" className="mm-announcement-link" onClick={() => onEnterExplorer(undefined, "wiki")}>
-            Explore Knowledge Wiki <ArrowRight size={12} />
+            Knowledge Wiki <ArrowRight size={12} />
           </button>
           <button
             type="button"
@@ -241,11 +240,19 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
             <a href="#compare" className="mm-landing-anchor">Compare</a>
             <a href="#trust" className="mm-landing-anchor">Trust</a>
             <button type="button" className="mm-nav-docs-btn" onClick={onOpenDocs}>
-              <BookOpen size={13} /> Docs
+              Docs
             </button>
             <button type="button" className="mm-landing-sync-btn" onClick={() => onEnterExplorer(undefined, "sync")}>
-              <Cloud size={13} /> Cloud Sync
+              Cloud Sync
             </button>
+            <a
+              href="https://github.com/mujju-212/memorymesh"
+              target="_blank"
+              rel="noreferrer"
+              className="mm-landing-anchor"
+            >
+              GitHub
+            </a>
           </nav>
 
           <div className="mm-landing-actions">
@@ -270,9 +277,11 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         <div className="mm-rail-column">
           {/* Centered Authoritative Copy Stack */}
           <div className="mm-hero-header">
-            <div className="mono mm-hero-eyebrow">
-              <span className="mm-eyebrow-dot" />
-              Event-sourced belief graph · Local SQLite · 13 core · 26 full MCP tools · Apache 2.0
+            <div className="mono mm-hero-eyebrow" aria-label="Event-sourced belief graph, Local SQLite, 13 core and 26 full MCP tools, Apache 2.0">
+              <span className="mm-eyebrow-chip"><span className="mm-eyebrow-dot" />Event-sourced belief graph</span>
+              <span className="mm-eyebrow-chip">Local SQLite</span>
+              <span className="mm-eyebrow-chip">13 core · 26 full MCP tools</span>
+              <span className="mm-eyebrow-chip">Apache 2.0</span>
             </div>
 
             <h1 className="mm-hero-title">
@@ -296,17 +305,17 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
                 type="button"
                 className="mono mm-hero-cli-pill"
                 onClick={() =>
-                  copyText("pip install -e . && memorymesh", () => {
+                  copyText(INSTALL_CMD, () => {
                     setHeroCliCopied(true);
                     window.setTimeout(() => setHeroCliCopied(false), 1800);
                   })
                 }
-                title="Copy quickstart command"
+                title={INSTALL_CMD}
               >
-                <Terminal size={13} className="mm-cli-icon" />
-                <span>pip install -e . &amp;&amp; memorymesh</span>
+                <span className="mm-hero-cli-text">$ {INSTALL_CMD}</span>
                 <span className="mm-cli-copy">
                   {heroCliCopied ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{heroCliCopied ? "Copied" : "Copy"}</span>
                 </span>
               </button>
             </div>
@@ -430,7 +439,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           <div className="mm-eyebrow">Side by side</div>
           <div className="mm-sec-head">
             <div>
-              <h2 ref={cmpTitle.ref} className={`mm-sec-title mono${cmpTitle.typing ? " typing" : ""}`}>
+              <h2 ref={cmpTitle.ref} className={`mm-sec-title${cmpTitle.typing ? " typing" : ""}`}>
                 {cmpTitle.text}
               </h2>
               <p className="mm-sec-sub">
@@ -481,15 +490,19 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               <button
                 type="button"
                 className="mm-cmd-btn mono"
+                title={INSTALL_CMD}
                 onClick={() =>
-                  copyText("pip install -e . && memorymesh", () => {
+                  copyText(INSTALL_CMD, () => {
                     setInstallCopied(true);
                     window.setTimeout(() => setInstallCopied(false), 1800);
                   })
                 }
               >
-                <span>$ pip install -e . &amp;&amp; memorymesh</span>
-                <span className="mm-cmd-copy-tag">{installCopied ? "Copied!" : "Copy"}</span>
+                <span className="mm-hero-cli-text">$ {INSTALL_CMD}</span>
+                <span className="mm-cli-copy">
+                  {installCopied ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{installCopied ? "Copied" : "Copy"}</span>
+                </span>
               </button>
             </div>
             <div className="mm-install-actions">
@@ -509,22 +522,29 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
 
       {/* 6. FAQ ACCORDION */}
       <section id="faq" className="mm-section" style={{ paddingTop: 16 }}>
-        <div className="mm-container" style={{ maxWidth: 880 }}>
-          <div className="mm-eyebrow">FAQ</div>
-          <h2 className="mm-sec-title mono" style={{ marginBottom: 24 }}>Frequently asked questions</h2>
-          <div className="mm-faq-list">
-            {FAQS.map((item, i) => {
-              const isOpen = openFaq === i;
-              return (
-                <div key={item.q} className={`mm-faq-item${isOpen ? " open" : ""}`}>
-                  <button type="button" className="mm-faq-trigger" onClick={() => setOpenFaq(isOpen ? -1 : i)}>
-                    <span>{item.q}</span>
-                    <ChevronDown size={16} className="mm-faq-chev" />
-                  </button>
-                  {isOpen && <div className="mm-faq-body">{item.a}</div>}
-                </div>
-              );
-            })}
+        <div className="mm-container">
+          <div className="mm-faq-grid">
+            <div className="mm-faq-header">
+              <div className="mm-eyebrow">FAQ</div>
+              <h2 className="mm-sec-title" style={{ marginBottom: 12 }}>Frequently asked questions.</h2>
+              <p className="mm-sec-sub" style={{ marginTop: 0 }}>
+                Clear answers on local storage, MCP tools, and how beliefs stay accurate.
+              </p>
+            </div>
+            <div className="mm-faq-list">
+              {FAQS.map((item, i) => {
+                const isOpen = openFaq === i;
+                return (
+                  <div key={item.q} className={`mm-faq-item${isOpen ? " open" : ""}`}>
+                    <button type="button" className="mm-faq-trigger" onClick={() => setOpenFaq(isOpen ? -1 : i)}>
+                      <span>{item.q}</span>
+                      <ChevronDown size={16} className="mm-faq-chev" />
+                    </button>
+                    {isOpen && <div className="mm-faq-body">{item.a}</div>}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>
@@ -534,12 +554,27 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
         <div className="mm-cta-hatch-frame">
           <div className="mm-cta-inner">
             <div className="mm-cta-wrap">
-              <h2 ref={ctaTitle.ref} className={`mm-cta-lead mono${ctaTitle.typing ? " typing" : ""}`}>
+              <h2 ref={ctaTitle.ref} className={`mm-cta-lead${ctaTitle.typing ? " typing" : ""}`}>
                 {ctaTitle.text}
               </h2>
-              <button type="button" className="mm-pill-primary lg" onClick={() => onEnterExplorer(undefined, "graph")}>
-                Open Local Workspace <ArrowRight size={16} className="mm-pill-arrow" />
-              </button>
+              <div className="mm-cta-sub mono" aria-label="Local SQLite, No account required, Apache 2.0">
+                <span className="mm-cta-chip">Local SQLite</span>
+                <span className="mm-cta-chip">No account required</span>
+                <span className="mm-cta-chip">Apache 2.0</span>
+              </div>
+              <div className="mm-cta-actions">
+                <button type="button" className="mm-pill-primary lg" onClick={() => onEnterExplorer(undefined, "graph")}>
+                  Open Workspace <ArrowRight size={16} className="mm-pill-arrow" />
+                </button>
+                <a
+                  href="https://github.com/mujju-212/memorymesh"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mm-btn-cta-secondary"
+                >
+                  Star on GitHub
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -566,6 +601,25 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               Knowledge Wiki
             </button>
           </div>
+        </div>
+
+        <div className="mm-ft-links mono">
+          <div className="mm-ft-links-left">
+            <a href="https://github.com/mujju-212/memorymesh" target="_blank" rel="noreferrer">
+              GitHub
+            </a>
+            <button type="button" onClick={onOpenDocs}>
+              Docs
+            </button>
+            <a href="#trust">Security</a>
+            <button type="button" onClick={() => onEnterExplorer(undefined, "wiki")}>
+              Knowledge Wiki
+            </button>
+            <a href="https://github.com/mujju-212/memorymesh/blob/main/LICENSE" target="_blank" rel="noreferrer">
+              Apache 2.0 License
+            </a>
+          </div>
+          <span className="mm-ft-copy">© 2026 MemoryMesh</span>
         </div>
 
         <FooterWordmark />
