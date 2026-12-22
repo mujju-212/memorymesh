@@ -353,26 +353,71 @@ def _detect_package_prefix(root: Path) -> str | None:
 _JS_IMPORT_RE = re.compile(
     r"""(?:import\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.\.?/[^'"]+)['"]""",
 )
-_JS_CLASS_RE = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?class\s+([A-Z][A-Za-z0-9_]*)", re.M)
+_JS_CLASS_RE = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Z][A-Za-z0-9_]*)", re.M)
+_JS_INTERFACE_RE = re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.M)
+_JS_ENUM_RE = re.compile(r"^\s*(?:export\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.M)
 _JS_FUNC_RE = re.compile(
     r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", re.M
 )
 _JS_ARROW_RE = re.compile(
-    r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>",
+    r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?(?:<[^>]+>\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=]+)?\s*=>",
     re.M,
 )
-_JS_METHOD_RE = re.compile(r"^\s{2,4}(?:async\s+)?([a-zA-Z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{", re.M)
-_JS_CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "constructor", "return", "else", "try"}
+_JS_METHOD_RE = re.compile(
+    r"^\s{2,8}(?:(?:public|private|protected|static|readonly|override|abstract)\s+)*(?:async\s+)?([a-zA-Z_$][A-Za-z0-9_$]*)(?:\s*<[^>]+>)?\s*\([^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{",
+    re.M,
+)
+_JS_CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "constructor", "return", "else", "try", "do", "new"}
 
-_GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M)
-_GO_TYPE_RE = re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b", re.M)
+_GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]", re.M)
+_GO_TYPE_RE = re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]+\])?\s+(?:struct|interface)\b", re.M)
 _RUST_FN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]", re.M)
 _RUST_TYPE_RE = re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 _JAVA_CLASS_RE = re.compile(r"^\s*(?:public|private|protected)?\s*(?:abstract|final)?\s*(?:class|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 _JAVA_METHOD_RE = re.compile(r"^\s*(?:public|private|protected)\s+(?:static\s+)?[A-Za-z0-9_<>,\[\]\s]+?\s+([a-z][A-Za-z0-9_]*)\s*\(", re.M)
-_SQL_TABLE_RE = re.compile(r"""CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_.]*)[`"']?""", re.I)
+_SQL_TABLE_RE = re.compile(
+    r"""CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+)?(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_.]*)[`"']?""",
+    re.I,
+)
 _MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+\.md)\)")
 _MD_HEADING_RE = re.compile(r"^#{1,2}\s+(.{3,80})$", re.M)
+
+
+def _resolve_java_import(spec: str, rel_set: set[str], java_by_suffix: dict[str, str]) -> str | None:
+    cleaned = spec.strip().rstrip(";").strip()
+    if not cleaned or cleaned.endswith(".*"):
+        return None
+    suffix = cleaned.replace(".", "/") + ".java"
+    if suffix in rel_set:
+        return suffix
+    hit = java_by_suffix.get(suffix)
+    if hit:
+        return hit
+    return None
+
+
+def _resolve_c_include(rel: str, spec: str, rel_set: set[str]) -> str | None:
+    cleaned = spec.strip().strip('<>"')
+    if not cleaned:
+        return None
+    base_dir = Path(rel).parent
+    cand = (base_dir / cleaned).as_posix()
+    # Normalize any .. segments manually
+    parts: list[str] = []
+    for part in cand.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+        else:
+            parts.append(part)
+    norm = "/".join(parts)
+    if norm in rel_set:
+        return norm
+    if cleaned in rel_set:
+        return cleaned
+    return None
 
 
 def _index_polyglot_files(
@@ -381,13 +426,14 @@ def _index_polyglot_files(
     relpaths: list[str],
     *,
     commit_sha: str | None = None,
+    target_relpaths: Iterable[str] | None = None,
 ) -> tuple[list[CodeNode], list[CodeEdge]]:
     """Polyglot file, symbol, and import indexing for JS/TS/TSX, Go, Rust, Java, C/C++, SQL, Markdown, and PDF."""
     ext_lang = {
         ".ts": "typescript",
-        ".tsx": "typescript",
+        ".tsx": "tsx",
         ".js": "javascript",
-        ".jsx": "javascript",
+        ".jsx": "jsx",
         ".mts": "typescript",
         ".cts": "typescript",
         ".mjs": "javascript",
@@ -412,14 +458,21 @@ def _index_polyglot_files(
     ts_configs = load_ts_path_aliases(root, relpaths)
     go_modules = load_go_modules(root, relpaths)
     go_files_by_dir: dict[str, list[str]] = {}
+    java_by_suffix: dict[str, str] = {}
     for r in relpaths:
         if r.endswith(".go") and not r.endswith("_test.go"):
             d = "" if "/" not in r else r.rsplit("/", 1)[0]
             go_files_by_dir.setdefault(d, []).append(r)
+        elif r.endswith(".java"):
+            parts = r.split("/")
+            for i in range(len(parts)):
+                suf = "/".join(parts[i:])
+                java_by_suffix.setdefault(suf, r)
     nodes: list[CodeNode] = []
     edges: list[CodeEdge] = []
 
-    for rel in relpaths:
+    targets = list(target_relpaths) if target_relpaths is not None else relpaths
+    for rel in targets:
         suffix = Path(rel).suffix.lower()
         lang = ext_lang.get(suffix)
         if not lang:
@@ -493,9 +546,9 @@ def _index_polyglot_files(
             )
 
         used_ts = False
-        if ts_parse_file_ast is not None and lang in {"typescript", "javascript", "go", "rust", "java", "c", "cpp"}:
+        if ts_parse_file_ast is not None and lang in {"typescript", "tsx", "javascript", "jsx", "go", "rust", "java", "c", "cpp"}:
             try:
-                ts_res = ts_parse_file_ast(rel, content, lang)
+                ts_res = ts_parse_file_ast(rel, content)
             except Exception:
                 ts_res = None
             if ts_res:
@@ -530,7 +583,7 @@ def _index_polyglot_files(
                         ln = int(i_line) if i_line is not None else _find_line_no(content, spec)
                         if not spec:
                             continue
-                        if lang in {"typescript", "javascript"}:
+                        if lang in {"typescript", "tsx", "javascript", "jsx"}:
                             hit = resolve_js_target(rel, spec, rel_set, ts_configs)
                             if hit and hit != rel:
                                 _add_edge(fnid, f"file:{hit}", "imports", ln)
@@ -542,13 +595,41 @@ def _index_polyglot_files(
                                     _add_edge(fnid, f"file:{tgt}", "imports", ln)
                                     if is_test:
                                         _add_edge(fnid, f"file:{tgt}", "tests", ln)
+                        elif lang == "java":
+                            hit = _resolve_java_import(spec, rel_set, java_by_suffix)
+                            if hit and hit != rel:
+                                _add_edge(fnid, f"file:{hit}", "imports", ln)
+                                if is_test:
+                                    _add_edge(fnid, f"file:{hit}", "tests", ln)
+                        elif lang in {"c", "cpp"}:
+                            hit = _resolve_c_include(rel, spec, rel_set)
+                            if hit and hit != rel:
+                                _add_edge(fnid, f"file:{hit}", "imports", ln)
+                                if is_test:
+                                    _add_edge(fnid, f"file:{hit}", "tests", ln)
+                    if lang == "rust":
+                        for tgt in extract_rust_targets(rel, content, rel_set):
+                            if tgt != rel:
+                                ln = _find_line_no(content, Path(tgt).stem)
+                                _add_edge(fnid, f"file:{tgt}", "imports", ln)
+                                if is_test:
+                                    _add_edge(fnid, f"file:{tgt}", "tests", ln)
+                    elif lang == "go" and is_test:
+                        pkg_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
+                        for peer in go_files_by_dir.get(pkg_dir, []):
+                            if peer != rel:
+                                _add_edge(fnid, f"file:{peer}", "tests", None)
 
         if used_ts:
             continue
 
-        if lang in {"typescript", "javascript"}:
+        if lang in {"typescript", "tsx", "javascript", "jsx"}:
             for m in _JS_CLASS_RE.finditer(content):
                 _add_sym("class", m.group(1), _line_no_at(content, m.start()))
+            for m in _JS_INTERFACE_RE.finditer(content):
+                _add_sym("interface", m.group(1), _line_no_at(content, m.start()))
+            for m in _JS_ENUM_RE.finditer(content):
+                _add_sym("enum", m.group(1), _line_no_at(content, m.start()))
             for m in _JS_FUNC_RE.finditer(content):
                 _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             for m in _JS_ARROW_RE.finditer(content):
@@ -597,6 +678,11 @@ def _index_polyglot_files(
                 _add_sym("class", m.group(1), _line_no_at(content, m.start()))
             for m in _JAVA_METHOD_RE.finditer(content):
                 _add_sym("function", m.group(1), _line_no_at(content, m.start()))
+        elif lang in {"c", "cpp"}:
+            for m in re.finditer(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', content, re.M):
+                hit = _resolve_c_include(rel, m.group(1), rel_set)
+                if hit and hit != rel:
+                    _add_edge(fnid, f"file:{hit}", "imports", _line_no_at(content, m.start()))
         elif lang == "sql":
             for m in _SQL_TABLE_RE.finditer(content):
                 _add_sym("table", m.group(1), _line_no_at(content, m.start()))
@@ -750,6 +836,12 @@ class CodeGraphStore:
             changed_set = set(changed_files)
             stale_paths = set(deleted_files) | changed_set
             changed_py = [r for r in changed_files if r.endswith(".py")]
+            added_py = [r for r in changed_py if r not in prior_hashes]
+            deleted_py = [r for r in deleted_files if r.endswith(".py")]
+            changed_poly = [r for r in changed_files if not r.endswith(".py")]
+            added_poly = [r for r in changed_poly if r not in prior_hashes]
+            deleted_poly = [r for r in deleted_files if not r.endswith(".py")]
+
             parsed: list[FileParseResult] = []
             py_prov: dict[str, tuple[dict[tuple[str, str, str], int], list[tuple[str, tuple[str, ...], int, int]]]] = {}
             for rel in changed_py:
@@ -770,26 +862,118 @@ class CodeGraphStore:
             for pf in parsed:
                 new_nodes.extend(pf.nodes)
 
+            reresolve_all_py = bool(added_py or deleted_py)
             import_edges: list[_BaseCodeEdge] = []
-            if parsed:
+            extra_py_parsed: list[FileParseResult] = []
+            if reresolve_all_py or parsed:
                 pkg_prefix = _detect_package_prefix(root)
                 src_roots = _detect_source_roots(root, all_rel_files)
-                import_edges = resolve_import_edges(
-                    project_id, parsed, package_prefix=pkg_prefix, source_roots=src_roots
-                )
+                changed_py_set = set(changed_py)
+                if reresolve_all_py:
+                    # Re-resolve all current Python importers so newly added/deleted/renamed
+                    # modules match a full rebuild exactly.
+                    for rel in sorted(current_hashes):
+                        if not rel.endswith(".py") or rel in changed_py_set:
+                            continue
+                        try:
+                            data, text = read_file(root, rel)
+                        except SkipFile:
+                            continue
+                        sha = current_hashes.get(rel) or hashlib.sha256(data).hexdigest()
+                        res = parse_python_file(project_id, rel, text, sha)
+                        if res is not None:
+                            extra_py_parsed.append(res)
+                            py_prov[rel] = _extract_python_provenance(rel, text)
+                    import_edges = resolve_import_edges(
+                        project_id,
+                        [*parsed, *extra_py_parsed],
+                        package_prefix=pkg_prefix,
+                        source_roots=src_roots,
+                    )
+                else:
+                    # Only existing Python files modified: build stub module map from existing DB nodes.
+                    from memorymesh.codegraph.python_ast import relpath_to_module
+
+                    with _connect(self.db_path) as conn:
+                        existing_py_rows = conn.execute(
+                            "SELECT path FROM ws_code_nodes "
+                            "WHERE project_id=? AND kind='file' AND lang='python'",
+                            (project_id,),
+                        ).fetchall()
+                    existing_stubs: list[FileParseResult] = []
+                    for row in existing_py_rows:
+                        epath = str(row["path"])
+                        if epath in changed_py_set or epath in stale_paths:
+                            continue
+                        existing_stubs.append(
+                            FileParseResult(
+                                relpath=epath,
+                                module_name=relpath_to_module(epath),
+                                file_node_id=f"file:{epath}",
+                                nodes=(),
+                                local_edges=(),
+                                raw_imports=(),
+                            )
+                        )
+                    all_imp_edges = resolve_import_edges(
+                        project_id,
+                        [*parsed, *existing_stubs],
+                        package_prefix=pkg_prefix,
+                        source_roots=src_roots,
+                    )
+                    changed_nids = {f"file:{r}" for r in changed_py_set}
+                    import_edges = [e for e in all_imp_edges if e.src in changed_nids]
+
             new_edges: list[CodeEdge] = _wrap_python_edges(parsed, import_edges, py_prov)
 
-            changed_poly = [r for r in changed_files if not r.endswith(".py")]
-            if changed_poly:
+            _POLY_CONFIG_NAMES = {"tsconfig.json", "jsconfig.json", "go.mod"}
+            poly_config_changed = any(
+                Path(r).name.lower() in _POLY_CONFIG_NAMES
+                for r in (*changed_files, *deleted_files)
+            )
+            reresolve_all_poly = bool(poly_config_changed or added_poly or deleted_poly)
+            poly_targets: list[str]
+            if reresolve_all_poly:
+                poly_targets = [r for r in all_rel_files if not r.endswith(".py")]
+            else:
+                poly_targets = changed_poly
+
+            if poly_targets:
                 poly_nodes, poly_edges = _index_polyglot_files(
-                    project_id, root, changed_poly, commit_sha=commit_sha
+                    project_id,
+                    root,
+                    all_rel_files,
+                    commit_sha=commit_sha,
+                    target_relpaths=poly_targets,
                 )
-                new_nodes.extend(poly_nodes)
-                new_edges.extend(poly_edges)
+                if reresolve_all_poly:
+                    changed_poly_set = set(changed_poly)
+                    # Always insert nodes/edges for changed poly files; for unchanged poly files
+                    # only refresh their import/test/reference edges.
+                    new_nodes.extend(n for n in poly_nodes if n.path in changed_poly_set)
+                    new_edges.extend(
+                        e for e in poly_edges
+                        if (e.source_file in changed_poly_set) or e.kind in {"imports", "tests", "references"}
+                    )
+                else:
+                    new_nodes.extend(poly_nodes)
+                    new_edges.extend(poly_edges)
 
             with _connect(self.db_path) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    if reresolve_all_py:
+                        conn.execute(
+                            "DELETE FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','tests') "
+                            "AND source_file LIKE '%.py'",
+                            (project_id,),
+                        )
+                    if reresolve_all_poly:
+                        conn.execute(
+                            "DELETE FROM ws_code_edges WHERE project_id=? AND kind IN ('imports','tests','references') "
+                            "AND (source_file IS NULL OR source_file NOT LIKE '%.py')",
+                            (project_id,),
+                        )
                     for rel in stale_paths:
                         old_nids = [
                             str(r["node_id"])
@@ -953,8 +1137,9 @@ class CodeGraphStore:
                 conn.execute("ROLLBACK")
                 raise
 
+        poly_files_parsed = sum(1 for n in poly_nodes if n.kind == "file")
         return {
-            "files_parsed": len(parsed),
+            "files_parsed": len(parsed) + poly_files_parsed,
             "files_skipped": skipped,
             "files_unchanged": 0,
             "files_deleted": 0,
@@ -967,7 +1152,7 @@ class CodeGraphStore:
         with _connect(self.db_path) as conn:
             node_rows = conn.execute(
                 "SELECT node_id, kind, path, name FROM ws_code_nodes "
-                "WHERE project_id=? AND kind IN ('file', 'module', 'class')",
+                "WHERE project_id=? AND kind IN ('file', 'module', 'class', 'struct', 'interface', 'trait', 'enum', 'table', 'function')",
                 (project_id,),
             ).fetchall()
 
@@ -1001,7 +1186,9 @@ class CodeGraphStore:
                     sub_m = ".".join(mparts[i:])
                     if len(sub_m) >= 5 and "." in sub_m:
                         mod_index.setdefault(sub_m, []).append(nid)
-            elif kind == "class" and len(name_l) >= 4:
+            elif kind in {"class", "struct", "interface", "trait", "enum", "table"} and len(name_l) >= 4:
+                class_index.setdefault(name_l, []).append(nid)
+            elif kind == "function" and len(name_l) >= 5:
                 class_index.setdefault(name_l, []).append(nid)
 
         _PATH_TOK_RE = re.compile(r"(?:\./)?[a-z0-9_./-]+\.[a-z0-9_]+")

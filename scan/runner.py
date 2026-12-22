@@ -33,8 +33,14 @@ _SECRET_RE = re.compile(
     r"|\bxox[baprs]-[A-Za-z0-9-]+\b"
     r"|\bA[KS]IA[0-9A-Z]{16}\b"
     r"|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b"
+    r"|\bAIza[0-9A-Za-z_-]{33,40}\b"
+    r"|\b(?:[psr]k)_(?:live|test)_[0-9A-Za-z]{16,}\b"
+    r"|\bSG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b"
+    r"|\bhf_[0-9A-Za-z]{20,}\b"
+    r"|\bnpm_[0-9A-Za-z]{20,}\b"
+    r"|\bpypi-[0-9A-Za-z_-]{20,}\b"
     r"|\bsk-[A-Za-z0-9_-]{16,}\b"
-    r"|\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:@/]+:[^\s@/]+@"
+    r"|\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s@/:]*:[^\s/]+@"
     r")"
 )
 

@@ -25,6 +25,7 @@ import secrets
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -44,6 +45,60 @@ MCP_SERVER_VERSION = "0.1.0"
 _AUTH_CODE_TTL_SEC = 300.0
 _ACCESS_TOKEN_TTL_SEC = 3600.0
 _MAX_STORE_ENTRIES = 4096
+_DEFAULT_RATE_LIMIT_PER_MIN = 120
+_RATE_WINDOW_SEC = 60.0
+_CSRF_COOKIE_NAME = "mm_oauth_csrf"
+
+_PATH_TOOLS: frozenset[str] = frozenset({
+    "get_context",
+    "impact",
+    "verify_project",
+    "init_project",
+    "update_project",
+    "project_status",
+    "project_pending",
+})
+_CLOUD_BLOCKED_FS_TOOLS: frozenset[str] = frozenset({
+    "impact",
+    "verify_project",
+    "init_project",
+    "update_project",
+    "project_status",
+    "project_pending",
+})
+
+
+class _SlidingWindowLimiter:
+    """Lightweight thread-safe IP-keyed sliding-window rate limiter."""
+
+    def __init__(self, limit_per_minute: int, window_sec: float = _RATE_WINDOW_SEC) -> None:
+        self.limit = limit_per_minute
+        self.window_sec = window_sec
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def allow(self, key: str) -> tuple[bool, int]:
+        if self.limit <= 0:
+            return True, 0
+        now = time.monotonic()
+        cutoff = now - self.window_sec
+        with self._lock:
+            dq = self._buckets.get(key)
+            if dq is None:
+                dq = deque()
+                self._buckets[key] = dq
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= self.limit:
+                retry_after = max(1, int(self.window_sec - (now - dq[0])) + 1)
+                return False, retry_after
+            dq.append(now)
+            # Bounded memory cleanup if many distinct keys seen
+            if len(self._buckets) > _MAX_STORE_ENTRIES:
+                stale = [k for k, v in self._buckets.items() if not v or v[-1] <= cutoff]
+                for k in stale:
+                    self._buckets.pop(k, None)
+        return True, 0
 
 
 @dataclass
@@ -53,6 +108,7 @@ class _OAuthState:
     auth_codes: dict[str, dict[str, Any]] = field(default_factory=dict)
     access_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    csrf_secret: bytes = field(default_factory=lambda: secrets.token_bytes(32))
 
     def _prune_unlocked(self, now: float) -> None:
         expired_codes = [k for k, v in self.auth_codes.items() if v["expires_at"] <= now]
@@ -72,10 +128,15 @@ class _OAuthState:
 
 
 def _request_origin(request: Request) -> str:
-    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
-    if proto and host:
-        return f"{proto}://{host}".rstrip("/")
+    public_url = (os.environ.get("MEMORYMESH_PUBLIC_URL") or "").strip().rstrip("/")
+    if public_url:
+        return public_url
+    trust_proxy = bool(os.environ.get("VERCEL")) or os.environ.get("MEMORYMESH_TRUST_PROXY") == "1"
+    if trust_proxy:
+        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+        host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        if proto and host:
+            return f"{proto}://{host}".rstrip("/")
     return str(request.base_url).rstrip("/")
 
 
@@ -96,6 +157,56 @@ def _is_valid_redirect_uri(uri: Any) -> bool:
         return False
     parsed = urlparse(uri.strip())
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _is_loopback_redirect_uri(uri: str) -> bool:
+    parsed = urlparse(uri.strip())
+    host = (parsed.hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
+def _is_global_home_ws(ws: Any) -> bool:
+    try:
+        return Path(ws.root).resolve() == Path.home().resolve()
+    except Exception:
+        return False
+
+
+def _validate_tool_path(
+    raw_path: Any,
+    *,
+    db_path: str | Path | None = None,
+    is_auth_required: bool = False,
+) -> Path | None:
+    """Enforce MEMORYMESH_ALLOWED_ROOT / workspace root confinement on path-taking MCP tools."""
+    if raw_path is None or (isinstance(raw_path, str) and not raw_path.strip()):
+        target: Path | None = None
+    else:
+        target = Path(str(raw_path)).expanduser().resolve()
+
+    allowed_base: Path | None = None
+    if os.environ.get("MEMORYMESH_ALLOWED_ROOT"):
+        allowed_base = Path(os.environ["MEMORYMESH_ALLOWED_ROOT"]).expanduser().resolve()
+    else:
+        try:
+            from memorymesh.workspace import find_workspace
+
+            ws = find_workspace()
+        except Exception:
+            ws = None
+        if ws is not None and (is_auth_required or not _is_global_home_ws(ws)):
+            allowed_base = ws.root.resolve()
+        elif is_auth_required and db_path is not None and str(db_path) != ":memory:":
+            allowed_base = Path(db_path).resolve().parent
+
+    if allowed_base is not None and target is not None:
+        try:
+            target.relative_to(allowed_base)
+        except ValueError as exc:
+            raise PermissionError(
+                "Project path must be inside the configured workspace root"
+            ) from exc
+    return target
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +498,8 @@ _WRITE_TOOLS: frozenset[str] = frozenset({
     "resolve_dispute",
     "promote_predicate",
     "register_alias",
+    "init_project",
+    "update_project",
 })
 
 
@@ -396,10 +509,25 @@ def _dispatch_tool(
     args: dict[str, Any],
     *,
     agent_id: str,
+    cloud_mode: bool = False,
+    db_path: str | Path | None = None,
+    is_auth_required: bool = False,
 ) -> Any:
     from memorymesh.capture.scrub import scrub_secrets
     from memorymesh.scan.injection import detect_injections
     from memorymesh.scan.runner import load_scrubber
+
+    if name in _PATH_TOOLS:
+        if cloud_mode and name in _CLOUD_BLOCKED_FS_TOOLS:
+            raise PermissionError(
+                f"Local filesystem tool '{name}' is not available in Cloud mode"
+            )
+        if not (cloud_mode and name == "get_context"):
+            _validate_tool_path(
+                args.get("path"),
+                db_path=db_path,
+                is_auth_required=is_auth_required,
+            )
 
     def _clean(text: str) -> str:
         return scrub_secrets(load_scrubber()(text))
@@ -589,34 +717,38 @@ def _dispatch_tool(
         )
 
     if name == "get_context":
-        try:
-            from memorymesh.context import build_context
-            from memorymesh.locate import locate
+        if not cloud_mode:
+            try:
+                from memorymesh.context import build_context
+                from memorymesh.locate import locate
 
-            loc = locate(path=args.get("path"), project_id=args.get("project"))
-            return build_context(
-                loc,
-                query=args.get("query"),
-                budget_tokens=int(args.get("budget_tokens", 2000)),
-                scope=str(args.get("scope") or "project"),
-            ).text
-        except Exception:
-            q = args.get("query")
-            facts = mm.store.list_facts(statuses=["ACTIVE"])
-            if q:
-                ql = str(q).lower()
-                facts = [
-                    f for f in facts
-                    if ql in str(f.get("entity_id", "")).lower()
-                    or ql in str(f.get("predicate", "")).lower()
-                    or ql in str(f.get("value", "")).lower()
-                ]
-            lines = ["# MemoryMesh Context"]
-            for f in facts[:25]:
-                lines.append(f"- **{f.get('entity_id')}.{f.get('predicate')}** = {f.get('value')}")
-            if len(lines) == 1:
-                lines.append("No active facts found.")
-            return "\n".join(lines)
+                loc = locate(path=args.get("path"), project_id=args.get("project"))
+                return build_context(
+                    loc,
+                    query=args.get("query"),
+                    budget_tokens=int(args.get("budget_tokens", 2000)),
+                    scope=str(args.get("scope") or "project"),
+                ).text
+            except PermissionError:
+                raise
+            except Exception:
+                pass
+        q = args.get("query")
+        facts = mm.store.list_facts(statuses=["ACTIVE"])
+        if q:
+            ql = str(q).lower()
+            facts = [
+                f for f in facts
+                if ql in str(f.get("entity_id", "")).lower()
+                or ql in str(f.get("predicate", "")).lower()
+                or ql in str(f.get("value", "")).lower()
+            ]
+        lines = ["# MemoryMesh Context"]
+        for f in facts[:25]:
+            lines.append(f"- **{f.get('entity_id')}.{f.get('predicate')}** = {f.get('value')}")
+        if len(lines) == 1:
+            lines.append("No active facts found.")
+        return "\n".join(lines)
 
     if name == "impact":
         import dataclasses
@@ -705,11 +837,49 @@ def build_mcp_http_router(
 ) -> APIRouter:
     """Build a FastAPI router exposing OAuth 2.0 discovery/PKCE/DCR and Streamable HTTP `/mcp`."""
     state = _OAuthState()
+    try:
+        rate_limit_rpm = int(os.environ.get("MEMORYMESH_MCP_RATE_LIMIT", str(_DEFAULT_RATE_LIMIT_PER_MIN)))
+    except ValueError:
+        rate_limit_rpm = _DEFAULT_RATE_LIMIT_PER_MIN
+    limiter = _SlidingWindowLimiter(rate_limit_rpm)
     is_auth_required = (
         auth_required if auth_required is not None else (auth_guard is not None or user_resolver is not None)
     )
     resolved_default_profile = (default_profile or os.environ.get("MEMORYMESH_MCP_PROFILE", "full")).strip().lower()
     router = APIRouter(tags=["mcp-http"])
+
+    def _client_ip(request: Request) -> str:
+        trust_proxy = bool(os.environ.get("VERCEL")) or os.environ.get("MEMORYMESH_TRUST_PROXY") == "1"
+        if trust_proxy:
+            fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+            if fwd:
+                return fwd
+        if request.client and request.client.host:
+            return request.client.host
+        return "unknown"
+
+    def _check_rate_limit(request: Request) -> JSONResponse | None:
+        allowed, retry_after = limiter.allow(_client_ip(request))
+        if not allowed:
+            return JSONResponse(
+                {"error": "rate_limit_exceeded", "error_description": "Too many requests"},
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        return None
+
+    def _sign_csrf(nonce: str) -> str:
+        sig = hmac.new(state.csrf_secret, nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{nonce}.{sig}"
+
+    def _verify_csrf(form_token: str, cookie_nonce: str) -> bool:
+        if not form_token or not cookie_nonce or "." not in form_token:
+            return False
+        nonce, _sig = form_token.split(".", 1)
+        if not hmac.compare_digest(nonce, cookie_nonce):
+            return False
+        expected = _sign_csrf(nonce)
+        return hmac.compare_digest(form_token, expected)
 
     def _www_authenticate(request: Request) -> dict[str, str]:
         origin = _request_origin(request)
@@ -730,7 +900,10 @@ def build_mcp_http_router(
                     state._prune_unlocked(now)
                     rec = state.access_tokens.get(tok)
                     if rec is not None and rec["expires_at"] > now:
-                        return dict(rec["identity"])
+                        ident = dict(rec["identity"])
+                        ident["scope"] = str(rec.get("scope") or "")
+                        ident["via"] = "oauth"
+                        return ident
                 raise HTTPException(
                     status_code=401,
                     detail="Invalid or expired OAuth access token",
@@ -806,6 +979,9 @@ def build_mcp_http_router(
 
     @router.post("/oauth/register")
     async def oauth_register(request: Request) -> JSONResponse:
+        limited = _check_rate_limit(request)
+        if limited is not None:
+            return limited
         try:
             body = await request.json()
         except Exception:
@@ -818,6 +994,15 @@ def build_mcp_http_router(
                 {"error": "invalid_redirect_uri", "error_description": "redirect_uris must be a non-empty list of http/https URLs"},
                 status_code=400,
             )
+        if not is_auth_required and os.environ.get("MEMORYMESH_OAUTH_ALLOW_REMOTE_REDIRECT") != "1":
+            if not all(_is_loopback_redirect_uri(u) for u in redirect_uris):
+                return JSONResponse(
+                    {
+                        "error": "invalid_redirect_uri",
+                        "error_description": "Local mode restricts redirect_uris to loopback hosts (set MEMORYMESH_OAUTH_ALLOW_REMOTE_REDIRECT=1 to allow remote URIs)",
+                    },
+                    status_code=400,
+                )
         client_name = str(body.get("client_name") or "MCP Client")[:128]
         client_id = f"mm_client_{secrets.token_urlsafe(16)}"
         now = time.monotonic()
@@ -860,6 +1045,9 @@ def build_mcp_http_router(
         scope: str = "mcp:read mcp:write",
         state_param: str = "",
     ) -> Response:
+        limited = _check_rate_limit(request)
+        if limited is not None:
+            return limited
         # Support standard `state` query param directly
         oauth_state = request.query_params.get("state", state_param)
         if response_type != "code":
@@ -871,6 +1059,8 @@ def build_mcp_http_router(
         if client is None or redirect_uri not in client["redirect_uris"]:
             return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id or unregistered redirect_uri"}, status_code=400)
 
+        csrf_nonce = secrets.token_urlsafe(24)
+        csrf_token = _sign_csrf(csrf_nonce)
         token_field = (
             "<label style='display:block;margin-top:1rem;font-size:0.875rem'>"
             "MemoryMesh Access Token"
@@ -896,12 +1086,21 @@ def build_mcp_http_router(
             f"<input type='hidden' name='code_challenge_method' value='{esc(code_challenge_method)}'/>"
             f"<input type='hidden' name='scope' value='{esc(scope)}'/>"
             f"<input type='hidden' name='state' value='{esc(oauth_state)}'/>"
+            f"<input type='hidden' name='csrf_token' value='{esc(csrf_token)}'/>"
             f"{token_field}"
             "<button type='submit' style='margin-top:1.25rem;width:100%;padding:0.6rem;background:#0f172a;"
             "color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer'>Authorize</button>"
             "</form></body></html>"
         )
-        return HTMLResponse(page)
+        resp = HTMLResponse(page)
+        resp.set_cookie(
+            key=_CSRF_COOKIE_NAME,
+            value=csrf_nonce,
+            httponly=True,
+            samesite="lax",
+            max_age=int(_AUTH_CODE_TTL_SEC),
+        )
+        return resp
 
     async def _parse_body_params(request: Request) -> dict[str, Any]:
         ctype = (request.headers.get("content-type") or "").lower()
@@ -922,6 +1121,9 @@ def build_mcp_http_router(
 
     @router.post("/oauth/authorize")
     async def oauth_authorize_post(request: Request) -> Response:
+        limited = _check_rate_limit(request)
+        if limited is not None:
+            return limited
         try:
             params = await _parse_body_params(request)
         except Exception:
@@ -943,6 +1145,24 @@ def build_mcp_http_router(
             return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id or unregistered redirect_uri"}, status_code=400)
 
         auth_header = request.headers.get("authorization")
+        # Require CSRF token validation on browser form submissions (or whenever a CSRF token/cookie is present).
+        csrf_form = str(params.get("csrf_token") or "")
+        csrf_cookie = str(request.cookies.get(_CSRF_COOKIE_NAME) or "")
+        is_form_submission = (not auth_header) and (
+            bool(params.get("token"))
+            or bool(csrf_form)
+            or bool(csrf_cookie)
+            or not is_auth_required
+        )
+        if is_form_submission and not _verify_csrf(csrf_form, csrf_cookie):
+            if is_auth_required and not params.get("token") and not csrf_form:
+                pass  # Unauthenticated non-form request; let _authenticate_raw_header return 401
+            else:
+                return JSONResponse(
+                    {"error": "invalid_request", "error_description": "Missing or invalid CSRF token"},
+                    status_code=403,
+                )
+
         if not auth_header and params.get("token"):
             auth_header = f"Bearer {str(params['token']).strip()}"
         identity = _authenticate_raw_header(auth_header, request.headers.get("x-agent-id"), request)
@@ -973,6 +1193,9 @@ def build_mcp_http_router(
 
     @router.post("/oauth/token")
     async def oauth_token(request: Request) -> JSONResponse:
+        limited = _check_rate_limit(request)
+        if limited is not None:
+            return limited
         try:
             params = await _parse_body_params(request)
         except Exception:
@@ -997,10 +1220,17 @@ def build_mcp_http_router(
         if rec is None or rec["expires_at"] <= now:
             return JSONResponse({"error": "invalid_grant", "error_description": "Invalid, expired, or reused authorization code"}, status_code=400)
 
-        if client_id and rec["client_id"] != client_id:
+        with state.lock:
+            client_rec = state.clients.get(rec["client_id"])
+        auth_method = (client_rec or {}).get("token_endpoint_auth_method", "none")
+        if auth_method == "none":
+            if not client_id or rec["client_id"] != client_id:
+                return JSONResponse({"error": "invalid_grant", "error_description": "client_id required and must match authorization request"}, status_code=400)
+        elif client_id and rec["client_id"] != client_id:
             return JSONResponse({"error": "invalid_grant", "error_description": "client_id mismatch"}, status_code=400)
-        if redirect_uri and rec["redirect_uri"] != redirect_uri:
-            return JSONResponse({"error": "invalid_grant", "error_description": "redirect_uri mismatch"}, status_code=400)
+
+        if rec["redirect_uri"] and rec["redirect_uri"] != redirect_uri:
+            return JSONResponse({"error": "invalid_grant", "error_description": "redirect_uri required and must match authorization request"}, status_code=400)
 
         try:
             expected_challenge = _compute_s256_challenge(code_verifier)
@@ -1065,6 +1295,9 @@ def build_mcp_http_router(
 
     @router.post("/mcp")
     async def mcp_post(request: Request) -> Response:
+        limited = _check_rate_limit(request)
+        if limited is not None:
+            return limited
         identity = _authenticate_raw_header(
             request.headers.get("authorization"),
             request.headers.get("x-agent-id"),
@@ -1129,6 +1362,16 @@ def build_mcp_http_router(
                 return _jsonrpc_error(req_id, -32602, "Missing tool name")
 
             is_write = tool_name in _WRITE_TOOLS
+            if is_write and identity.get("via") == "oauth":
+                scopes = set(str(identity.get("scope") or "").split())
+                if "mcp:write" not in scopes:
+                    return _jsonrpc_error(
+                        req_id,
+                        -32003,
+                        "Insufficient OAuth scope: mcp:write required",
+                        status_code=403,
+                    )
+
             target_mm: MemoryMesh | None = None
             owns_mm = False
             if mesh_resolver is not None:
@@ -1149,6 +1392,9 @@ def build_mcp_http_router(
                     tool_name,
                     tool_args,
                     agent_id=str(identity.get("agent_id") or identity.get("id") or "mcp-http"),
+                    cloud_mode=(mesh_resolver is not None),
+                    db_path=db_path,
+                    is_auth_required=is_auth_required,
                 )
                 if is_write and on_write is not None:
                     on_write(target_mm, identity, before_seq)

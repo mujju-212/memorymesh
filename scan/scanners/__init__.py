@@ -19,8 +19,20 @@ from memorymesh.scan.scanners.requirements import (
 
 SOURCE_CLASS = "VERIFIED_TOOL"
 
+from pathlib import PurePosixPath
+
+_EXCLUDED_DIRS = {"node_modules", "tests", "fixtures", "docs", "examples"}
+
+
+def _is_pyproject(relpath: str) -> bool:
+    p = PurePosixPath(relpath.replace("\\", "/"))
+    if p.name != "pyproject.toml" or len(p.parts) > 4:
+        return False
+    return not any(part.lower() in _EXCLUDED_DIRS for part in p.parts[:-1])
+
+
 SCANNERS: tuple[Scanner, ...] = (
-    Scanner("pyproject", "2", SOURCE_CLASS, lambda rp: rp == "pyproject.toml" or (rp.count("/") == 1 and rp.endswith("/pyproject.toml")), scan_pyproject),
+    Scanner("pyproject", "2", SOURCE_CLASS, _is_pyproject, scan_pyproject),
     Scanner("requirements", "3", SOURCE_CLASS, is_requirements_file, scan_requirements),
     Scanner("python_version", "2", SOURCE_CLASS, is_python_version_file, scan_python_version),
     Scanner("dockerfile", "3", SOURCE_CLASS, is_dockerfile, scan_dockerfile),

@@ -26,6 +26,7 @@ jobs:
           BASE_REF: origin/${{ github.base_ref }}
         run: |
           if [ ! -f .memorymesh/memory.db ]; then
+            echo "::warning::MemoryMesh database .memorymesh/memory.db is missing; skipping verify-diff."
             echo "### MemoryMesh Verify Diff" >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "Skipped: \`.memorymesh/memory.db\` is not present in this repository." >> "$GITHUB_STEP_SUMMARY"

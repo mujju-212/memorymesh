@@ -13,6 +13,13 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         "[REDACTED_PRIVATE_KEY]",
     ),
+    # Truncated PEM private key blocks without an END footer
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\r\n]+[A-Za-z0-9+/=_-]+)*",
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
     # JWTs
     (
         re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b"),
@@ -35,15 +42,16 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1[REDACTED]",
     ),
     # Connection strings: scheme://user:pass@host -> scheme://[REDACTED]@host
+    # Allow empty username (redis://:pass@host) and '@' in password (mongodb+srv://user:p@ss@host).
     # Require ':pass' so passwordless URLs like ssh://git@github.com/org/repo.git are preserved.
     (
-        re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s@/:]+:[^\s@/]+@"),
+        re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s@/:]*:[^\s/]+@"),
         r"\1[REDACTED]@",
     ),
     (re.compile(r"(?i)\b(authorization\s*:\s*basic\s+)[A-Za-z0-9+/=-]{8,}"), r"\1[REDACTED_TOKEN]"),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._+/=-]{8,}"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"\b(?:pk|rk)_live_[0-9A-Za-z]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{33,40}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:[psr]k)_(?:live|test)_[0-9A-Za-z]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bSG\.[0-9A-Za-z_-]{16,}\.[0-9A-Za-z_-]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bhf_[0-9A-Za-z]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bnpm_[0-9A-Za-z]{20,}\b"), "[REDACTED_API_KEY]"),

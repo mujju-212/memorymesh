@@ -365,7 +365,7 @@ def extract_rust_targets(rel: str, content: str, rel_set: set[str]) -> list[str]
 def is_polyglot_test_file(rel: str, lang: str) -> bool:
     low = rel.lower()
     fname = Path(low).name
-    if lang in {"typescript", "javascript"}:
+    if lang in {"typescript", "tsx", "javascript", "jsx"}:
         return (
             ".test." in fname
             or ".spec." in fname
@@ -524,7 +524,8 @@ _REGEX_SYMBOL_PATTERNS: dict[str, list[tuple[re.Pattern[str], str]]] = {
     "javascript": [
         (re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.M), "class"),
         (re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", re.M), "function"),
-        (re.compile(r"^\s*(?:export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>", re.M), "function"),
+        (re.compile(r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>", re.M), "function"),
+        (re.compile(r"^\s{2,8}(?:static\s+)?(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{", re.M), "method"),
     ],
     "typescript": [
         (re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.M), "class"),
@@ -532,12 +533,13 @@ _REGEX_SYMBOL_PATTERNS: dict[str, list[tuple[re.Pattern[str], str]]] = {
         (re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*[=<]", re.M), "type"),
         (re.compile(r"^\s*(?:export\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.M), "enum"),
         (re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*[<(]", re.M), "function"),
-        (re.compile(r"^\s*(?:export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>", re.M), "function"),
+        (re.compile(r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?(?:<[^>]+>\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=]+)?\s*=>", re.M), "function"),
+        (re.compile(r"^\s{2,8}(?:(?:public|private|protected|static|readonly|override|abstract)\s+)*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*<[^>]+>)?\s*\([^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{", re.M), "method"),
     ],
     "go": [
-        (re.compile(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+struct\b", re.M), "struct"),
-        (re.compile(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+interface\b", re.M), "interface"),
-        (re.compile(r"^\s*func\s+\([^)]+\)\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M), "method"),
+        (re.compile(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]+\])?\s+struct\b", re.M), "struct"),
+        (re.compile(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]+\])?\s+interface\b", re.M), "interface"),
+        (re.compile(r"^\s*func\s+\([^)]+\)\s*([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]", re.M), "method"),
         (re.compile(r"^\s*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]", re.M), "function"),
     ],
     "rust": [
@@ -590,6 +592,15 @@ _REGEX_SYMBOL_PATTERNS: dict[str, list[tuple[re.Pattern[str], str]]] = {
     "bash": [
         (re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)", re.M), "function"),
     ],
+    "sql": [
+        (
+            re.compile(
+                r"""CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+)?(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_.]*)[`"']?""",
+                re.I | re.M,
+            ),
+            "table",
+        ),
+    ],
 }
 
 _REGEX_IMPORT_PATTERNS: dict[str, list[re.Pattern[str]]] = {
@@ -616,6 +627,7 @@ _REGEX_IMPORT_PATTERNS: dict[str, list[re.Pattern[str]]] = {
 }
 
 _C_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "return", "sizeof", "else"})
+_JS_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "constructor", "return", "else", "try", "do", "new"})
 
 
 def parse_polyglot_file(relpath: str, content: str):
@@ -635,7 +647,10 @@ def parse_polyglot_file(relpath: str, content: str):
     if ast_parsed is not None:
         return ast_parsed
 
-    lang = detect_language(relpath) or "unknown"
+    lang = detect_language(relpath)
+    if lang is None and Path(relpath).suffix.lower() == ".sql":
+        lang = "sql"
+    lang = lang or "unknown"
     pattern_lang = {
         "tsx": "typescript",
         "jsx": "javascript",
@@ -646,7 +661,11 @@ def parse_polyglot_file(relpath: str, content: str):
     for pat, kind in _REGEX_SYMBOL_PATTERNS.get(pattern_lang, ()):
         for m in pat.finditer(content):
             name = m.group(1).strip()
-            if not name or (pattern_lang in {"c", "cpp", "java"} and name in _C_KEYWORDS):
+            if not name:
+                continue
+            if pattern_lang in {"c", "cpp", "java"} and name in _C_KEYWORDS:
+                continue
+            if pattern_lang in {"javascript", "typescript"} and name in _JS_KEYWORDS:
                 continue
             line_no = _match_line(content, m)
             key = (name, kind, line_no)

@@ -52,14 +52,21 @@ _KEY_NPM_PACKAGES = {
     "clsx",
     "sass",
     "three",
+    "pg",
+    "ioredis",
+    "redis",
+    "stripe",
+    "bullmq",
 }
+
+_EXCLUDED_DIRS = {"node_modules", "tests", "fixtures", "docs", "examples"}
 
 
 def is_package_json(relpath: str) -> bool:
-    p = PurePosixPath(relpath)
-    if "node_modules" in p.parts:
+    p = PurePosixPath(relpath.replace("\\", "/"))
+    if p.name != "package.json" or len(p.parts) > 4:
         return False
-    return p.name == "package.json" and len(p.parts) <= 3
+    return not any(part.lower() in _EXCLUDED_DIRS for part in p.parts[:-1])
 
 
 def scan_package_json(text: str, ctx: ScanCtx) -> list[Finding]:

@@ -26,10 +26,15 @@ _DEP_TABLES: tuple[tuple[str, str], ...] = (
 )
 
 
+_EXCLUDED_DIRS = {"node_modules", "tests", "fixtures", "docs", "examples"}
+
+
 def is_cargo_toml(relpath: str) -> bool:
-    """Match root `Cargo.toml` or monorepo `<subdir>/Cargo.toml` up to depth 3."""
+    """Match root `Cargo.toml` or monorepo `<subdir>/Cargo.toml` up to depth 4."""
     p = PurePosixPath(relpath.replace("\\", "/"))
-    return p.name == "Cargo.toml" and len(p.parts) <= 3
+    if p.name != "Cargo.toml" or len(p.parts) > 3:
+        return False
+    return not any(part.lower() in _EXCLUDED_DIRS for part in p.parts[:-1])
 
 
 def _format_dep_spec(spec: Any) -> str | None:

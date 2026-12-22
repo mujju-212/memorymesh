@@ -9,35 +9,62 @@ import yaml
 from memorymesh.scan.model import MAX_QUOTE, Finding, Out, ScanCtx, ScanError, first_quote, locate
 
 
+_EXCLUDED_DIRS = {"node_modules", "tests", "test", "fixtures", "docs", "doc", "examples"}
+_ARG_DEFAULT_RE = re.compile(r"(?i)^ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.+)$")
+_ARG_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
 def is_dockerfile(relpath: str) -> bool:
-    p = PurePosixPath(relpath)
+    p = PurePosixPath(relpath.replace("\\", "/"))
     name = p.name
     named = name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
     if not named:
         return False
     parents_low = [part.lower() for part in p.parts[:-1]]
-    if any(part in {"docs", "doc", "examples", "tests", "test"} for part in parents_low):
+    if any(part in _EXCLUDED_DIRS for part in parents_low):
+        return False
+    if name == "Dockerfile" and len(p.parts) >= 3 and parents_low[0] == "src":
         return False
     return (
-        len(p.parts) == 1
-        or len(p.parts) == 2
-        or (len(p.parts) >= 3 and any(part in ("docker", "deploy") for part in parents_low))
+        len(p.parts) <= 3
+        or any(part in ("docker", "deploy") for part in parents_low)
     )
+
+
+def _substitute_args(image: str, args: dict[str, str]) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        key = m.group(1) or m.group(3)
+        fallback = m.group(2)
+        if key in args:
+            return args[key]
+        if fallback is not None:
+            return fallback
+        return m.group(0)
+
+    return _ARG_REF_RE.sub(_repl, image)
 
 
 def scan_dockerfile(text: str, ctx: ScanCtx) -> list:
     subject = f"dockerfile:{ctx.relpath}"
     out: list[Finding] = []
     aliases: dict[str, str] = {}
+    arg_defaults: dict[str, str] = {}
     final = None
     for no, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
+        m_arg = _ARG_DEFAULT_RE.match(line)
+        if m_arg:
+            val = m_arg.group(2).strip().strip('"').strip("'")
+            if val:
+                arg_defaults[m_arg.group(1)] = val
+            continue
         m = re.match(r"(?i)^FROM\s+(.*)$", line)
         if m:
             toks = [t for t in m.group(1).split() if not t.startswith("--")]
             if not toks:
                 continue
-            image = aliases.get(toks[0].lower(), toks[0])
+            raw_img = _substitute_args(toks[0], arg_defaults)
+            image = aliases.get(raw_img.lower(), raw_img)
             if len(toks) >= 3 and toks[1].lower() == "as":
                 aliases[toks[2].lower()] = image
             final = (image, no, line)
@@ -58,8 +85,10 @@ _COMPOSE_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "c
 
 
 def is_compose(relpath: str) -> bool:
-    p = PurePosixPath(relpath)
-    return len(p.parts) <= 2 and p.name in _COMPOSE_FILES
+    p = PurePosixPath(relpath.replace("\\", "/"))
+    if p.name not in _COMPOSE_FILES or len(p.parts) > 4:
+        return False
+    return not any(part.lower() in _EXCLUDED_DIRS for part in p.parts[:-1])
 
 
 def _service_line(text: str, service: str) -> int:

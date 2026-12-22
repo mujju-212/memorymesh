@@ -814,6 +814,17 @@ def apply_claim_to_partition(
         claim.valid_from, claim.valid_from_explicit, c_star.valid_from, c_star.valid_from_inferred, eps_h
     )
     is_correction = claim.event_type == EventType.CORRECTION
+    is_state = claim.event_type == EventType.STATE
+    diff_sec = abs((claim.valid_from - c_star.valid_from).total_seconds())
+    distinct_independent = source_id != c_star.source_id or agent_id != c_star.agent_id
+    if (
+        is_state
+        and diff_sec <= eps_h * 3600.0
+        and delta == 0
+        and distinct_independent
+        and c_star.status in {FactStatus.ACTIVE, FactStatus.DISPUTED, FactStatus.SUSPECT}
+    ):
+        t_rel = "SAME"
 
     # Decide branch per PRD §7.4 R8
     if is_correction:

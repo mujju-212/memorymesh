@@ -16,10 +16,15 @@ _SUB_RE = re.compile(r"[^a-z0-9]+")
 _INDIRECT_RE = re.compile(r"\bindirect\b")
 
 
+_EXCLUDED_DIRS = {"node_modules", "tests", "fixtures", "docs", "examples"}
+
+
 def is_go_mod(relpath: str) -> bool:
-    """Match root `go.mod` or monorepo `<subdir>/go.mod` up to depth 3."""
+    """Match root `go.mod` or monorepo `<subdir>/go.mod` up to depth 4."""
     p = PurePosixPath(relpath.replace("\\", "/"))
-    return p.name == "go.mod" and len(p.parts) <= 3
+    if p.name != "go.mod" or len(p.parts) > 3:
+        return False
+    return not any(part.lower() in _EXCLUDED_DIRS for part in p.parts[:-1])
 
 
 def _split_comment(line: str) -> tuple[str, str]:

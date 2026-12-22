@@ -51,8 +51,8 @@ SCENARIOS: list[dict] = [
             {"role": "USER", "text": "Someone in slack said the limit is 5000 but that was never confirmed.", "occurred_at": "2026-11-16T00:00:00Z"},
         ],
         "queries": [
-            {"subject": "api-gateway", "predicate": "rate_limit", "context": {"env": "prod"}, "expect_any": ["2500"]},
-            {"subject": "api-gateway", "predicate": "rate_limit", "context": {"env": "staging"}, "expect_any": ["500"]},
+            {"subject": "api-gateway", "predicate": "rate_limit", "context": {"env": "prod"}, "expect_any": ["2500", "2500 req/min"]},
+            {"subject": "api-gateway", "predicate": "rate_limit", "context": {"env": "staging"}, "expect_any": ["500", "500 req/min"]},
         ],
     },
 ]

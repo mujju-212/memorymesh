@@ -22,9 +22,29 @@ _NEGATIVE_RULE_RE = re.compile(
     r"disallow(?:ed)?\s+(?:using\s+)?|forbid(?:den)?\s+(?:using\s+)?|"
     r"prohibit(?:ed)?\s+(?:using\s+)?|ban(?:ned)?\s+|"
     r"deprecated?\s+|avoid\s+(?:using\s+)?)"
-    r"\s*[`'\"]?([A-Za-z_][A-Za-z0-9_.]*(?:\(\))?|\b[A-Za-z_][A-Za-z0-9_.]*\()[`'\"]?",
+    r"\s*((?:[^\n;!?]|\.(?!\s|$))+)",
     re.IGNORECASE,
 )
+
+_SINGLE_TOK_RE = re.compile(
+    r"^[`'\"]?(@?[A-Za-z_][A-Za-z0-9_./-]*(?:\(\))?|\b[A-Za-z_][A-Za-z0-9_.]*\()[`'\"]?"
+)
+_CLAUSE_STOP_RE = re.compile(
+    r"\s+(?:in|for|because|since|unless|except|when|instead|outside|within|directly)\b",
+    re.IGNORECASE,
+)
+_LIST_SPLIT_RE = re.compile(r"\s+(?:or|and)\s+|,\s*(?:(?:or|and)\s+)?", re.IGNORECASE)
+_DOC_SUFFIXES = {".md", ".rst", ".txt"}
+
+
+def _is_doc_file(relpath: str) -> bool:
+    return Path(relpath).suffix.lower() in _DOC_SUFFIXES
+
+
+def _is_comment_line(line_text: str) -> bool:
+    stripped = line_text.lstrip()
+    return stripped.startswith(("#", "//", "/*", "*"))
+
 
 _TOKEN_STOPWORDS = {
     "a", "an", "the", "in", "on", "for", "to", "of", "with", "from", "this",
@@ -102,24 +122,34 @@ def parse_unified_diff(diff_text: str) -> list[DiffHunkFile]:
 
 
 def _extract_forbidden_tokens(text: str) -> list[str]:
-    """Extract forbidden code tokens/calls from a negative policy statement."""
+    """Extract forbidden code tokens/calls (including hyphenated, scoped, and conjunction lists)."""
     if not text:
         return []
     tokens: list[str] = []
     seen: set[str] = set()
     for match in _NEGATIVE_RULE_RE.finditer(text):
-        raw = match.group(1).strip().strip("`'\"")
-        if not raw:
-            continue
-        if raw.endswith("()"):
-            raw = raw[:-1]  # normalize eval() -> eval(
-        base = raw.rstrip("(").lower()
-        if len(base) < 2 or base in _TOKEN_STOPWORDS:
-            continue
-        key = raw.lower()
-        if key not in seen:
-            seen.add(key)
-            tokens.append(raw)
+        clause = _CLAUSE_STOP_RE.split(match.group(1), maxsplit=1)[0]
+        for part in _LIST_SPLIT_RE.split(clause):
+            part = part.strip().strip("`'\"")
+            if not part:
+                continue
+            tok_m = _SINGLE_TOK_RE.match(part)
+            if not tok_m:
+                continue
+            raw = tok_m.group(1).strip().strip("`'\"")
+            if not raw:
+                continue
+            if raw.endswith("()"):
+                raw = raw[:-1]  # normalize eval() -> eval(
+            else:
+                raw = raw.rstrip(".-/")
+            base = raw.rstrip("(").lower()
+            if len(base) < 2 or base in _TOKEN_STOPWORDS:
+                continue
+            key = raw.lower()
+            if key not in seen:
+                seen.add(key)
+                tokens.append(raw)
     return tokens
 
 
@@ -128,7 +158,7 @@ def _compile_token_pattern(token: str) -> re.Pattern[str]:
     if token.endswith("("):
         stem = token[:-1]
         return re.compile(rf"(?<!\w){re.escape(stem)}\s*\(")
-    return re.compile(rf"(?<!\w){re.escape(token)}(?!\w)")
+    return re.compile(rf"(?<![\w@-]){re.escape(token)}(?![\w-])")
 
 
 def _predicate_clean(predicate: Any) -> str:
@@ -348,7 +378,11 @@ def verify_diff(
             compiled_rules.append((fact, tok, _compile_token_pattern(tok), quote_str))
 
     for hf in hunk_files:
+        if _is_doc_file(hf.path):
+            continue
         for line_no, line_text in hf.added_lines:
+            if _is_comment_line(line_text):
+                continue
             for fact, tok, pat, quote_str in compiled_rules:
                 if pat.search(line_text):
                     fid = str(fact.get("fact_id") or "")
@@ -413,6 +447,10 @@ def verify_diff(
                     matched_line = lno
                     matched_text = ltxt
                     break
+            issue_kind = str(issue.get("kind") or "DRAFT_CONTRADICTION")
+            if issue_kind == "DRAFT_NEGATION_CLASH":
+                if (matched_file and _is_doc_file(matched_file)) or _is_comment_line(matched_text):
+                    continue
             fid = str(issue.get("active_fact_id") or issue.get("fact_id") or "")
             wkey = (matched_file, matched_line, fid)
             if wkey in seen_warnings:
@@ -420,7 +458,7 @@ def verify_diff(
             seen_warnings.add(wkey)
             warnings.append(
                 {
-                    "kind": str(issue.get("kind") or "DRAFT_CONTRADICTION"),
+                    "kind": issue_kind,
                     "file": matched_file,
                     "line_no": matched_line,
                     "line_text": matched_text,

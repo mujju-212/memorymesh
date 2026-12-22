@@ -67,6 +67,139 @@ def is_fact_expired(fact: dict[str, Any], now: datetime | None = None) -> bool:
     return parsed <= ref
 
 
+_QUERY_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "what", "does", "do", "is", "are", "the", "for", "in", "on", "to",
+        "of", "a", "an", "use", "using", "about", "its", "our", "my", "we",
+        "me", "all", "show", "which", "how",
+    }
+)
+
+
+def _stem_token(tok: str) -> str:
+    """Lightweight deterministic stemmer for natural-language recall queries."""
+    if len(tok) > 5 and tok.endswith("ing"):
+        return tok[:-3]
+    if len(tok) > 4 and tok.endswith("ed"):
+        return tok[:-2]
+    if len(tok) > 4 and tok.endswith("es"):
+        return tok[:-2]
+    if len(tok) > 3 and tok.endswith("s") and not tok.endswith("ss"):
+        return tok[:-1]
+    return tok
+
+
+def _replay_partition_known_at(
+    store: MemoryStore,
+    cfg: PolicyConfig,
+    known_at: datetime | str,
+    entity_id: str | None,
+    predicate: str | None,
+) -> dict[str, Any]:
+    """Fast partition-scoped bi-temporal replay using claim_partitions index."""
+    from memorymesh.core.events import (
+        ClaimPayload,
+        ResolutionPayload,
+        RetractionPayload,
+        TombstonePayload,
+        VerdictPayload,
+    )
+    from memorymesh.core.replay import _run_gates_and_partitions
+    from memorymesh.core.trust import TrustEngine
+
+    known_dt = ensure_utc(known_at)
+    known_iso = iso_utc(known_dt)
+    if entity_id is not None and predicate is not None:
+        cp_rows = store.conn.execute(
+            "SELECT claim_id FROM claim_partitions WHERE partition_key = ?",
+            (f"{entity_id}\x00{predicate}",),
+        ).fetchall()
+    elif entity_id is not None:
+        cp_rows = store.conn.execute(
+            "SELECT claim_id FROM claim_partitions WHERE partition_key LIKE ?",
+            (f"{entity_id}\x00%",),
+        ).fetchall()
+    else:
+        cp_rows = store.conn.execute(
+            "SELECT claim_id FROM claim_partitions WHERE partition_key LIKE ?",
+            (f"%\x00{predicate}",),
+        ).fetchall()
+
+    claim_ids = [r["claim_id"] for r in cp_rows]
+    claims: list[tuple[ClaimPayload, Any]] = []
+    episodes: dict[str, EpisodePayload] = {}
+    if claim_ids:
+        ev_map = store.get_events_by_ids(claim_ids)
+        ep_ids: list[str] = []
+        for ev in ev_map.values():
+            if ev.kind == EventKind.CLAIM and ev.recorded_at <= known_dt:
+                cl = ClaimPayload.model_validate(ev.payload)
+                claims.append((cl, ev))
+                ep_ids.append(cl.episode_id)
+        if ep_ids:
+            ep_map = store.get_events_by_ids(ep_ids)
+            for ev in ep_map.values():
+                if ev.kind == EventKind.EPISODE and ev.recorded_at <= known_dt:
+                    ep = EpisodePayload.model_validate(ev.payload)
+                    episodes[ep.episode_id] = ep
+
+    resolutions: list[ResolutionPayload] = []
+    retracted_episodes: set[str] = set()
+    retracted_claims: set[str] = set()
+    retracted_agents: set[str] = set()
+    tombstoned_episodes: set[str] = set()
+    verdicts: dict[tuple[str, str], VerdictPayload] = {}
+
+    if store.conn.execute(
+        "SELECT 1 FROM events WHERE kind IN ('RESOLUTION', 'RETRACTION', 'TOMBSTONE', 'VERDICT') AND recorded_at <= ? LIMIT 1",
+        (known_iso,),
+    ).fetchone():
+        meta_events = store.get_events(
+            known_at=known_dt,
+            kinds=[EventKind.RESOLUTION, EventKind.RETRACTION, EventKind.TOMBSTONE, EventKind.VERDICT],
+        )
+        for ev in meta_events:
+            if ev.kind == EventKind.RESOLUTION:
+                resolutions.append(ResolutionPayload.model_validate(ev.payload))
+            elif ev.kind == EventKind.RETRACTION:
+                ret = RetractionPayload.model_validate(ev.payload)
+                if ret.target_kind == "EPISODE":
+                    retracted_episodes.add(ret.target_id)
+                elif ret.target_kind == "CLAIM":
+                    retracted_claims.add(ret.target_id)
+                elif ret.target_kind == "AGENT":
+                    retracted_agents.add(ret.target_id)
+            elif ev.kind == EventKind.TOMBSTONE:
+                tomb = TombstonePayload.model_validate(ev.payload)
+                tombstoned_episodes.add(tomb.episode_id)
+            elif ev.kind == EventKind.VERDICT:
+                v = VerdictPayload.model_validate(ev.payload)
+                verdicts[(v.new_claim_id, v.candidate_claim_id)] = v
+
+    facts_by_id, edges, decisions, review_queue, _ = _run_gates_and_partitions(
+        store=store,
+        cfg=cfg,
+        claims=claims,
+        episodes=episodes,
+        resolutions=resolutions,
+        retracted_episodes=retracted_episodes,
+        retracted_claims=retracted_claims,
+        retracted_agents=retracted_agents,
+        tombstoned_episodes=tombstoned_episodes,
+        verdicts=verdicts,
+        trust_engine=TrustEngine(cfg),
+        entity_resolver=EntityResolver(cfg.aliases),
+        predicate_registry=PredicateRegistry(cfg.predicates),
+    )
+    return {
+        "facts": facts_by_id,
+        "edges": edges,
+        "decisions": decisions,
+        "review_queue": review_queue,
+        "tombstoned_episodes": tombstoned_episodes,
+    }
+
+
 def _build_derived_view(
     store: MemoryStore,
     cfg: PolicyConfig,
@@ -77,7 +210,13 @@ def _build_derived_view(
 ) -> dict[str, Any]:
     """Use persisted state when known_at is None, or non-destructive replay prefix when known_at is set."""
     if known_at is not None:
-        replayed = replay_store(store, cfg, known_at=known_at, persist=False)
+        if intent != "impact" and (entity_id is not None or predicate is not None) and hasattr(store, "conn"):
+            try:
+                replayed = _replay_partition_known_at(store, cfg, known_at, entity_id, predicate)
+            except Exception:
+                replayed = replay_store(store, cfg, known_at=known_at, persist=False)
+        else:
+            replayed = replay_store(store, cfg, known_at=known_at, persist=False)
         facts: list[dict[str, Any]] = []
         for f in replayed["facts"].values():
             facts.append(
@@ -313,10 +452,14 @@ def execute_recall(
 
     # Filter facts by subject / predicate / keyword query
     matched: list[dict[str, Any]] = []
-    q_tokens = re.findall(r"[a-z0-9_]+(?:[.-][a-z0-9_]+)*", (query or "").lower())
-    query_has_no_tokens = bool(query is not None and query.strip() and not q_tokens)
+    raw_q_tokens = re.findall(r"[a-z0-9_]+(?:[.-][a-z0-9_]+)*", (query or "").lower())
+    filtered_q_tokens = [t for t in raw_q_tokens if t not in _QUERY_STOPWORDS]
+    q_tokens = filtered_q_tokens if filtered_q_tokens else raw_q_tokens
+    q_stems = [_stem_token(t) for t in q_tokens]
+    fts_query_text = " ".join(q_tokens)
+    query_has_no_tokens = bool(query is not None and query.strip() and not raw_q_tokens)
     fts_ids: set[str] | None = None
-    if q_tokens and target_entity is None and bare_local_target is None and target_pred is None and known_at is None and hasattr(store, "search_fts"):
+    if fts_query_text and target_entity is None and bare_local_target is None and target_pred is None and known_at is None and hasattr(store, "search_fts"):
         sw = (
             scope_sql(
                 scope_ctx.workspace_id,
@@ -332,25 +475,25 @@ def execute_recall(
         try:
             if active_statuses is not None:
                 raw_fts = (
-                    store.search_fts(query or "", limit=fts_limit, scope_where=sw, statuses=active_statuses)
+                    store.search_fts(fts_query_text, limit=fts_limit, scope_where=sw, statuses=active_statuses)
                     if sw is not None
-                    else store.search_fts(query or "", limit=fts_limit, statuses=active_statuses)
+                    else store.search_fts(fts_query_text, limit=fts_limit, statuses=active_statuses)
                 )
             else:
                 raw_fts = (
-                    store.search_fts(query or "", limit=fts_limit, scope_where=sw)
+                    store.search_fts(fts_query_text, limit=fts_limit, scope_where=sw)
                     if sw is not None
-                    else store.search_fts(query or "", limit=fts_limit)
+                    else store.search_fts(fts_query_text, limit=fts_limit)
                 )
         except TypeError:
             try:
                 raw_fts = (
-                    store.search_fts(query or "", limit=fts_limit, scope_where=sw)
+                    store.search_fts(fts_query_text, limit=fts_limit, scope_where=sw)
                     if sw is not None
-                    else store.search_fts(query or "", limit=fts_limit)
+                    else store.search_fts(fts_query_text, limit=fts_limit)
                 )
             except TypeError:
-                raw_fts = store.search_fts(query or "", limit=fts_limit)
+                raw_fts = store.search_fts(fts_query_text, limit=fts_limit)
         if raw_fts:
             fts_ids = set(raw_fts)
 
@@ -397,6 +540,26 @@ def execute_recall(
 
     hidden_by_scope = 0
     entities_cfg = cfg.aliases.get("entities", {}) or {}
+
+    def _fact_haystack(f: dict[str, Any]) -> str:
+        ent_meta = entities_cfg.get(f["entity_id"], {}) or {}
+        if not ent_meta:
+            parsed_ent = parse_subject(f["entity_id"])
+            if parsed_ent is not None and parsed_ent.local:
+                ent_meta = entities_cfg.get(parsed_ent.local, {}) or {}
+        ent_aliases = " ".join(str(a) for a in (ent_meta.get("aliases") or []))
+        pred_spec = predicate_registry.get(f["predicate"])
+        pred_aliases = " ".join(getattr(pred_spec, "aliases", ()) or ())
+        ctx_str = " ".join(f"{k} {v}" for k, v in (f.get("context") or {}).items())
+        quote_str = ""
+        if f["episode_id"] not in tombstoned:
+            cl = claims_by_id.get(f["fact_id"], {})
+            quote_str = _resolve_claim_quote(store, cl)
+        return (
+            f"{f['entity_id']} {ent_aliases} {f['predicate']} {pred_aliases} "
+            f"{f['value']} {ctx_str} {quote_str}"
+        ).lower()
+
     for f in ([] if query_has_no_tokens else all_facts):
         if not _entity_matches(f["entity_id"]):
             continue
@@ -405,24 +568,8 @@ def execute_recall(
         if fts_ids is not None and f["fact_id"] not in fts_ids:
             continue
         if q_tokens:
-            ent_meta = entities_cfg.get(f["entity_id"], {}) or {}
-            if not ent_meta:
-                parsed_ent = parse_subject(f["entity_id"])
-                if parsed_ent is not None and parsed_ent.local:
-                    ent_meta = entities_cfg.get(parsed_ent.local, {}) or {}
-            ent_aliases = " ".join(str(a) for a in (ent_meta.get("aliases") or []))
-            pred_spec = predicate_registry.get(f["predicate"])
-            pred_aliases = " ".join(getattr(pred_spec, "aliases", ()) or ())
-            ctx_str = " ".join(f"{k} {v}" for k, v in (f.get("context") or {}).items())
-            quote_str = ""
-            if f["episode_id"] not in tombstoned:
-                cl = claims_by_id.get(f["fact_id"], {})
-                quote_str = _resolve_claim_quote(store, cl)
-            hay = (
-                f"{f['entity_id']} {ent_aliases} {f['predicate']} {pred_aliases} "
-                f"{f['value']} {ctx_str} {quote_str}"
-            ).lower()
-            if not all(tok in hay for tok in q_tokens):
+            hay = _fact_haystack(f)
+            if not all(tok in hay or stem in hay for tok, stem in zip(q_tokens, q_stems)):
                 continue
         if scope_ctx is not None and not scope_ctx.matches(f["entity_id"]):
             if intent != "current" or f["status"] in {
@@ -433,6 +580,38 @@ def execute_recall(
                 hidden_by_scope += 1
             continue
         matched.append(f)
+
+    # Ranked partial-match fallback when strict AND returns 0 hits for NL queries
+    is_nl_query = (
+        len(q_tokens) >= 3
+        or len(raw_q_tokens) > len(q_tokens)
+        or (query or "").strip().endswith("?")
+    )
+    if q_tokens and not query_has_no_tokens and not matched and is_nl_query:
+        if fts_ids is not None:
+            _ensure_events_loaded(
+                [
+                    f
+                    for f in all_facts
+                    if _entity_matches(f["entity_id"])
+                    and (scope_ctx is None or scope_ctx.matches(f["entity_id"]))
+                    and (target_pred is None or f["predicate"] == target_pred)
+                ]
+            )
+        scored: list[tuple[int, float, dict[str, Any]]] = []
+        for f in all_facts:
+            if not _entity_matches(f["entity_id"]):
+                continue
+            if target_pred is not None and f["predicate"] != target_pred:
+                continue
+            if scope_ctx is not None and not scope_ctx.matches(f["entity_id"]):
+                continue
+            hay = _fact_haystack(f)
+            score = sum(1 for tok, stem in zip(q_tokens, q_stems) if tok in hay or stem in hay)
+            if score > 0:
+                scored.append((score, float(f.get("confidence", 0.0)), f))
+        scored.sort(key=lambda item: (-item[0], -item[1], item[2]["fact_id"]))
+        matched = [item[2] for item in scored[:50]]
 
     notes: list[str] = []
     if inferred_intent_note:

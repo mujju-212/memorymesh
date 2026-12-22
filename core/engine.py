@@ -328,6 +328,11 @@ class MemoryMesh:
             self.store.conn.execute("BEGIN IMMEDIATE")
             try:
                 for ep_item in episodes_with_claims:
+                    if "claims" not in ep_item and any(k in ep_item for k in ("subject", "predicate", "value")):
+                        raise ValueError(
+                            "Each entry in remember_batch() must contain a 'claims' list; "
+                            "top-level 'subject'/'predicate'/'value' keys were provided without 'claims'."
+                        )
                     ep_sc = SourceClass(ep_item["source_class"])
                     ep_agent = str(ep_item.get("agent_id", "admin@local"))
                     if enforce_source_class and not self.trust_engine.is_source_class_allowed(ep_agent, ep_sc):
@@ -1303,6 +1308,24 @@ class MemoryMesh:
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
             facts = [f for f in facts if f["entity_id"] == ent_id]
+        elif len(facts) > 200:
+            import re as _re
+
+            draft_low = draft_text.lower()
+            draft_toks = set(_re.findall(r"[a-z0-9_.-]{3,}", draft_low))
+            filtered_facts: list[dict[str, Any]] = []
+            for f in facts:
+                eid_low = str(f.get("entity_id") or "").lower()
+                eid_local = eid_low.split(":")[-1].split("/")[-1]
+                eid_toks = set(_re.findall(r"[a-z0-9_.-]{3,}", eid_local))
+                val_low = str(f.get("value") or "").lower()
+                if (
+                    (len(eid_local) >= 3 and eid_local in draft_low)
+                    or bool(eid_toks & draft_toks)
+                    or (len(val_low) >= 3 and val_low in draft_low)
+                ):
+                    filtered_facts.append(f)
+            facts = filtered_facts
         now_dt = datetime.now(timezone.utc)
         active = [f for f in facts if f["status"] == "ACTIVE" and not is_fact_expired(f, now_dt)]
         hist = [f for f in facts if f["status"] in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}]

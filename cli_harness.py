@@ -170,7 +170,7 @@ def register_harness_commands(sub) -> None:
     s.add_argument(
         "--full-tools",
         action="store_true",
-        help="expose all 25 MCP tools instead of the default 12-tool core profile",
+        help="expose all 26 MCP tools instead of the default 13-tool core profile",
     )
     s.add_argument(
         "--no-capture-hooks",

@@ -20,5 +20,5 @@ LLM extraction: offline rule extractor
 - `db-1` / `on_call` ctx=None -> got=['eng-alice'] abstain=False hit=True
 
 ## config_migration
-- `api-gateway` / `rate_limit` ctx={'env': 'prod'} -> got=['2500'] abstain=False hit=True
-- `api-gateway` / `rate_limit` ctx={'env': 'staging'} -> got=['500'] abstain=False hit=True
+- `api-gateway` / `rate_limit` ctx={'env': 'prod'} -> got=['2500 req/min'] abstain=False hit=True
+- `api-gateway` / `rate_limit` ctx={'env': 'staging'} -> got=['500 req/min'] abstain=False hit=True

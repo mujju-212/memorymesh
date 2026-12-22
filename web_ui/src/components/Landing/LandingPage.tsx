@@ -148,7 +148,7 @@ const FAQS = [
   },
   {
     q: "What are the runtime requirements, scale limits, and how do I uninstall?",
-    a: "MemoryMesh requires Python 3.10+ and runs with zero required LLM API keys. It is tested on repositories with 5,000+ files and thousands of beliefs using SQLite WAL + FTS5. To uninstall cleanly, run pip uninstall memorymesh and remove ~/.memorymesh.",
+    a: "MemoryMesh requires Python 3.11+ and runs with zero required LLM API keys. It is tested on repositories with 5,000+ files and thousands of beliefs using SQLite WAL + FTS5. To uninstall cleanly, run pip uninstall memorymesh and remove ~/.memorymesh.",
   },
 ];
 
@@ -364,7 +364,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
               <div className="mm-setup-step1">
                 <div className="mm-setup-head">
                   <span className="mono mm-works-label">
-                    Step 1 · Install locally <span className="mm-py-badge">Python 3.10+<span className="mm-ann-desktop"> · v0.1.0</span></span>
+                    Step 1 · Install locally <span className="mm-py-badge">Python 3.11+<span className="mm-ann-desktop"> · v0.1.0</span></span>
                   </span>
                   <div className="mm-pkg-toggle mono" role="tablist" aria-label="Install package manager">
                     <button

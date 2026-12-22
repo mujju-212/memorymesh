@@ -165,6 +165,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 def register_init_command(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser(
         "init",
+        aliases=["scan"],
         help="Deterministically scan a project and populate MemoryMesh facts",
     )
     p.add_argument("path", nargs="?", default=".", help="Project root path (default: '.')")

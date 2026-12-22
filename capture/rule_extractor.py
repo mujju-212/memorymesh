@@ -98,6 +98,7 @@ _STOP_SUBJECTS = {
     "We", "I", "They", "He", "She", "It", "The", "This", "That", "There",
     "Production", "Staging", "Development", "Prod", "Dev", "Migration",
     "Actually", "Correction", "Update", "Note", "Today", "Yesterday",
+    "Now", "Also", "Still", "Just", "Currently", "Already", "Only", "Even", "Always", "Often",
 }
 
 _PROJECT_INTRO_RE = re.compile(
@@ -120,7 +121,8 @@ _INCOMPLETE_MARKER_RE = re.compile(
 )
 _NEGATIVE_CONSTRAINT_RE = re.compile(
     r"\b(?P<constraint>(?:never\s+use|do\s+not\s+use|don't\s+use|must\s+not\s+use|"
-    r"should\s+not\s+use|we\s+(?:have\s+)?deprecated|deprecated)\s+[^.!?;]+)",
+    r"should\s+not\s+use|shouldn't\s+use|shouldn't\s+rely\s+on|should\s+not\s+rely\s+on|"
+    r"do\s+not\s+rely\s+on|don't\s+rely\s+on|avoid\s+using|we\s+(?:have\s+)?deprecated|deprecated)\s+[^.!?;]+)",
     re.I,
 )
 _INLINE_SERVICE_RE = re.compile(
@@ -184,11 +186,11 @@ _TRANSITION_FROM_TO_RE = re.compile(
     re.I,
 )
 _GEN_PY_VER_RE = re.compile(
-    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?(?:uses|runs|pins)\s+Python\s+v?(?P<val>\d+\.\d+(?:\.\d+)?)\b",
+    r"\b(?:(?P<subj>[A-Za-z][A-Za-z0-9_.-]+)\s+)?(?:(?:now|also|still|just|currently|already)\s+)?(?:uses|runs|pins)\s+Python\s+v?(?P<val>\d+\.\d+(?:\.\d+)?)\b",
     re.I,
 )
 _GEN_NODE_VER_RE = re.compile(
-    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?(?:uses|runs|pins|requires)\s+Node(?:\.js)?\s+v?(?P<val>\d+(?:\.\d+)*)\b",
+    r"\b(?:(?P<subj>[A-Za-z][A-Za-z0-9_.-]+)\s+)?(?:(?:now|also|still|just|currently|already)\s+)?(?:uses|runs|pins|requires)\s+Node(?:\.js)?\s+v?(?P<val>\d+(?:\.\d+)*)\b",
     re.I,
 )
 _GEN_FRONTEND_RE = re.compile(
@@ -229,23 +231,98 @@ _ON_CALL_RE = re.compile(
     r"\b(?:(?P<subj>db-\d+|api-gateway|[A-Za-z0-9_-]+)\s+)?on[- ]call\s+(?:is|was|:|=)\s*(?P<val>[A-Za-z0-9_.-]+)\b",
     re.I,
 )
+_RATE_UNIT_PAT = r"(?:\s*(?:rps|rpm|rph|req/s|req/min|requests/s|requests/min))?"
 _RATE_LIMIT_RAISED_RE = re.compile(
     r"\b(?:raised|increased|decreased|lowered|updated|changed|set)\s+(?:the\s+)?"
     r"(?P<subj>api-gateway|Server\s+[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+)\s+"
-    r"(?:(?:prod(?:uction)?|staging|dev(?:elopment)?)\s+)?rate[- ]limit\s+to\s+(?P<val>\d+(?:\.\d+)?)\b",
+    r"(?:(?:prod(?:uction)?|staging|dev(?:elopment)?)\s+)?rate[- ]limit\s+to\s+(?P<val>\d+(?:\.\d+)?" + _RATE_UNIT_PAT + r")\b",
     re.I,
 )
 _RATE_LIMIT_FOR_RE = re.compile(
     r"\brate[- ]limit\s+(?:for|on)\s+(?P<subj>api-gateway|Server\s+[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+)\s+"
-    r"(?:is|was|:|=)\s*(?P<val>\d+(?:\.\d+)?)\b",
+    r"(?:is|was|:|=)\s*(?P<val>\d+(?:\.\d+)?" + _RATE_UNIT_PAT + r")\b",
     re.I,
 )
 _RATE_LIMIT_SUBJ_RE = re.compile(
     r"\b(?P<subj>api-gateway|Server\s+[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+)\s+"
     r"(?:(?:prod(?:uction)?|staging|dev(?:elopment)?)\s+)?rate[- ]limit\s+"
-    r"(?:is|was|:|=)\s*(?P<val>\d+(?:\.\d+)?)\b",
+    r"(?:is|was|:|=)\s*(?P<val>\d+(?:\.\d+)?" + _RATE_UNIT_PAT + r")\b",
     re.I,
 )
+
+# P12 real-world developer utterance patterns
+_CASUAL_INTRO_RE = re.compile(
+    r"^\s*(?:fyi|forgot\s+to\s+mention|don'?t\s+forget|actually|quick\s+update|heads?\s+up)\s*[,:\-]\s*|^\s*(?:fyi|forgot\s+to\s+mention|actually)\s+",
+    re.I,
+)
+_CASUAL_SWITCHED_RE = re.compile(
+    r"\b(?:switched|migrated|moved|upgraded|changed)\s+(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+)\s+"
+    r"from\s+(?P<old>[A-Za-z0-9_.+#-]+)\s+to\s+(?P<new>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_MOVED_OFF_RE = re.compile(
+    r"\b(?:(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+)\s+)?(?:moved|migrated|switched)\s+off\s+"
+    r"(?P<old>[A-Za-z0-9_.+#-]+).*?\b(?:now\s+on|onto|to)\s+(?P<new>[A-Za-z0-9_.+#-]+)\b",
+    re.I,
+)
+_DEPLOYING_ON_RE = re.compile(
+    r"\b(?:we(?:'re|\s+are)\s+)?deploying\s+(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+)\s+(?:on|to)\s+(?P<val>[A-Za-z0-9_.+-]+)\b",
+    re.I,
+)
+_ENV_DB_FOR_RE = re.compile(
+    r"\b(?:prod(?:uction)?|staging|dev(?:elopment)?)\s+(?:db|database)\s+(?:for|of)\s+"
+    r"(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+)\s+(?:is|uses|runs|:|=)\s*(?P<val>[A-Za-z0-9_.+#-]+(?:\s+\d+(?:\.\d+)*)?)\b",
+    re.I,
+)
+_ROLLBACK_RE = re.compile(
+    r"\brolled\s+back\s+(?:(?P<subj1>[a-zA-Z][a-zA-Z0-9_.-]+)\s+)?to\s+(?P<val>[A-Za-z0-9_.+#-]+)"
+    r"(?:\s+(?:for|on|in)\s+(?P<subj2>[a-zA-Z][a-zA-Z0-9_.-]+))?\b",
+    re.I,
+)
+_TTL_RE = re.compile(
+    r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+)(?:\s+(?P<topic>[A-Za-z0-9_-]+))?\s+ttl\s+"
+    r"(?:is|was|:|=|to)\s*(?P<val>\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|m|min|minutes|h|hr|hours|d|days))\b",
+    re.I,
+)
+_TIMEOUT_TRANSITION_RE = re.compile(
+    r"\b(?:(?:raised|increased|bumped|decreased|lowered|updated|changed|set)\s+(?:the\s+)?)?"
+    r"(?:(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+)\s+)?timeout\s+"
+    r"(?:from\s+(?P<old>\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|m|min|minutes))\s+to|to)\s+"
+    r"(?P<new>\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds|m|min|minutes))\b",
+    re.I,
+)
+_ROTATES_EVERY_RE = re.compile(
+    r"\b(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]+(?:\s+[A-Za-z0-9_-]+)?)\s+rotates?\s+every\s+"
+    r"(?P<val>\d+(?:\.\d+)?\s*(?:hours?|hrs?|days?|weeks?|months?|years?))\b",
+    re.I,
+)
+_OWNS_SVC_RE = re.compile(
+    r"\b(?P<val>[A-Z][a-zA-Z0-9_-]+)\s+owns\s+(?P<subj>[a-zA-Z][a-zA-Z0-9_.-]*-[a-zA-Z0-9_.-]+|[a-zA-Z][a-zA-Z0-9_.-]+)\b"
+)
+_PRONOUN_PORT_RE = re.compile(
+    r"\b(?:It|This|That)\s+(?:(?:now|also|still|currently|just)\s+)?(?:runs|listens)\s+on\s+port\s+(?P<val>\d{2,5})\b",
+    re.I,
+)
+_DB_NAMES_LOWER = {
+    "postgres", "postgresql", "mysql", "mariadb", "sqlite", "redis",
+    "mongodb", "mongo", "cockroachdb", "dynamodb", "firestore", "oracle", "mssql",
+}
+_FRAMEWORK_NAMES_LOWER = {
+    "fastapi", "flask", "django", "express", "nextjs", "next.js", "react", "vue",
+    "angular", "svelte", "sveltekit", "rails", "gin", "fiber", "axum", "actix", "spring",
+}
+
+
+def _infer_migration_predicate(old_v: str, new_v: str) -> str:
+    new_l = new_v.lower().split()[0] if new_v.strip() else ""
+    old_l = old_v.lower().split()[0] if old_v.strip() else ""
+    if new_l in _DB_NAMES_LOWER or old_l in _DB_NAMES_LOWER:
+        return "database"
+    if new_l in _FRAMEWORK_NAMES_LOWER or old_l in _FRAMEWORK_NAMES_LOWER:
+        return "framework"
+    if re.match(r"^\d+\.\d+", new_l):
+        return "version"
+    return "migration_target"
 _ATTR_TO_PRED = {
     "python": "python_version",
     "python version": "python_version",
@@ -437,8 +514,10 @@ def extract_claims_rule_based(
         results.append(item)
 
     for sent in sentences:
+        orig_sent = sent
+        match_sent = _CASUAL_INTRO_RE.sub("", sent).strip() or sent
         # Track project introduction even if the sentence itself doesn't emit a stack fact yet
-        m_proj = _PROJECT_INTRO_RE.search(sent)
+        m_proj = _PROJECT_INTRO_RE.search(match_sent)
         if m_proj:
             cand = _clean_entity(m_proj.group("proj"))
             if _is_valid_subject(cand):
@@ -508,7 +587,7 @@ def extract_claims_rule_based(
                 continue
 
         # 4. Drop remaining negations and future statements (PRD §9.4)
-        if _NEGATION_RE.search(sent) or _FUTURE_RE.search(sent):
+        if _NEGATION_RE.search(match_sent) or _FUTURE_RE.search(match_sent):
             continue
 
         # 5. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
@@ -804,12 +883,103 @@ def extract_claims_rule_based(
                 _emit(subj, "rate_limit", val, _ctx_for_offset(m.start()), EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
         if not rl_matched:
             for pat in (_RATE_LIMIT_FOR_RE, _RATE_LIMIT_SUBJ_RE):
-                for m in pat.finditer(sent):
+                for m in pat.finditer(match_sent):
                     subj = _clean_entity(m.group("subj"))
                     val = _clean_entity(m.group("val"))
                     if _is_valid_subject(subj) and val:
                         rl_matched = True
                         active_subject = subj
-                        _emit(subj, "rate_limit", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys)
+                        _emit(subj, "rate_limit", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        # 4f. P12 real-world developer utterance patterns (matched on intro-stripped text, quoted verbatim)
+        if active_subject:
+            for m in _PRONOUN_PORT_RE.finditer(match_sent):
+                val = _clean_entity(m.group("val"))
+                if val:
+                    _emit(active_subject, "port", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        switched_matched = False
+        for m in _CASUAL_SWITCHED_RE.finditer(match_sent):
+            subj = _clean_entity(m.group("subj"))
+            old_v = _clean_entity(m.group("old"))
+            new_v = _clean_entity(m.group("new"))
+            if subj.lower() in _ATTR_TO_PRED or subj.lower() == "timeout":
+                continue
+            if _is_valid_subject(subj) and old_v and new_v and old_v.lower() != new_v.lower():
+                switched_matched = True
+                active_subject = subj
+                pred = _infer_migration_predicate(old_v, new_v)
+                _emit(subj, pred, new_v, _ctx_for_offset(m.start()), EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        if not switched_matched:
+            for m in _MOVED_OFF_RE.finditer(match_sent):
+                raw_subj = m.group("subj")
+                subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+                old_v = _clean_entity(m.group("old"))
+                new_v = _clean_entity(m.group("new"))
+                if subj and old_v and new_v and old_v.lower() != new_v.lower():
+                    active_subject = subj
+                    pred = _infer_migration_predicate(old_v, new_v)
+                    _emit(subj, pred, new_v, _ctx_for_offset(m.start()), EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _DEPLOYING_ON_RE.finditer(match_sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                _emit(subj, "deploy_target", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _ENV_DB_FOR_RE.finditer(match_sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                _emit(subj, "database", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _ROLLBACK_RE.finditer(match_sent):
+            s2 = m.group("subj2")
+            s1 = m.group("subj1")
+            subj = (
+                _clean_entity(s2) if s2 and _is_valid_subject(_clean_entity(s2))
+                else (_clean_entity(s1) if s1 and _is_valid_subject(_clean_entity(s1)) else active_subject)
+            )
+            val = _clean_entity(m.group("val"))
+            if subj and val:
+                active_subject = subj
+                pred = _infer_migration_predicate("", val)
+                if pred == "migration_target":
+                    pred = "version"
+                _emit(subj, pred, val, _ctx_for_offset(m.start()), EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _TTL_RE.finditer(match_sent):
+            subj = _clean_entity(m.group("subj"))
+            topic = (m.group("topic") or "").strip().lower()
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                pred = f"{topic}_ttl" if topic and topic not in {"is", "was", "the", "a", "an", "prod", "staging", "dev"} else "ttl"
+                _emit(subj, pred, val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _TIMEOUT_TRANSITION_RE.finditer(match_sent):
+            raw_subj = m.group("subj")
+            subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
+            new_v = _clean_entity(m.group("new"))
+            if subj and new_v:
+                active_subject = subj
+                _emit(subj, "timeout", new_v, _ctx_for_offset(m.start()), EventType.UPDATE, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _ROTATES_EVERY_RE.finditer(match_sent):
+            subj = _clean_entity(m.group("subj"))
+            val = _clean_entity(m.group("val"))
+            if _is_valid_subject(subj) and val:
+                active_subject = subj
+                _emit(subj, "rotation_interval", f"every {val}", _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
+
+        for m in _OWNS_SVC_RE.finditer(match_sent):
+            val = _clean_entity(m.group("val"))
+            subj = _clean_entity(m.group("subj"))
+            if _is_valid_subject(subj) and _is_valid_subject(val):
+                active_subject = subj
+                _emit(subj, "owner", val, _ctx_for_offset(m.start()), ev_type, vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, orig_sent, seen_keys)
 
     return results

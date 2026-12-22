@@ -49,6 +49,7 @@ def parse_nl_query(
     predicate_registry: PredicateRegistry,
     known_entities: list[str] | None = None,
     now: datetime | None = None,
+    active_subject: str | None = None,
 ) -> dict[str, Any]:
     """Parse a plain-English question into structured MemoryMesh `recall()` arguments."""
     q = question.strip()
@@ -153,6 +154,12 @@ def parse_nl_query(
                 subject = entity_resolver.resolve(tok).entity_id
                 matched_surface = tok
                 break
+    if subject is None and active_subject and re.search(
+        r"\b(?:its|it's|their|that\s+service|this\s+service|that\s+app|the\s+service)\b",
+        q,
+        re.I,
+    ):
+        subject = entity_resolver.resolve(active_subject).entity_id
     if matched_surface:
         q_for_pred = re.sub(rf"(?<!\w){re.escape(matched_surface)}(?!\w)", " ", q_for_pred, flags=re.I)
 
@@ -210,7 +217,7 @@ def parse_nl_query(
         "subject": subject,
         "predicate": predicate,
         "predicates": matched_predicates or None,
-        "query": None if (subject or predicate or target_file) else q,
+        "query": None if (subject or target_file) else q,
         "intent": intent,
         "as_of": as_of,
         "context": context or None,

@@ -274,6 +274,21 @@ def _existing_pr_claim_keys(mm: MemoryMesh) -> set[tuple[str, str, str, str]]:
     return keys
 
 
+def _resolve_pr_valid_from(pr: dict[str, Any]) -> str:
+    """Safely parse PR timestamp across (merged_at, updated_at, created_at), falling back to now."""
+    from datetime import datetime, timezone
+
+    for key in ("merged_at", "updated_at", "created_at"):
+        raw = pr.get(key)
+        if not raw:
+            continue
+        try:
+            return iso_utc(ensure_utc(raw))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return iso_utc(datetime.now(timezone.utc))
+
+
 def ingest_pr_records(
     mm: MemoryMesh,
     prs: list[dict[str, Any]],
@@ -295,8 +310,7 @@ def ingest_pr_records(
         pr_number = pr.get("number")
         pr_url = str(pr.get("html_url") or pr.get("url") or "")
         pr_author = _author_login(pr)
-        raw_vf = pr.get("merged_at") or pr.get("updated_at") or pr.get("created_at")
-        valid_from = iso_utc(ensure_utc(raw_vf)) if raw_vf else iso_utc(ensure_utc(None))
+        valid_from = _resolve_pr_valid_from(pr)
         default_subject = project_id or f"pr-{pr_number}" if pr_number is not None else "project"
 
         segments: list[dict[str, str]] = []

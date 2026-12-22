@@ -575,6 +575,7 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
         "blobs": blobs,
         "latest_seq": latest_seq,
         "next_cursor": next_cursor,
+        "has_more": len(events) >= 1000,
     }
 
 
