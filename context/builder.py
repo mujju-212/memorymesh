@@ -161,15 +161,31 @@ def _recency(valid_from, now: datetime) -> float:
     return 0.5 ** (max(0.0, (now - dt).total_seconds() / 86400) / 90.0)
 
 
+_PINNED_RULE_PREDICATES: frozenset[str] = frozenset({
+    "invariant",
+    "security_policy",
+    "constraint",
+    "forbidden_tool",
+    "convention",
+})
+
+
 def rank_facts(facts: list, now: datetime | None = None) -> list:
     now = now or datetime.now(timezone.utc)
-    return sorted(
-        facts, key=lambda f: -(0.65 * f.confidence + 0.35 * _recency(f.valid_from, now))
-    )
+    def _score(f) -> float:
+        pred = str(getattr(f, "predicate", "") or "").removeprefix("unmapped:").lower()
+        pin = 0.55 if pred in _PINNED_RULE_PREDICATES else 0.0
+        return pin + 0.65 * f.confidence + 0.35 * _recency(f.valid_from, now)
+    return sorted(facts, key=lambda f: -_score(f))
 
 
 def _fact_line(f: Fact) -> str:
     bits = []
+    ctx = getattr(f, "context", None)
+    if isinstance(ctx, dict) and ctx:
+        ctx_s = ",".join(f"{k}={v}" for k, v in sorted(ctx.items()) if v)
+        if ctx_s:
+            bits.append(ctx_s)
     if f.confidence:
         bits.append(f"conf {f.confidence:.2f}")
     if f.valid_from:
@@ -520,8 +536,14 @@ def render(inp: Inputs, budget_tokens: int = 1500) -> ContextResult:
     header = _header(inp)
     remaining = max(0, budget - estimate_tokens(header) - estimate_tokens(_footer(inp, {})) - 30)
     out, included, omitted, carry = [header], [], {}, 0
-    for s in (s for s in _sections(inp) if s.lines):
-        allowed = min(remaining, int(budget * s.share) + carry)
+    active_secs = [s for s in _sections(inp) if s.lines]
+    total_share = sum(s.share for s in active_secs) or 1.0
+    for idx_s, s in enumerate(active_secs):
+        if idx_s == len(active_secs) - 1:
+            allowed = remaining
+        else:
+            norm_share = s.share / total_share
+            allowed = min(remaining, int(budget * norm_share) + carry)
         title_cost = estimate_tokens(s.title) + 1
         kept, used = _fit(s.lines, allowed - title_cost)
         more = len(kept) < len(s.lines)

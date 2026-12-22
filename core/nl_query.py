@@ -16,7 +16,12 @@ _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
 _MONTHS.update({m.lower(): i for i, m in enumerate(calendar.month_abbr) if m})
 
 _ENV_RE = re.compile(r"\b(?:in\s+)?(prod|production|staging|dev|development)\b", re.I)
-_REGION_RE = re.compile(r"\bregion[=:\s]+([a-z0-9-]+)\b|\b(eu|us|apac)\b", re.I)
+_REGION_RE = re.compile(
+    r"\bregion[=:]\s*([a-z0-9-]+)\b"
+    r"|\bregion\s+((?:us|eu|ap|sa|ca|me|af|il|cn)-(?:east|west|north|south|central|northeast|southeast|northwest|southwest)-\d[a-z]?|eu|us|apac|emea|latam|uk|in|de|jp)\b"
+    r"|\b(eu|us|apac)\b",
+    re.I,
+)
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _MONTH_NAMES_PAT = "|".join(sorted(_MONTHS.keys(), key=len, reverse=True))
 _MONTH_YEAR_RE = re.compile(
@@ -109,7 +114,7 @@ def parse_nl_query(
         context["env"] = env_val
     m_reg = _REGION_RE.search(q)
     if m_reg:
-        reg_val = (m_reg.group(1) or m_reg.group(2) or "").lower()
+        reg_val = (m_reg.group(1) or m_reg.group(2) or m_reg.group(3) or "").lower()
         if reg_val:
             context["region"] = reg_val
 
@@ -196,7 +201,7 @@ def parse_nl_query(
             predicate = "works_at"
         elif re.search(r"\bwhat\s+does\b.*\bprefer\b", q, re.I) and "prefers" in specs:
             predicate = "prefers"
-        elif re.search(r"\bwhere\s+(?:does|is)\b.*\b(?:live|based)\b", q, re.I) and "location" in specs:
+        elif re.search(r"\bwhere\s+(?:does|did|is|was)\b.*\b(?:live|based)\b", q, re.I) and "location" in specs:
             predicate = "location"
         if predicate is not None:
             matched_predicates = [predicate] 
@@ -207,10 +212,18 @@ def parse_nl_query(
         "currently", "now", "method", "type", "kind", "show", "tell", "me", "about", "files", "change", "if", "i",
     }
     topic_terms: list[str] = []
-    if subject and predicate is None and intent == "current":
+    if subject and predicate is None and intent in {"current", "as_of"}:
         subj_toks = set(re.findall(r"[a-z0-9]+", subject.lower()))
+        month_toks = set(_MONTHS.keys())
         for tok in re.findall(r"[a-z0-9]+", q_for_pred.lower()):
-            if len(tok) >= 3 and tok not in _stop and tok not in subj_toks and tok not in topic_terms:
+            if (
+                len(tok) >= 3
+                and tok not in _stop
+                and tok not in subj_toks
+                and tok not in month_toks
+                and not tok.isdigit()
+                and tok not in topic_terms
+            ):
                 topic_terms.append(tok)
 
     return {

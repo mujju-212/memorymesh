@@ -72,6 +72,7 @@ class Fact:
     value: str
     confidence: float = 0.0
     valid_from: str | None = None
+    context: dict | None = None
     status: str | None = None
     claim_id: str | None = None
 
@@ -119,6 +120,7 @@ def normalize_beliefs(result: Any) -> list[Fact]:
                 valid_from=get(src, "valid_from", "occurred_at"),
                 status=get(src, "status"),
                 claim_id=get(src, "claim_id", "fact_id", "id"),
+                context=get(src, "context") if isinstance(get(src, "context"), dict) else None,
             )
         )
     return facts

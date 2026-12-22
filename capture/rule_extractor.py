@@ -132,7 +132,7 @@ _INLINE_SERVICE_RE = re.compile(
 # Person / Org / General entity-relation patterns
 _PERSON_WORKS_AT_RE = re.compile(
     rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+(?:\s+[A-Z][a-zA-Z0-9_-]+)?)\s+"
-    r"(?:currently\s+|still\s+)?(?P<verb>works\s+at|works\s+for|joined|moved\s+to)\s+"
+    r"(?:currently\s+|still\s+)?(?P<verb>works\s+at|works\s+for|joined)\s+"
     rf"(?P<val>{_ENTITY_TOKEN})\b"
 )
 _PERSON_PREFERS_RE = re.compile(
@@ -147,7 +147,45 @@ _PERSON_BUILDS_RE = re.compile(
     rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+)\s+is\s+building\s+(?:a\s+|an\s+)?(?P<val>{_ENTITY_TOKEN})\b"
 )
 _PERSON_LOCATION_RE = re.compile(
-    rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+)\s+(?:lives\s+in|is\s+based\s+in)\s+(?P<val>{_ENTITY_TOKEN})\b"
+    rf"\b(?P<subj>[A-Z][a-zA-Z0-9_-]+)\s+(?:lives\s+in|is\s+based\s+in|moved\s+to|relocated\s+to|relocating\s+to)\s+(?P<val>{_ENTITY_TOKEN})\b"
+)
+
+# 1st-person general-purpose personal/assistant memory patterns (bound to active_subject)
+_FP_LOCATION_RE = re.compile(
+    rf"(?:\bI\s+(?:live\s+in|am\s+based\s+in|'m\s+based\s+in|moved\s+to|relocated\s+to)|\b(?:just\s+)?moved\s+to|\brelocating\s+to)\s+(?P<val>{_ENTITY_TOKEN})\b",
+    re.I,
+)
+_FP_WORKS_AT_RE = re.compile(
+    rf"\bI\s+(?:currently\s+|still\s+)?(?:work\s+at|work\s+for|joined|left\s+{_ENTITY_TOKEN}\s+and\s+joined)\s+(?P<val>{_ENTITY_TOKEN})(?:\s+as\s+(?:a|an)\s+(?P<role>[A-Za-z][A-Za-z0-9 /_-]{{2,35}}))?",
+    re.I,
+)
+_FP_ALLERGY_RE = re.compile(
+    r"\bI(?:'m|\s+am)\s+(?:severely\s+|mildly\s+)?allergic\s+to\s+(?P<val>[A-Za-z][A-Za-z0-9 ,_-]{1,40})",
+    re.I,
+)
+_FP_DIET_RE = re.compile(
+    r"\bI\s+(?:went|am|'m|became)\s+(?P<val>vegetarian|vegan|pescatarian|keto|gluten[- ]free)\b",
+    re.I,
+)
+_FP_PREFER_RE = re.compile(
+    r"\b(?:I\s+(?:also\s+)?prefer|actually\s+switched\s+to)\s+(?P<val>[A-Za-z0-9_+.#-]+(?:\s+[A-Za-z0-9_+.#-]+){0,2})(?:\s+(?:everywhere|because|now|for)|[.,!?]|$)",
+    re.I,
+)
+_FP_NO_MEETINGS_RE = re.compile(
+    r"\b(?P<val>no\s+meetings\s+(?:before|after)\s+[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)?)\b",
+    re.I,
+)
+_FP_MY_REL_RE = re.compile(
+    r"\bmy\s+(?:new\s+)?(?P<rel>manager|dog(?:'s\s+name)?|cat(?:'s\s+name)?|pet(?:'s\s+name)?|partner(?:'s\s+name)?|spouse(?:'s\s+name)?|birthday|timezone|gym\s+membership)\s+(?:is\s+(?:at\s+)?)(?P<val>[A-Za-z0-9_/+.: -]{2,40})",
+    re.I,
+)
+_FP_HABIT_STOP_RE = re.compile(
+    r"\bI\s+(?:stopped\s+drinking|quit\s+drinking|don't\s+drink|do\s+not\s+drink|don't\s+eat|do\s+not\s+eat)\s+(?P<val>[A-Za-z][A-Za-z0-9 _-]{1,30})",
+    re.I,
+)
+_FP_HABIT_START_RE = re.compile(
+    r"\bI\s+started\s+drinking\s+(?P<val>[A-Za-z][A-Za-z0-9 _-]{1,30})",
+    re.I,
 )
 
 # Explicit & implicit project/stack/deadline patterns
@@ -490,6 +528,7 @@ def extract_claims_rule_based(
         quote: str,
         seen_keys: set[tuple[str, str, str]],
         depends_on: list[dict[str, Any]] | None = None,
+        polarity: bool = True,
     ) -> None:
         key = (subj.lower(), pred.lower(), val.lower())
         if key in seen_keys:
@@ -499,6 +538,7 @@ def extract_claims_rule_based(
             "subject": subj,
             "predicate": pred,
             "value": val,
+            "polarity": bool(polarity),
             "context": ctx,
             "event_type": ev_type.value,
             "valid_from": iso_utc(vf),
@@ -586,9 +626,123 @@ def extract_claims_rule_based(
                 )
                 continue
 
+        # 3c. First-person personal habit-stop / meeting constraint patterns (before generic negation drop)
+        if active_subject:
+            m_stop = _FP_HABIT_STOP_RE.search(sent)
+            if m_stop:
+                hval = re.split(r"\b(?:in|on|since|last|this|next)\b", m_stop.group("val"), maxsplit=1, flags=re.I)[0].strip(" .,;")
+                if hval:
+                    pred_h = "drinks_coffee" if "coffee" in hval.lower() else ("diet_restriction" if "eat" in m_stop.group(0).lower() else "habit")
+                    _emit(
+                        active_subject, pred_h, hval, sent_ctx, EventType.UPDATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                        polarity=False,
+                    )
+                    continue
+            m_nm = _FP_NO_MEETINGS_RE.search(sent)
+            if m_nm:
+                _emit(
+                    active_subject, "meeting_preference", m_nm.group("val").strip(" .,;"), sent_ctx, EventType.STATE,
+                    vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                )
+                continue
+
         # 4. Drop remaining negations and future statements (PRD §9.4)
         if _NEGATION_RE.search(match_sent) or _FUTURE_RE.search(match_sent):
             continue
+
+        # 4b. First-person general-purpose memory patterns (bound to active_subject)
+        if active_subject:
+            fp_matched = False
+            m_fploc = _FP_LOCATION_RE.search(sent)
+            if m_fploc:
+                loc_v = re.split(r"\b(?:for|next|last|this|in|on|because)\b", m_fploc.group("val"), maxsplit=1, flags=re.I)[0].strip(" .,;")
+                if loc_v:
+                    _emit(
+                        active_subject, "location", loc_v, sent_ctx,
+                        EventType.UPDATE if re.search(r"\b(?:moved|relocat)", sent, re.I) else EventType.STATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+                    fp_matched = True
+            m_fpw = _FP_WORKS_AT_RE.search(sent)
+            if m_fpw:
+                co_v = re.split(r"\b(?:as|for|in|on|since)\b", m_fpw.group("val"), maxsplit=1, flags=re.I)[0].strip(" .,;")
+                if co_v:
+                    _emit(
+                        active_subject, "works_at", co_v, sent_ctx,
+                        EventType.UPDATE if re.search(r"\b(?:joined|left)\b", sent, re.I) else EventType.STATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+                    fp_matched = True
+                role_raw = (m_fpw.group("role") or "").strip(" .,;")
+                if role_raw:
+                    _emit(
+                        active_subject, "role", role_raw, sent_ctx,
+                        EventType.UPDATE if re.search(r"\b(?:joined|left)\b", sent, re.I) else EventType.STATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+            m_fpa = _FP_ALLERGY_RE.search(sent)
+            if m_fpa:
+                al_v = m_fpa.group("val").strip(" .,;")
+                if al_v:
+                    _emit(
+                        active_subject, "allergy", al_v, sent_ctx, EventType.STATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+                    fp_matched = True
+            m_fpd = _FP_DIET_RE.search(sent)
+            if m_fpd:
+                _emit(
+                    active_subject, "diet", m_fpd.group("val").lower(), sent_ctx,
+                    EventType.UPDATE if "went" in sent.lower() or "became" in sent.lower() else EventType.STATE,
+                    vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                )
+                fp_matched = True
+            m_fpp = _FP_PREFER_RE.search(sent)
+            if m_fpp:
+                pv = m_fpp.group("val").strip(" .,;")
+                if pv:
+                    _emit(
+                        active_subject, "prefers", pv, sent_ctx,
+                        EventType.CORRECTION if "switched" in sent.lower() or "actually" in sent.lower() else EventType.STATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+                    fp_matched = True
+            m_fpr = _FP_MY_REL_RE.search(sent)
+            if m_fpr:
+                rel_raw = m_fpr.group("rel").lower()
+                rel_map = {
+                    "manager": "manager",
+                    "dog": "pet_name", "dog's name": "pet_name",
+                    "cat": "pet_name", "cat's name": "pet_name",
+                    "pet": "pet_name", "pet's name": "pet_name",
+                    "partner": "partner", "partner's name": "partner",
+                    "spouse": "partner", "spouse's name": "partner",
+                    "birthday": "birthday",
+                    "timezone": "timezone",
+                    "gym membership": "gym_membership",
+                }
+                pred_r = rel_map.get(rel_raw, rel_raw.replace(" ", "_"))
+                rv = re.split(r"[.,!?]", m_fpr.group("val"), maxsplit=1)[0].strip(" .,;")
+                if rv:
+                    _emit(
+                        active_subject, pred_r, rv, sent_ctx,
+                        EventType.UPDATE if "new" in sent.lower() else EventType.STATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+                    fp_matched = True
+            m_fps = _FP_HABIT_START_RE.search(sent)
+            if m_fps:
+                sv = re.split(r"\b(?:in|on|since|last|this)\b", m_fps.group("val"), maxsplit=1, flags=re.I)[0].strip(" .,;")
+                if sv:
+                    pred_s = "drinks_coffee" if "coffee" in sv.lower() else "habit"
+                    _emit(
+                        active_subject, pred_s, sv, sent_ctx, EventType.UPDATE,
+                        vf, vf_explicit, vt, ExtractionLabel.EXTRACTED, sent, seen_keys,
+                    )
+                    fp_matched = True
+            if fp_matched:
+                continue
 
         # 5. Explicit proposals ("I think we should migrate...") -> record as proposed_change, never active state
         m_prop = _PROPOSAL_RE.search(sent)

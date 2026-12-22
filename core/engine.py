@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import json
 import logging
 from datetime import datetime, timezone
@@ -1440,6 +1442,46 @@ class MemoryMesh:
                     if d not in res.get("disputes", []):
                         res.setdefault("disputes", []).append(d)
 
+        # If a generic predicate (e.g. `version` or `prefers`) missed or was hijacked by a specific compound phrase
+        # like "Stripe SDK version" or "meeting preference", check subject-wide facts matching those modifier terms.
+        _generic_preds = {"version", "prefers"}
+        if (
+            parsed.get("subject")
+            and len(pred_list) == 1
+            and pred_list[0] in _generic_preds
+        ):
+            _mod_stop = {
+                "what", "which", "who", "where", "when", "does", "did", "do", "is", "are", "was", "were",
+                "the", "our", "your", "my", "use", "uses", "used", "using", "version", "prefer", "prefers",
+                "preference", "preferences", "currently", "now", "for", "in", "on", "of", "to", "and",
+            }
+            subj_toks_g = set(re.findall(r"[a-z0-9]+", str(parsed["subject"]).lower()))
+            mod_toks = [
+                t for t in re.findall(r"[a-z0-9]+", effective_question.lower())
+                if len(t) >= 3 and t not in _mod_stop and t not in subj_toks_g
+            ]
+            if mod_toks and (not res.get("primary_beliefs") or pred_list[0] == "prefers"):
+                broad = self.recall(
+                    subject=parsed["subject"],
+                    predicate=None,
+                    intent=parsed["intent"],
+                    as_of=parsed["as_of"],
+                    context=parsed["context"],
+                    agent_id=agent_id,
+                    log_recall=False,
+                    now=ref_now,
+                    scope_ctx=scope_ctx,
+                )
+                matched_mod = [
+                    b for b in broad.get("primary_beliefs", [])
+                    if any(
+                        mt in f"{b.get('predicate','')} {b.get('value','')}".lower()
+                        for mt in mod_toks
+                    )
+                ]
+                if matched_mod:
+                    res["primary_beliefs"] = matched_mod
+
         # Semantic sibling predicate expansion for Python/runtime/Docker questions on projects
         if (
             pred_list == ["python_version"]
@@ -1603,6 +1645,12 @@ class MemoryMesh:
                     narrowed.append(b)
             if narrowed:
                 res["primary_beliefs"] = narrowed
+            else:
+                # Specific topic was asked about on this subject, but no active belief matches it -> abstain cleanly
+                res["primary_beliefs"] = []
+                res["abstain"] = True
+                if "unknown, no verified memory" not in res.get("notes", []):
+                    res.setdefault("notes", []).append("unknown, no verified memory")
 
         # Pillar 4: Multi-hop memory graph traversal when 1-hop is empty or question implies relational hops
         ql = effective_question.lower()
@@ -1621,6 +1669,44 @@ class MemoryMesh:
                 as_of=parsed.get("as_of"),
                 resolve_quote=self._quote_for_fact,
             )
+
+        # If no subject & no predicate matched (unscoped fallback), filter out unrelated beliefs on unanswerable questions
+        if (
+            parsed.get("subject") is None
+            and parsed.get("predicate") is None
+            and parsed.get("intent") in {"current", "as_of"}
+            and res.get("primary_beliefs")
+            and not graph_paths
+        ):
+            _u_stop = {
+                "what", "which", "who", "where", "when", "why", "how", "does", "did", "do", "is", "are",
+                "was", "were", "the", "a", "an", "in", "on", "of", "for", "to", "and", "or", "our", "we",
+                "my", "your", "can", "use", "currently", "now", "about", "tell", "me",
+            }
+            q_toks = [t for t in re.findall(r"[a-z0-9_./-]+", effective_question.lower()) if len(t) >= 3 and t not in _u_stop]
+            if q_toks:
+                kept_u = []
+                for b in res["primary_beliefs"]:
+                    ent_toks_b = set(re.findall(r"[a-z0-9]+", str(b.get("entity", "")).lower()))
+                    pv_blob = f"{b.get('predicate','')} {b.get('value','')} {b.get('context','')}".lower()
+                    non_ent_toks = [qt for qt in q_toks if qt not in ent_toks_b]
+                    check_toks = non_ent_toks or q_toks
+                    if any(qt in pv_blob for qt in check_toks):
+                        kept_u.append(b)
+                if not kept_u:
+                    res["primary_beliefs"] = []
+                    res["abstain"] = True
+                    if "unknown, no verified memory" not in res.get("notes", []):
+                        res.setdefault("notes", []).append("unknown, no verified memory")
+                else:
+                    res["primary_beliefs"] = kept_u
+
+        if (
+            parsed.get("intent") in {"current", "as_of"}
+            and not res.get("primary_beliefs")
+            and not graph_paths
+        ):
+            res["abstain"] = True
 
         # Pillar 3: Cross-predicate semantic contradictions on the queried entity (or matched entities)
         if parsed.get("subject"):

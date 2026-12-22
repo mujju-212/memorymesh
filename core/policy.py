@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -725,10 +727,19 @@ def apply_claim_to_partition(
 
     # R7 vs R9: Multi-valued predicate
     if spec.cardinality == "multi":
+        def _strip_verb_prefix(v: str) -> str:
+            return re.sub(r"^(?:uses?|has|have|supports?|runs?|uses\s+the)\s+", "", v.strip().lower())
+
+        claim_vn = normalize_value(claim.value, spec.value_type)
+        claim_vn_stripped = _strip_verb_prefix(claim_vn)
         polarity_flips = [
             f
             for f in equal_scope
-            if f.value_norm == normalize_value(claim.value, spec.value_type) and f.polarity != claim.polarity
+            if f.polarity != claim.polarity
+            and (
+                f.value_norm == claim_vn
+                or _strip_verb_prefix(f.value_norm) == claim_vn_stripped
+            )
         ]
         if not polarity_flips:
             fact = _make_fact(
@@ -766,6 +777,11 @@ def apply_claim_to_partition(
             if (
                 (f.polarity and claim.polarity)
                 or (f.polarity != claim.polarity and _val_relation(f) == "EQUIVALENT")
+                or (
+                    not f.polarity
+                    and claim.polarity
+                    and f.value_norm in {"yes", "true", "1", "enabled", "active"}
+                )
             )
             and not (
                 f.status == FactStatus.HISTORICAL

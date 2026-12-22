@@ -15,6 +15,7 @@ predicates:
     aliases:
       - port
       - database port
+      - listen_port
   api_latency:
     cardinality: single
     type: quantity
@@ -72,6 +73,7 @@ predicates:
     cardinality: single
     type: string
     aliases:
+      - db
       - db_engine
       - uses_database
       - primary_database
@@ -202,6 +204,7 @@ predicates:
     aliases:
       - prod_rate_limit
       - rate_limit_rows_per_sec
+      - max_requests_per_min
   batch_size:
     cardinality: single
     type: int
@@ -432,6 +435,7 @@ predicates:
     aliases:
       - based_in
       - lives_in
+      - live_in
       - city
   proposed_change:
     cardinality: multi
@@ -567,11 +571,22 @@ predicates:
       - optimization
       - performance_optimizations
   supported_languages:
-    cardinality: single
+    cardinality: multi
     type: string
     aliases:
       - languages
       - target_languages
+  allowed_origins:
+    cardinality: multi
+    type: string
+    aliases:
+      - cors_origins
+  forbidden_tool:
+    cardinality: multi
+    type: string
+    aliases:
+      - banned_tool
+      - prohibited_tool
   auth_flow:
     cardinality: multi
     type: string

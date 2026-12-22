@@ -308,9 +308,9 @@ def _extract_affirmative_tokens(text: str) -> set[str]:
     # Normalize simple plurals (cookie <-> cookies)
     expanded = set(out)
     for t in out:
-        if t.endswith("s") and len(t) > 4:
+        if t.endswith("s") and len(t) > 4 and not t.endswith(("is", "us", "ss", "os", "es")):
             expanded.add(t[:-1])
-        else:
+        elif not t.endswith("s"):
             expanded.add(t + "s")
     return expanded - negated
 
@@ -571,15 +571,20 @@ def verify_draft_against_memory(
                 hval = str(hf.get("value") or "").strip()
                 if len(hval) < 3:
                     continue
-                act_matches = [
-                    a for a in active_by_ep.get((hf_ent, str(hf["predicate"])), [])
-                    if clause_ctx is None or _contexts_overlap(clause_ctx, a.get("context"))
-                ]
+                all_ep_active = active_by_ep.get((hf_ent, str(hf["predicate"])), [])
+                if clause_ctx is not None:
+                    act_matches = [a for a in all_ep_active if _contexts_overlap(clause_ctx, a.get("context"))]
+                elif hf.get("context"):
+                    same_ctx = [a for a in all_ep_active if _contexts_overlap(hf.get("context"), a.get("context"))]
+                    act_matches = same_ctx or all_ep_active
+                else:
+                    act_matches = all_ep_active
+                _val_pat = rf"(?<![\w-])(?<!\w\.){re.escape(hval.lower())}(?![\w-]|\.\w)"
                 if not act_matches:
                     if (
                         hf.get("status") == "RETRACTED"
                         and not _CLAUSE_NEGATION_RE.search(clause_low)
-                        and re.search(rf"(?<!\w){re.escape(hval.lower())}(?!\w)", clause_low)
+                        and re.search(_val_pat, clause_low)
                     ):
                         _add_issue(
                             {
@@ -600,7 +605,14 @@ def verify_draft_against_memory(
                 act_vals = {str(a.get("value") or "").strip().lower() for a in act_matches}
                 if hval.lower() in act_vals:
                     continue
-                if re.search(rf"(?<!\w){re.escape(hval.lower())}(?!\w)", clause_low):
+                # Do not flag superseded value if an active value containing it is explicitly present (e.g. Postgres 16.4)
+                if any(
+                    re.search(rf"(?<![\w-])(?<!\w\.){re.escape(av)}(?![\w-]|\.\w)", clause_low)
+                    for av in act_vals
+                    if len(av) >= 3
+                ):
+                    continue
+                if re.search(_val_pat, clause_low):
                     curr = act_matches[0]
                     _add_issue(
                         {
@@ -659,6 +671,41 @@ def verify_draft_against_memory(
                         )
                         continue
                 fact_txt = f"{af['predicate'].replace('_', ' ')} {af['value']} {qa}".strip()
+                # Check explicit prose prohibitions / deprecations stored with polarity=True
+                if not _CLAUSE_NEGATION_RE.search(clause_low):
+                    val_str = str(af.get("value") or "").strip()
+                    prohib_m = re.search(
+                        r"\b(?:never\s+use|do\s+not\s+use|don't\s+use|must\s+not\s+use|avoid\s+using|deprecated?|forbid(?:den)?)\s+([^;,\n]+)",
+                        val_str,
+                        re.I,
+                    )
+                    if prohib_m:
+                        raw_seg = prohib_m.group(1)
+                        # Drop replacement tails like "use /v2/intents" or "instead of ..."
+                        raw_seg = re.split(r"\b(?:use|prefer|migrate\s+to|replaced\s+by|in\s+production|in\s+favor\s+of)\b", raw_seg, maxsplit=1, flags=re.I)[0]
+                        banned_toks = re.findall(r"(?:@[a-z0-9_-]+/[a-z0-9_.-]+|/[a-z0-9_./-]+|[a-z][a-z0-9_.-]*\.[a-z0-9_.-]+|[a-z][a-z0-9_-]{2,})", raw_seg, re.I)
+                        _ban_stop = {"and", "the", "for", "with", "from", "into", "that", "this", "any", "all", "code", "app", "service", "routes", "endpoint", "library", "package", "module", "tool"}
+                        for btok in banned_toks:
+                            btok_l = btok.lower().strip(".,:;()[]{}")
+                            if len(btok_l) < 3 or btok_l in _ban_stop:
+                                continue
+                            if re.search(rf"(?<![\w./-]){re.escape(btok_l)}(?![\w-])", clause_low):
+                                _add_issue(
+                                    {
+                                        "kind": "DRAFT_PROHIBITED_RULE_VIOLATION",
+                                        "sentence": sent,
+                                        "detail": (
+                                            f"Draft uses prohibited/deprecated '{btok}' violating "
+                                            f"{af['entity_id']}.{af['predicate']}: {val_str}"
+                                        ),
+                                        "active_fact_id": af["fact_id"],
+                                        "entity_id": af["entity_id"],
+                                        "predicate": af["predicate"],
+                                        "active_value": af["value"],
+                                        "active_quote": qa,
+                                    }
+                                )
+                                break
                 clash = _check_pair_clash(clause, fact_txt)
                 if clash:
                     _add_issue(
