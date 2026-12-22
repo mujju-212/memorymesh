@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+import urllib.request
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -101,6 +102,90 @@ class _SlidingWindowLimiter:
         return True, 0
 
 
+_CLIENT_TTL_SEC = 86400 * 30
+_SESSION_TTL_SEC = 86400
+
+
+def _default_csrf_secret() -> bytes:
+    """Use a stable HMAC key across serverless instances when configured, else ephemeral random bytes."""
+    raw = (
+        os.environ.get("MEMORYMESH_OAUTH_SECRET")
+        or os.environ.get("MEMORYMESH_CLOUD_TOKEN_SECRET")
+        or ""
+    ).strip()
+    if raw:
+        return hashlib.sha256(f"mm-oauth-csrf:{raw}".encode("utf-8")).digest()
+    return secrets.token_bytes(32)
+
+
+class _UpstashOAuthKV:
+    """Optional Upstash Redis REST backend so OAuth state survives serverless cold starts."""
+
+    def _creds(self) -> tuple[str, str] | None:
+        url = (os.environ.get("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+        tok = (os.environ.get("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+        if not url or not tok:
+            return None
+        return url, tok
+
+    def _pipeline(self, commands: list[list[Any]]) -> list[dict[str, Any]] | None:
+        creds = self._creds()
+        if creds is None:
+            return None
+        url, tok = creds
+        req = urllib.request.Request(
+            f"{url}/pipeline",
+            data=json.dumps(commands).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                if resp.status != 200:
+                    return None
+                data = json.loads(resp.read().decode("utf-8"))
+                return data if isinstance(data, list) else None
+        except Exception:
+            return None
+
+    def set_json(self, key: str, value: dict[str, Any], ttl_sec: int) -> bool:
+        res = self._pipeline([["SET", key, json.dumps(value), "EX", max(1, int(ttl_sec))]])
+        return res is not None
+
+    def get_json(self, key: str) -> dict[str, Any] | None:
+        res = self._pipeline([["GET", key]])
+        if not res or not isinstance(res[0], dict):
+            return None
+        raw = res[0].get("result")
+        if not isinstance(raw, str) or not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def pop_json(self, key: str) -> dict[str, Any] | None:
+        """Atomically fetch and delete a single-use key (e.g. OAuth authorization code)."""
+        res = self._pipeline([["GET", key], ["DEL", key]])
+        if not res or not isinstance(res[0], dict):
+            return None
+        raw = res[0].get("result")
+        if not isinstance(raw, str) or not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def delete(self, key: str) -> bool:
+        return self._pipeline([["DEL", key]]) is not None
+
+
 @dataclass
 class _OAuthState:
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -108,7 +193,8 @@ class _OAuthState:
     auth_codes: dict[str, dict[str, Any]] = field(default_factory=dict)
     access_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
-    csrf_secret: bytes = field(default_factory=lambda: secrets.token_bytes(32))
+    csrf_secret: bytes = field(default_factory=_default_csrf_secret)
+    kv: _UpstashOAuthKV = field(default_factory=_UpstashOAuthKV)
 
     def _prune_unlocked(self, now: float) -> None:
         expired_codes = [k for k, v in self.auth_codes.items() if v["expires_at"] <= now]
@@ -125,6 +211,66 @@ class _OAuthState:
             oldest_s = sorted(self.sessions.items(), key=lambda kv: kv[1].get("created_at", 0.0))
             for k, _ in oldest_s[: len(self.sessions) - _MAX_STORE_ENTRIES]:
                 self.sessions.pop(k, None)
+
+    def put_client(self, client_id: str, record: dict[str, Any], now: float) -> None:
+        with self.lock:
+            self._prune_unlocked(now)
+            self.clients[client_id] = record
+        self.kv.set_json(f"mm:oauth:client:{client_id}", record, _CLIENT_TTL_SEC)
+
+    def get_client(self, client_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            rec = self.clients.get(client_id)
+        if rec is not None:
+            return rec
+        remote = self.kv.get_json(f"mm:oauth:client:{client_id}")
+        if remote is not None:
+            with self.lock:
+                self.clients[client_id] = remote
+        return remote
+
+    def put_auth_code(self, code: str, record: dict[str, Any], now: float) -> None:
+        with self.lock:
+            self._prune_unlocked(now)
+            self.auth_codes[code] = record
+        self.kv.set_json(f"mm:oauth:code:{code}", record, int(_AUTH_CODE_TTL_SEC))
+
+    def pop_auth_code(self, code: str, now: float) -> dict[str, Any] | None:
+        with self.lock:
+            self._prune_unlocked(now)
+            rec = self.auth_codes.pop(code, None)
+        remote = self.kv.pop_json(f"mm:oauth:code:{code}")
+        return rec if rec is not None else remote
+
+    def put_access_token(self, token: str, record: dict[str, Any], now: float) -> None:
+        with self.lock:
+            self._prune_unlocked(now)
+            self.access_tokens[token] = record
+        self.kv.set_json(f"mm:oauth:tok:{token}", record, int(_ACCESS_TOKEN_TTL_SEC))
+
+    def get_access_token(self, token: str, now: float) -> dict[str, Any] | None:
+        with self.lock:
+            self._prune_unlocked(now)
+            rec = self.access_tokens.get(token)
+            if rec is not None and rec["expires_at"] > now:
+                return rec
+        remote = self.kv.get_json(f"mm:oauth:tok:{token}")
+        if remote is not None and float(remote.get("expires_at", 0.0)) > now:
+            with self.lock:
+                self.access_tokens[token] = remote
+            return remote
+        return None
+
+    def put_session(self, session_id: str, record: dict[str, Any], now: float) -> None:
+        with self.lock:
+            self._prune_unlocked(now)
+            self.sessions[session_id] = record
+        self.kv.set_json(f"mm:oauth:sess:{session_id}", record, _SESSION_TTL_SEC)
+
+    def delete_session(self, session_id: str) -> None:
+        with self.lock:
+            self.sessions.pop(session_id, None)
+        self.kv.delete(f"mm:oauth:sess:{session_id}")
 
 
 def _request_origin(request: Request) -> str:
@@ -895,15 +1041,13 @@ def build_mcp_http_router(
         if authorization and authorization.lower().startswith("bearer "):
             tok = authorization.split(" ", 1)[1].strip()
             if tok.startswith("mm_oauth_"):
-                now = time.monotonic()
-                with state.lock:
-                    state._prune_unlocked(now)
-                    rec = state.access_tokens.get(tok)
-                    if rec is not None and rec["expires_at"] > now:
-                        ident = dict(rec["identity"])
-                        ident["scope"] = str(rec.get("scope") or "")
-                        ident["via"] = "oauth"
-                        return ident
+                now = time.time()
+                rec = state.get_access_token(tok, now)
+                if rec is not None:
+                    ident = dict(rec["identity"])
+                    ident["scope"] = str(rec.get("scope") or "")
+                    ident["via"] = "oauth"
+                    return ident
                 raise HTTPException(
                     status_code=401,
                     detail="Invalid or expired OAuth access token",
@@ -1005,7 +1149,7 @@ def build_mcp_http_router(
                 )
         client_name = str(body.get("client_name") or "MCP Client")[:128]
         client_id = f"mm_client_{secrets.token_urlsafe(16)}"
-        now = time.monotonic()
+        now = time.time()
         record = {
             "client_id": client_id,
             "client_name": client_name,
@@ -1015,9 +1159,7 @@ def build_mcp_http_router(
             "token_endpoint_auth_method": "none",
             "created_at": now,
         }
-        with state.lock:
-            state._prune_unlocked(now)
-            state.clients[client_id] = record
+        state.put_client(client_id, record, now)
         return JSONResponse(
             {
                 "client_id": record["client_id"],
@@ -1054,8 +1196,7 @@ def build_mcp_http_router(
             return JSONResponse({"error": "unsupported_response_type"}, status_code=400)
         if not code_challenge or code_challenge_method != "S256":
             return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge required"}, status_code=400)
-        with state.lock:
-            client = state.clients.get(client_id)
+        client = state.get_client(client_id)
         if client is None or redirect_uri not in client["redirect_uris"]:
             return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id or unregistered redirect_uri"}, status_code=400)
 
@@ -1139,8 +1280,7 @@ def build_mcp_http_router(
         if not code_challenge or code_challenge_method != "S256":
             return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge required"}, status_code=400)
 
-        with state.lock:
-            client = state.clients.get(client_id)
+        client = state.get_client(client_id)
         if client is None or redirect_uri not in client["redirect_uris"]:
             return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id or unregistered redirect_uri"}, status_code=400)
 
@@ -1168,10 +1308,10 @@ def build_mcp_http_router(
         identity = _authenticate_raw_header(auth_header, request.headers.get("x-agent-id"), request)
 
         code = f"mm_code_{secrets.token_urlsafe(32)}"
-        now = time.monotonic()
-        with state.lock:
-            state._prune_unlocked(now)
-            state.auth_codes[code] = {
+        now = time.time()
+        state.put_auth_code(
+            code,
+            {
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
                 "code_challenge": code_challenge,
@@ -1179,7 +1319,9 @@ def build_mcp_http_router(
                 "scope": scope,
                 "identity": identity,
                 "expires_at": now + _AUTH_CODE_TTL_SEC,
-            }
+            },
+            now,
+        )
 
         redir_params = {"code": code}
         if oauth_state:
@@ -1212,16 +1354,13 @@ def build_mcp_http_router(
         if not code or not code_verifier:
             return JSONResponse({"error": "invalid_request", "error_description": "Missing code or code_verifier"}, status_code=400)
 
-        now = time.monotonic()
-        with state.lock:
-            state._prune_unlocked(now)
-            rec = state.auth_codes.pop(code, None)
+        now = time.time()
+        rec = state.pop_auth_code(code, now)
 
-        if rec is None or rec["expires_at"] <= now:
+        if rec is None or float(rec.get("expires_at", 0.0)) <= now:
             return JSONResponse({"error": "invalid_grant", "error_description": "Invalid, expired, or reused authorization code"}, status_code=400)
 
-        with state.lock:
-            client_rec = state.clients.get(rec["client_id"])
+        client_rec = state.get_client(rec["client_id"])
         auth_method = (client_rec or {}).get("token_endpoint_auth_method", "none")
         if auth_method == "none":
             if not client_id or rec["client_id"] != client_id:
@@ -1241,13 +1380,16 @@ def build_mcp_http_router(
             return JSONResponse({"error": "invalid_grant", "error_description": "PKCE code_verifier verification failed"}, status_code=400)
 
         access_token = f"mm_oauth_{secrets.token_urlsafe(32)}"
-        with state.lock:
-            state.access_tokens[access_token] = {
+        state.put_access_token(
+            access_token,
+            {
                 "identity": rec["identity"],
                 "scope": rec["scope"],
                 "client_id": rec["client_id"],
                 "expires_at": now + _ACCESS_TOKEN_TTL_SEC,
-            }
+            },
+            now,
+        )
 
         return JSONResponse(
             {
@@ -1289,8 +1431,7 @@ def build_mcp_http_router(
     def mcp_delete(request: Request) -> Response:
         session_id = request.headers.get("mcp-session-id")
         if session_id:
-            with state.lock:
-                state.sessions.pop(session_id, None)
+            state.delete_session(session_id)
         return Response(status_code=204)
 
     @router.post("/mcp")
@@ -1323,10 +1464,8 @@ def build_mcp_http_router(
 
         if method == "initialize":
             session_id = uuid.uuid4().hex
-            now = time.monotonic()
-            with state.lock:
-                state._prune_unlocked(now)
-                state.sessions[session_id] = {"identity": identity, "created_at": now}
+            now = time.time()
+            state.put_session(session_id, {"identity": identity, "created_at": now}, now)
             return JSONResponse(
                 {
                     "jsonrpc": "2.0",
