@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import json
 import os
@@ -35,7 +36,7 @@ if "memorymesh" not in sys.modules:
 
 from memorymesh.core.config_loader import load_policy_config
 from memorymesh.core.engine import MemoryMesh
-from memorymesh.core.events import EventKind, ensure_utc
+from memorymesh.core.events import EventKind, ensure_utc, iso_utc
 from memorymesh.core.hashing import compute_event_id, sha256_text
 from memorymesh.sync.hub import PAYLOAD_MODELS, redact_tombstoned
 from memorymesh.sync.supabase_store import SupabaseCloudStore
@@ -154,7 +155,8 @@ def _extract_bearer(authorization: str | None) -> str:
 
 def _require_user(authorization: str | None) -> dict[str, Any]:
     tok = _extract_bearer(authorization)
-    _check_rate_limit(f"tok:{tok[:24]}")
+    tok_key = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:24]
+    _check_rate_limit(f"tok:{tok_key}")
     if tok.startswith("mm_tok_"):
         rec = _cloud.resolve_sync_token(tok)
         if not rec:
@@ -336,7 +338,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
         if not isinstance(rec_at, str) or not rec_at.strip():
             raise HTTPException(status_code=400, detail=f"Event {ev_id!r} missing valid recorded_at")
         try:
-            ensure_utc(rec_at)
+            norm_rec_at = iso_utc(rec_at)
         except (ValueError, TypeError, OverflowError) as exc:
             raise HTTPException(status_code=400, detail=f"Event {ev_id!r} has invalid recorded_at") from exc
 
@@ -370,7 +372,7 @@ def _validate_and_sanitize_push_events(events: list[dict[str, Any]]) -> list[dic
         out_payload = dict(payload)
         if ev_blobs:
             out_payload["_blobs"] = dict(ev_blobs)
-        validated.append({**raw_ev, "payload": out_payload})
+        validated.append({**raw_ev, "recorded_at": norm_rec_at, "payload": out_payload})
 
     if tombstoned:
         for ev in validated:
@@ -485,52 +487,101 @@ def v1_push(req: PushRequest, authorization: str | None = Header(default=None)) 
     scrubbed = _scrub_cloud_tombstoned_blobs(user["id"], batch_tombstoned) if batch_tombstoned else 0
     if inserted or scrubbed or batch_tombstoned:
         _invalidate_user_mesh_cache(user["id"])
+    server_policy_version = load_policy_config().policy_version
+    client_policy_version = (
+        req.policy_version.strip()
+        if isinstance(req.policy_version, str) and req.policy_version.strip()
+        else None
+    )
     return {
         "ok": True,
         "accepted": inserted,
         "accepted_ids": accepted_ids,
         "duplicate_ids": duplicate_ids,
         "total_received": len(req.events),
+        "policy_version": server_policy_version,
+        "client_policy_version": client_policy_version,
+        "policy_mismatch": bool(
+            client_policy_version is not None and client_policy_version != server_policy_version
+        ),
     }
 
 
+def _norm_rec_at(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    try:
+        return iso_utc(s)
+    except (ValueError, TypeError, OverflowError):
+        return s
+
+
 @app.get("/v1/pull")
-def v1_pull(since: str | None = None, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+def v1_pull(
+    since: str | None = None,
+    limit: int = 1000,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     user = _require_user(authorization)
+    page_limit = max(1, min(int(limit), 1000))
     since_stripped = since.strip() if isinstance(since, str) else ""
     since_iso: str | None = None
     since_event_id: str | None = None
     if since_stripped and not since_stripped.isdigit():
         if "|" in since_stripped:
             raw_iso, raw_eid = since_stripped.split("|", 1)
-            since_iso = raw_iso.strip() or None
+            raw_iso_clean = raw_iso.strip()
+            since_iso = _norm_rec_at(raw_iso_clean) if raw_iso_clean else None
             since_event_id = raw_eid.strip() or None
         else:
-            since_iso = since_stripped
-    if since_iso and since_event_id:
-        fetch_fn = _cloud.fetch_events
-        try:
-            sig = inspect.signature(fetch_fn)
-            accepts_event_id = "since_event_id" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-        except (TypeError, ValueError):
-            accepts_event_id = False
-        if accepts_event_id:
-            events = fetch_fn(user["id"], since_iso=since_iso, since_event_id=since_event_id)
-        else:
-            events = fetch_fn(user["id"], since_iso=since_iso)
-    else:
-        events = _cloud.fetch_events(user["id"], since_iso=since_iso)
-    if since_iso and since_event_id and events:
-        # In-memory keyset guard guarantees 0 boundary re-fetches and avoids
-        # unnecessary tombstone queries even on minimal test doubles.
+            since_iso = _norm_rec_at(since_stripped)
+    fetch_fn = _cloud.fetch_events
+    try:
+        sig = inspect.signature(fetch_fn)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        accepts_event_id = "since_event_id" in sig.parameters or has_var_kw
+        accepts_limit = "limit" in sig.parameters or has_var_kw
+    except (TypeError, ValueError):
+        accepts_event_id = False
+        accepts_limit = False
+
+    fetch_kwargs: dict[str, Any] = {"since_iso": since_iso}
+    if since_iso and since_event_id and accepts_event_id:
+        fetch_kwargs["since_event_id"] = since_event_id
+    if accepts_limit:
+        fetch_kwargs["limit"] = page_limit + 1
+    events = fetch_fn(user["id"], **fetch_kwargs)
+
+    # Canonicalize timestamps for ordering and keyset boundary comparison so mixed
+    # `Z` vs `.500000+00:00` representations never skip events.
+    if events:
         events = [
-            ev
+            {**ev, "recorded_at": _norm_rec_at(ev.get("recorded_at"))}
+            if ev.get("recorded_at") is not None
+            else ev
             for ev in events
-            if (str(ev.get("recorded_at") or ""), str(ev.get("event_id") or ""))
-            > (since_iso, since_event_id)
         ]
+        if since_iso and since_event_id:
+            events = [
+                ev
+                for ev in events
+                if (_norm_rec_at(ev.get("recorded_at")), str(ev.get("event_id") or ""))
+                > (since_iso, since_event_id)
+            ]
+        elif since_iso:
+            events = [
+                ev
+                for ev in events
+                if _norm_rec_at(ev.get("recorded_at")) >= since_iso
+            ]
+        events.sort(
+            key=lambda ev: (_norm_rec_at(ev.get("recorded_at")), str(ev.get("event_id") or ""))
+        )
+
+    has_more = len(events) > page_limit
+    events = events[:page_limit]
+
     extra_tombstoned: set[str] = set()
     if since_iso and events:
         # Ensure tombstones recorded prior to `since` still redact matching blobs/quotes
@@ -561,7 +612,7 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
                     blobs[k] = v
     if safe_events:
         max_rec, max_eid = max(
-            (str(ev.get("recorded_at") or ""), str(ev.get("event_id") or ""))
+            (_norm_rec_at(ev.get("recorded_at")), str(ev.get("event_id") or ""))
             for ev in safe_events
         )
         next_cursor = f"{max_rec}|{max_eid}" if (max_rec and max_eid) else (max_rec or None)
@@ -575,7 +626,7 @@ def v1_pull(since: str | None = None, authorization: str | None = Header(default
         "blobs": blobs,
         "latest_seq": latest_seq,
         "next_cursor": next_cursor,
-        "has_more": len(events) >= 1000,
+        "has_more": has_more,
     }
 
 

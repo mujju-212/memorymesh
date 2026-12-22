@@ -127,23 +127,23 @@ def test_sync_client_pull_advances_cursor_and_sends_iso_cursor(tmp_path) -> None
         assert res1["new_events"] == 2
         assert seen_since_params[0] == "0"
         c1 = f"2026-05-01T11:30:00Z|{ev2['event_id']}"
-        assert sc._last_pulled_cursor() == c1
+        assert sc._last_pulled_cursor() == c1.replace('Z|', '.000000Z|')
 
         # Add a newer event and verify second pull sends the composite cursor, not since=0
         ev3 = _make_episode_event("third episode", "s3", "2026-05-01T12:45:00Z")
         store.upsert_events("user-1", [ev3])
 
         res2 = sc.pull()
-        assert seen_since_params[1] == c1
+        assert seen_since_params[1] == c1.replace('Z|', '.000000Z|')
         assert res2["new_events"] == 1
         c2 = f"2026-05-01T12:45:00Z|{ev3['event_id']}"
-        assert sc._last_pulled_cursor() == c2
+        assert sc._last_pulled_cursor() == c2.replace('Z|', '.000000Z|')
 
         # Third pull with no new events keeps composite cursor
         res3 = sc.pull()
-        assert seen_since_params[2] == c2
+        assert seen_since_params[2] == c2.replace('Z|', '.000000Z|')
         assert res3["new_events"] == 0
-        assert sc._last_pulled_cursor() == c2
+        assert sc._last_pulled_cursor() == c2.replace('Z|', '.000000Z|')
     mm.close()
 
 

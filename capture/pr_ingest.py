@@ -70,6 +70,7 @@ def fetch_github_prs(
     pr_number: int | None = None,
     limit: int = 10,
     token: str | None = None,
+    include_unmerged: bool = False,
 ) -> list[dict[str, Any]]:
     """Fetch merged PRs (or a specific PR) with review and issue comments from GitHub REST API."""
     clean_repo = repo.strip().strip("/")
@@ -81,7 +82,7 @@ def fetch_github_prs(
 
     if pr_number is not None:
         pr = _github_get_json(f"{_GITHUB_API_BASE}/repos/{clean_repo}/pulls/{int(pr_number)}", token=tok)
-        if isinstance(pr, dict):
+        if isinstance(pr, dict) and (include_unmerged or (pr.get("merged_at") and not pr.get("draft"))):
             raw_prs.append(pr)
     else:
         per_page = min(max(int(limit) * 2, 20), 100)
@@ -89,7 +90,7 @@ def fetch_github_prs(
         items = _github_get_json(url, token=tok)
         if isinstance(items, list):
             for item in items:
-                if isinstance(item, dict) and item.get("merged_at"):
+                if isinstance(item, dict) and (include_unmerged or (item.get("merged_at") and not item.get("draft"))):
                     raw_prs.append(item)
                     if len(raw_prs) >= max(1, int(limit)):
                         break
@@ -295,6 +296,7 @@ def ingest_pr_records(
     *,
     project_id: str | None = None,
     agent_id: str = "github-pr@local",
+    include_unmerged: bool = False,
 ) -> dict[str, int]:
     """Ingest PR titles, bodies, review comments, and discussion comments into MemoryMesh."""
     existing_keys = _existing_pr_claim_keys(mm)
@@ -305,6 +307,9 @@ def ingest_pr_records(
 
     for pr in prs:
         if not isinstance(pr, dict):
+            continue
+        if not include_unmerged and (pr.get("draft") or not pr.get("merged_at")):
+            skipped += 1
             continue
         prs_processed += 1
         pr_number = pr.get("number")
@@ -345,6 +350,9 @@ def ingest_pr_records(
             )
 
         for seg in segments:
+            seg_suspicious = is_suspicious(seg["text"])
+            seg_source_class = SourceClass.EXTERNAL_UNTRUSTED if seg_suspicious else SourceClass.DOCUMENT
+            seg_role = Role.WEB if seg_suspicious else Role.DOCUMENT
             candidates = _extract_pr_candidates(seg["text"], valid_from, default_subject=default_subject)
             for cand in candidates:
                 subj = str(cand.get("subject") or "").strip()
@@ -378,9 +386,9 @@ def ingest_pr_records(
                     value=val,
                     quote=str(cand.get("quote") or seg["text"]),
                     source_id=seg["source_id"],
-                    source_class=SourceClass.DOCUMENT,
+                    source_class=seg_source_class,
                     agent_id=agent_id,
-                    role=Role.DOCUMENT,
+                    role=seg_role,
                     context=ctx,
                     valid_from=valid_from,
                     valid_from_explicit=True,

@@ -105,9 +105,11 @@ class CodebaseIndexer:
         max_file_bytes: int = 512_000,
         use_graphify_polyglot: bool = True,
         agent_id: str = "codebase-indexer@local",
+        project_id: str | None = None,
     ) -> None:
         self.engine = engine
         self.agent_id = agent_id
+        self.project_id = project_id
         self.scanner = CodebaseScanner(
             include_docs=include_docs,
             include_polyglot=include_polyglot,
@@ -117,6 +119,45 @@ class CodebaseIndexer:
         )
         self.extractor = CodebaseExtractor(use_graphify_polyglot=use_graphify_polyglot)
         self._watch_lock = threading.Lock()
+
+    def _manifest_key(self, rel_path: str) -> str:
+        if self.project_id:
+            prefix = f"{self.project_id}::"
+            return rel_path if rel_path.startswith(prefix) else f"{prefix}{rel_path}"
+        return rel_path
+
+    def _strip_manifest_key(self, key: str) -> str:
+        if self.project_id:
+            prefix = f"{self.project_id}::"
+            if key.startswith(prefix):
+                return key[len(prefix) :]
+        return key
+
+    def _qualify_entity(self, entity_id: str) -> str:
+        if not self.project_id:
+            return entity_id
+        s = str(entity_id)
+        if s.startswith("project:") or s.startswith("workspace:"):
+            return s
+        return f"project:{self.project_id}/{s}"
+
+    def _project_manifest_rows(self, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+        rows = self.engine.store.list_code_manifest(include_deleted=include_deleted)
+        out: list[dict[str, Any]] = []
+        if self.project_id:
+            prefix = f"{self.project_id}::"
+            for r in rows:
+                raw_rel = str(r.get("rel_path") or "")
+                if raw_rel.startswith(prefix):
+                    copied = dict(r)
+                    copied["rel_path"] = raw_rel[len(prefix) :]
+                    out.append(copied)
+            return out
+        for r in rows:
+            raw_rel = str(r.get("rel_path") or "")
+            if "::" not in raw_rel:
+                out.append(r)
+        return out
 
     def init_or_update(
         self,
@@ -135,7 +176,7 @@ class CodebaseIndexer:
         else:
             hist_commits = 0
 
-        manifest_rows = self.engine.store.list_code_manifest(include_deleted=False)
+        manifest_rows = self._project_manifest_rows(include_deleted=False)
         scan_res = self.scanner.scan(
             root,
             manifest_rows=manifest_rows,
@@ -216,7 +257,7 @@ class CodebaseIndexer:
                 continue
 
             raw_names = [p.decode("utf-8", errors="replace") for p in ls_proc.stdout.split(b"\x00") if p]
-            manifest_rows = self.engine.store.list_code_manifest(include_deleted=False)
+            manifest_rows = self._project_manifest_rows(include_deleted=False)
             prev_map = {str(r["rel_path"]): r for r in manifest_rows}
             scan_res = ScanResult(root_path=root)
             seen_in_commit: set[str] = set()
@@ -334,15 +375,19 @@ class CodebaseIndexer:
     def _known_symbol_index(self) -> dict[str, str]:
         idx: dict[str, str] = {}
         entities = self.engine.cfg.aliases.get("entities", {}) or {}
+        proj_prefix = f"project:{self.project_id}/" if self.project_id else ""
         for canonical, meta in entities.items():
-            if canonical.startswith("code:module:"):
-                mod_name = canonical[len("code:module:") :]
-                idx[mod_name] = canonical
-            elif canonical.startswith("code:symbol:"):
-                dotted = canonical[len("code:symbol:") :]
-                idx[dotted] = canonical
+            if proj_prefix and not canonical.startswith(proj_prefix):
+                continue
+            local = canonical[len(proj_prefix) :] if proj_prefix else canonical
+            if local.startswith("code:module:"):
+                mod_name = local[len("code:module:") :]
+                idx[mod_name] = local
+            elif local.startswith("code:symbol:"):
+                dotted = local[len("code:symbol:") :]
+                idx[dotted] = local
             for alias in (meta or {}).get("aliases") or []:
-                idx.setdefault(str(alias), canonical)
+                idx.setdefault(str(alias), local)
         return idx
 
     def _register_entities_batch(self, extracted_files: list[ExtractedFile]) -> int:
@@ -434,13 +479,41 @@ class CodebaseIndexer:
             return report
 
         all_manifests = {
-            str(r["rel_path"]): r for r in self.engine.store.list_code_manifest(include_deleted=True)
+            str(r["rel_path"]): r for r in self._project_manifest_rows(include_deleted=True)
         }
         pred_registry = self.engine._predicate_registry
         now_utc = datetime.now(timezone.utc)
 
         known_sym_idx = self._known_symbol_index()
         extracted_files = self.extractor.extract_batch(changed_files, known_symbol_index=known_sym_idx)
+        if self.project_id:
+            from dataclasses import replace as _dc_replace
+
+            qualified_files: list[ExtractedFile] = []
+            for ef in extracted_files:
+                q_entities = [
+                    _dc_replace(spec, canonical_id=self._qualify_entity(spec.canonical_id))
+                    for spec in ef.entities
+                ]
+                q_claims = []
+                for cs in ef.claims:
+                    q_deps = tuple(
+                        {**dep, "entity": self._qualify_entity(str(dep["entity"]))}
+                        if isinstance(dep, dict) and dep.get("entity")
+                        else dep
+                        for dep in cs.depends_on
+                    )
+                    q_claims.append(
+                        _dc_replace(
+                            cs,
+                            subject=self._qualify_entity(cs.subject),
+                            depends_on=q_deps,
+                        )
+                    )
+                qualified_files.append(
+                    _dc_replace(ef, entities=q_entities, claims=q_claims)
+                )
+            extracted_files = qualified_files
         scanned_by_rel = {sf.rel_path: sf for sf in changed_files}
 
         report.entities_registered = self._register_entities_batch(extracted_files)
@@ -675,7 +748,7 @@ class CodebaseIndexer:
 
             for mu in manifest_updates:
                 self.engine.store.upsert_code_manifest(
-                    mu["rel_path"],
+                    self._manifest_key(mu["rel_path"]),
                     file_sha256=mu["file_sha256"],
                     mtime_ns=mu["mtime_ns"],
                     size_bytes=mu["size_bytes"],
@@ -690,7 +763,7 @@ class CodebaseIndexer:
 
             for md in manifest_deletes:
                 self.engine.store.mark_code_manifest_deleted(
-                    md["rel_path"],
+                    self._manifest_key(md["rel_path"]),
                     last_indexed_at=md["last_indexed_at"],
                     last_valid_from=md["last_valid_from"],
                     last_episode_id=ep_ids[md["ep_idx"]],

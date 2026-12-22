@@ -375,13 +375,27 @@ def create_hub_app(
                         mm.store.delete_blobs_for_episode(ep_id)
                         mm.store.delete_fts_for_episode(ep_id)
 
+                    replayed_ok = False
                     if accepted:
-                        mm.replay()
+                        orig_sync_vectors = getattr(mm, "sync_vectors", None)
+                        if orig_sync_vectors is not None:
+                            mm.sync_vectors = lambda *a, **kw: {}  # type: ignore[method-assign]
+                        try:
+                            mm.replay()
+                            replayed_ok = True
+                        finally:
+                            if orig_sync_vectors is not None:
+                                mm.sync_vectors = orig_sync_vectors  # type: ignore[method-assign]
                     mm.store.conn.commit()
                 except Exception as exc:
                     if mm.store.conn.in_transaction:
                         mm.store.conn.rollback()
                     raise HTTPException(status_code=500, detail="Replay failed") from exc
+            if replayed_ok and getattr(mm, "_db_path_str", ":memory:") != ":memory:":
+                try:
+                    mm.sync_vectors()
+                except Exception:
+                    pass
             if tombstoned_in_batch:
                 mm.store.scrub_wal_and_vacuum()
 
@@ -398,6 +412,7 @@ def create_hub_app(
     @app.get("/v1/pull")
     def pull_events(
         since: int = 0,
+        project: str | None = None,
         authorization: str | None = Header(default=None),
         x_agent_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
@@ -407,7 +422,52 @@ def create_hub_app(
             for ev in mm.store.get_events(kinds=[EventKind.TOMBSTONE])
             if ev.payload.get("episode_id")
         }
-        events = mm.store.get_events(since_seq=since)
+        all_events = mm.store.get_events(since_seq=since)
+        latest_seq = max((ev.seq or 0) for ev in all_events) if all_events else since
+        if project and project.strip():
+            p_low = project.strip().lower()
+            prefix = f"project:{p_low}"
+
+            def _matches_project(ev: Any) -> bool:
+                pl = ev.payload or {}
+                for key in ("project_id", "project"):
+                    val = pl.get(key)
+                    if val and str(val).strip().lower() == p_low:
+                        return True
+                ctx = pl.get("context")
+                if isinstance(ctx, dict):
+                    cval = ctx.get("project")
+                    if cval and str(cval).strip().lower() == p_low:
+                        return True
+                for key in ("subject", "entity_id"):
+                    val = pl.get(key)
+                    if val:
+                        sval = str(val).strip().lower()
+                        if sval == prefix or sval.startswith(prefix + "/"):
+                            return True
+                return False
+
+            matched = [ev for ev in all_events if _matches_project(ev)]
+            ep_ids = {
+                str(ev.payload["episode_id"])
+                for ev in matched
+                if ev.kind == EventKind.CLAIM and ev.payload.get("episode_id")
+            }
+            ep_ids.update(ev.event_id for ev in matched if ev.kind == EventKind.EPISODE)
+            claim_ids = {ev.event_id for ev in matched if ev.kind == EventKind.CLAIM}
+            events = [
+                ev
+                for ev in all_events
+                if _matches_project(ev)
+                or (ev.kind == EventKind.EPISODE and ev.event_id in ep_ids)
+                or (ev.kind == EventKind.TOMBSTONE and str(ev.payload.get("episode_id") or "") in ep_ids)
+                or (
+                    ev.kind in (EventKind.RESOLUTION, EventKind.RETRACTION, EventKind.VERDICT)
+                    and str(ev.payload.get("claim_id") or "") in claim_ids
+                )
+            ]
+        else:
+            events = all_events
         blobs: dict[str, str] = {}
         for ev in events:
             if ev.kind == EventKind.EPISODE:
@@ -443,7 +503,6 @@ def create_hub_app(
                 for ev in events
             ]
         )
-        latest_seq = max((ev.seq or 0) for ev in events) if events else since
         return {
             "events": serialized,
             "blobs": blobs,

@@ -68,6 +68,7 @@ class Inputs:
     findings: list = field(default_factory=list)
     pending: list = field(default_factory=list)
     disputes: list = field(default_factory=list)
+    cascade_warnings: list = field(default_factory=list)
     facts: list = field(default_factory=list)
     brief_text: str | None = None
     enrich_text: str | None = None
@@ -295,6 +296,7 @@ def gather(
     scope: str = "project",
     mesh=None,
     fact_limit: int = 30,
+    now: datetime | None = None,
 ) -> Inputs:
     pid, wid = loc.project_id, loc.ws.workspace_id
     diag: list[str] = []
@@ -353,6 +355,23 @@ def gather(
                 ]
             except Exception as e:
                 diag.append(f"disputes: {e}")
+            try:
+                if hasattr(mesh, "store") and hasattr(mesh.store, "list_facts"):
+                    from memorymesh.core.retrieval import is_fact_expired as _is_fact_expired
+
+                    ref_now = now or datetime.now(timezone.utc)
+                    raw_casc = mesh.store.list_facts(statuses=["INVALIDATED_BY_CASCADE"])
+                    inp.cascade_warnings = [
+                        f
+                        for f in raw_casc
+                        if isinstance(f, dict)
+                        and visible(str(f.get("entity_id") or ""))
+                        and not _is_fact_expired(f, ref_now)
+                        and not is_suspicious(str(f.get("entity_id") or ""))
+                        and not is_suspicious(str(f.get("value") or ""))
+                    ]
+            except Exception as e:
+                diag.append(f"cascade_warnings: {e}")
             facts: list[Fact] = []
             try:
                 if query:
@@ -434,7 +453,7 @@ def gather(
                 and not is_suspicious(f.subject)
                 and not is_suspicious(f.predicate)
             ]
-            inp.facts = (facts if query else rank_facts(facts))[:fact_limit]
+            inp.facts = (facts if query else rank_facts(facts, now=now))[:fact_limit]
     finally:
         if opened and callable(getattr(mesh, "close", None)):
             try:
@@ -502,6 +521,22 @@ def _sections(inp: Inputs) -> list[Section]:
                 "disputes",
                 "## Open disputes — don't assume either side; ask the user",
                 [_dispute_line(d) for d in inp.disputes],
+                0.2,
+            )
+        )
+    if inp.cascade_warnings:
+        casc_lines = []
+        for cw in inp.cascade_warnings:
+            ent = short_subject(str(cw.get("entity_id") or ""))
+            pred = str(cw.get("predicate") or "")
+            val = _clip(cw.get("value"), 120)
+            reason = _clip(cw.get("status_reason") or "dependency changed", 80)
+            casc_lines.append(f"- {ent} · {pred}: {val} (INVALIDATED_BY_CASCADE: {reason})")
+        out.append(
+            Section(
+                "cascade_warnings",
+                "## Cascade warnings — dependency changed",
+                casc_lines,
                 0.2,
             )
         )
@@ -583,5 +618,6 @@ def build_context(
     budget_tokens: int = 1500,
     scope: str = "project",
     mesh=None,
+    now: datetime | None = None,
 ) -> ContextResult:
-    return render(gather(loc, query=query, scope=scope, mesh=mesh), budget_tokens)
+    return render(gather(loc, query=query, scope=scope, mesh=mesh, now=now), budget_tokens)

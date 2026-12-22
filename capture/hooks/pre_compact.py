@@ -8,6 +8,7 @@ Idempotent via content-addressed event dedup. Never blocks the harness: always e
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -71,17 +72,18 @@ def run_pre_compact(payload: dict[str, Any]) -> int:
 
     try:
         _, _, db_path = resolve_hook_context(payload)
-        cli_main(
-            [
-                "capture",
-                "--db",
-                str(db_path),
-                "--session",
-                str(payload.get("session_id", "")),
-                "--transcript",
-                transcript,
-            ]
-        )
+        with contextlib.redirect_stdout(sys.stderr):
+            cli_main(
+                [
+                    "capture",
+                    "--db",
+                    str(db_path),
+                    "--session",
+                    str(payload.get("session_id", "")),
+                    "--transcript",
+                    transcript,
+                ]
+            )
     except (Exception, SystemExit) as exc:  # hooks must never block the harness
         print(f"memorymesh pre_compact hook failed: {exc}", file=sys.stderr)
         return 0

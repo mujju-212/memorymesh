@@ -107,7 +107,7 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
                   <td className="mono" style={{ fontSize: 12, color: "var(--cerulean)", whiteSpace: "nowrap" }}>
                     {String(f.predicate || "").replace(/^unmapped:/, "")}
                   </td>
-                  <td style={{ fontWeight: 600, overflowWrap: "break-word" }}>{f.value}</td>
+                  <td style={{ fontWeight: 600, minWidth: 140, overflowWrap: "break-word" }}>{f.value}</td>
                   <td>
                     <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
                       <span className={`pill-badge pill-${f.status}`} style={{ whiteSpace: "nowrap" }}>{f.status}</span>
@@ -122,9 +122,9 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
                   <td style={{ overflowWrap: "break-word", maxWidth: 320 }}>
                     {f.quote ? <div className="quote-box">{f.quote}</div> : <span style={{ color: "var(--text-muted)" }}>—</span>}
                   </td>
-                  <td>
-                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
-                      <button type="button" className="btn" onClick={() => onExplainFact(f.fact_id)}>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                      <button type="button" className="btn" style={{ whiteSpace: "nowrap" }} onClick={() => onExplainFact(f.fact_id)}>
                         Explain
                       </button>
                       {editMode && f.status !== "RETRACTED" && (
@@ -132,6 +132,7 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
                           type="button"
                           className="btn"
                           disabled={busyId === f.fact_id}
+                          style={{ whiteSpace: "nowrap" }}
                           title="Retract only this single claim (preserves sibling claims in the same episode)"
                           onClick={async () => {
                             setBusyId(f.fact_id);
@@ -153,7 +154,7 @@ export function VaultView({ project, refreshKey, editMode = true, onExplainFact,
                           type="button"
                           className="btn"
                           disabled={busyId === f.fact_id}
-                          style={{ color: "#991b1b", borderColor: "rgba(185,28,28,0.3)" }}
+                          style={{ color: "#991b1b", borderColor: "rgba(185,28,28,0.3)", whiteSpace: "nowrap" }}
                           title="Permanently forget (tombstone & redact) this entire memory episode"
                           onClick={async () => {
                             if (!f.episode_id) return;

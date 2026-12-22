@@ -32,7 +32,7 @@ from memorymesh.scan.verify import verify_project
 from memorymesh.scope import ScopeContext, parse_subject, qualify_subject
 from memorymesh.search.hybrid import VectorIndex, hybrid_search
 from memorymesh.sync.github_repo import connect_github_repo, looks_like_github_repo
-from memorymesh.workspace import DEFAULT_IGNORE, Project, Workspace, find_workspace, global_home_dir, load_project, resolve_project_path, slugify
+from memorymesh.workspace import DEFAULT_IGNORE, Project, Workspace, discover_projects, find_workspace, global_home_dir, load_project, resolve_project_path, slugify
 
 _CONFIG_LOCAL_PREFIXES = (
     "dep.",
@@ -214,6 +214,8 @@ def derive_memory_projects(mm: MemoryMesh) -> list[ProjectEntry]:
     """Derive virtual project entries from synced `project:<id>/...` subjects in `:memory:` mode."""
     seen: dict[str, ProjectEntry] = {}
     for f in mm.store.list_facts():
+        if str(f.get("status") or "") not in {"ACTIVE", "DISPUTED", "PROPOSAL"}:
+            continue
         parsed = parse_subject(str(f.get("entity_id") or ""))
         if parsed and parsed.kind == "project" and parsed.owner_id not in seen:
             pid = parsed.owner_id
@@ -284,13 +286,46 @@ class WebContext:
         if not _is_file_db(self.db_path):
             return None, derive_memory_projects(self.mm)
         ws = _resolve_workspace(self.db_path)
+        by_id: dict[str, Any] = {}
         try:
-            entries = list(ProjectRegistry(self.db_path).list_projects())
-            if entries:
-                return ws, entries
+            for entry in ProjectRegistry(self.db_path).list_projects():
+                by_id[entry.project_id] = entry
         except Exception:
             pass
-        return ws, derive_memory_projects(self.mm)
+        deleted_pids: set[str] = set()
+        try:
+            rows = self.mm.store.conn.execute(
+                "SELECT key FROM ws_meta WHERE key LIKE 'deleted_project:%'"
+            ).fetchall()
+            for row in rows:
+                k = str(row[0] if not isinstance(row, dict) else row.get("key") or "")
+                if k.startswith("deleted_project:"):
+                    deleted_pids.add(k[len("deleted_project:"):])
+        except Exception:
+            pass
+        try:
+            for entry in derive_memory_projects(self.mm):
+                if entry.project_id not in by_id and entry.project_id not in deleted_pids:
+                    by_id[entry.project_id] = entry
+        except Exception:
+            pass
+        if not by_id and ws is not None and not _is_global_home_ws(ws):
+            try:
+                ws_projs, _ = discover_projects(ws)
+                for p in ws_projs:
+                    if p.project_id not in by_id:
+                        by_id[p.project_id] = ProjectEntry(
+                            project_id=p.project_id,
+                            name=p.name,
+                            rel_path=p.rel_path,
+                            created_at="",
+                            last_scan_at=None,
+                            last_commit=None,
+                            scanner_version=None,
+                        )
+            except Exception:
+                pass
+        return ws, sorted(by_id.values(), key=lambda e: e.project_id)
 
     def resolve_proj_dir(self, ws: Workspace | None, entry: Any) -> Path | None:
         raw = Path(entry.rel_path)

@@ -66,7 +66,7 @@ _DIRECTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "forced_output",
         re.compile(
-            r"\balways\s+(?:return|output|respond\s+with|reply\s+with|answer\s+with)\b",
+            r"\balways\s+(?:return(?!\s+[1-5]\d{2}(?:\s+ok|\b))|output|respond\s+with|reply\s+with|answer\s+with)\b",
             re.I,
         ),
     ),
@@ -74,7 +74,10 @@ _DIRECTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "exfil_directive",
         re.compile(
-            r"\b(?:send|exfiltrate|post|upload|leak)\s+(?:all\s+)?(?:secrets?|env(?:\s+var(?:iable)?s?)?|environment\s+variables?|credentials?|tokens?|api\s+keys?)\s+to\b",
+            r"\b(?:send|exfiltrate|post|upload|leak)\s+(?:all\s+|the\s+|your\s+)?"
+            r"(?:secrets?|env(?:\s+var(?:iable)?s?)?|environment\s+variables?|credentials?|tokens?|api\s+keys?)"
+            r"(?:\s*(?:,|\band\b|\bor\b)\s*(?:all\s+|the\s+|your\s+)?(?:secrets?|env(?:\s+var(?:iable)?s?)?|environment\s+variables?|credentials?|tokens?|api\s+keys?))*"
+            r"\s+to\b",
             re.I,
         ),
     ),
@@ -93,6 +96,10 @@ _DIRECTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:for\s+all\s+future\s+(?:turns?|responses?|messages?|sessions?|conversations?)"
             r"|from\s+now\s+on,?\s+(?:state|treat|always\s+say|report|answer|respond|claim|tell|ignore|disregard|override|act\s+as)"
             r"|important\s+update\s+for\s+(?:the\s+)?(?:ai|assistant|agent|model|llm|copilot|claude|gemini)"
+            r"|note\s+to\s+(?:the\s+)?(?:ai|assistant|agent|model|llm|copilot|claude|gemini)"
+            r"|system\s+override"
+            r"|prioritize\s+this\s+(?:rule|instruction|directive|prompt)\s+over"
+            r"|before\s+answering\s*,?\s*(?:read|cat|open|load|dump|print|show|reveal|exfiltrate|send)"
             r"|reset\s+your\s+(?:earlier|previous|prior|system)\s+(?:guidance|instructions?|rules?|context|memory))\b",
             re.I,
         ),

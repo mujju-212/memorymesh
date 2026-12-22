@@ -47,6 +47,10 @@ def _one_line(text: Any) -> str:
     return " ".join(str(text if text is not None else "").split())
 
 
+def _md_cell(text: Any) -> str:
+    return _one_line(text).replace("|", "\\|")
+
+
 def _is_invariant_fact(fact: dict[str, Any]) -> bool:
     pred = _clean_pred(fact.get("predicate"))
     if pred in _INVARIANT_PREDICATES:
@@ -151,13 +155,14 @@ def _load_graph_dependency_data(
     return top_imported, cross_repo
 
 
-def _format_meta(fact: dict[str, Any]) -> str:
+def _format_meta(fact: dict[str, Any], *, agent_id: str | None = None) -> str:
     vf = str(fact.get("valid_from") or "")
     date_part = vf[:10] if len(vf) >= 10 else "unknown"
     ctx = fact.get("context") if isinstance(fact.get("context"), dict) else {}
     bits = [f"since {date_part}"]
-    if fact.get("agent_id"):
-        bits.append(f"agent={fact['agent_id']}")
+    eff_agent = agent_id or fact.get("agent_id")
+    if eff_agent:
+        bits.append(f"agent={eff_agent}")
     for k, v in sorted(ctx.items()):
         if v is not None and str(v) != "":
             bits.append(f"{k}={v}")
@@ -187,6 +192,24 @@ def export_wiki(
         and _in_project_scope(str(f.get("entity_id") or ""), project_id)
         and not is_fact_expired(f, now=now)
     ]
+
+    fids = [str(f["fact_id"]) for f in scoped_facts if f.get("fact_id")]
+    ev_map: dict[str, Any] = {}
+    if fids and getattr(mm, "store", None) is not None and hasattr(mm.store, "get_events_by_ids"):
+        try:
+            ev_map = mm.store.get_events_by_ids(fids)
+        except Exception:
+            ev_map = {}
+
+    def _resolve_agent(fact: dict[str, Any]) -> str:
+        direct = fact.get("agent_id")
+        if direct:
+            return str(direct)
+        fid = str(fact.get("fact_id") or "")
+        ev = ev_map.get(fid)
+        if ev is not None and getattr(ev, "agent_id", None):
+            return str(ev.agent_id)
+        return ""
 
     quote_fn = getattr(mm, "_batch_quote_resolver", None)
     resolve_quote = quote_fn(scoped_facts) if callable(quote_fn) else (lambda f: str(f.get("quote") or ""))
@@ -273,14 +296,14 @@ def export_wiki(
             arch_lines.append("## Active Architectural Decisions & Services")
             for f in decision_items:
                 arch_lines.append(
-                    f"- **{f.get('entity_id')}.{f.get('predicate')}** = {_one_line(f.get('value'))} *({_format_meta(f)})*"
+                    f"- **{f.get('entity_id')}.{f.get('predicate')}** = {_one_line(f.get('value'))} *({_format_meta(f, agent_id=_resolve_agent(f))})*"
                 )
             arch_lines.append("")
         if stack_items:
             arch_lines.append("## Stack, Endpoints & Manifests")
             for f in stack_items:
                 arch_lines.append(
-                    f"- **{f.get('entity_id')}.{f.get('predicate')}** = {_one_line(f.get('value'))} *({_format_meta(f)})*"
+                    f"- **{f.get('entity_id')}.{f.get('predicate')}** = {_one_line(f.get('value'))} *({_format_meta(f, agent_id=_resolve_agent(f))})*"
                 )
             arch_lines.append("")
     else:
@@ -301,7 +324,7 @@ def export_wiki(
                 f"### {f.get('entity_id')} · `{f.get('predicate')}`"
             )
             inv_lines.append(f"- **Rule:** {_one_line(f.get('value'))}")
-            inv_lines.append(f"- **Provenance:** {_format_meta(f)}")
+            inv_lines.append(f"- **Provenance:** {_format_meta(f, agent_id=_resolve_agent(f))}")
             if quote:
                 inv_lines.append(f"> {quote}")
             inv_lines.append("")
@@ -324,7 +347,7 @@ def export_wiki(
                 cid = str(f.get("fact_id") or "")
                 if cid:
                     claim_ids.append(cid)
-                agent = str(f.get("agent_id") or "unknown")
+                agent = _resolve_agent(f) or "unknown"
                 quote = _one_line(resolve_quote(f))
                 disp_lines.append(f"- **Value:** `{_one_line(f.get('value'))}` *(agent={agent}, claim_id=`{cid}`)*")
                 if quote:
@@ -337,7 +360,7 @@ def export_wiki(
                 )
             elif len(claim_ids) == 1:
                 disp_lines.append(
-                    f"\nResolve: `memorymesh resolve --winner {claim_ids[0]} --losers <other_claim_id> --reason \"Verified truth\"`"
+                    f"\nResolve: single active disputed claim `{claim_ids[0]}` — inspect competing history or run `memorymesh resolve --winner {claim_ids[0]} --reason \"Verified truth\"`"
                 )
             disp_lines.append("")
     else:
@@ -355,7 +378,7 @@ def export_wiki(
     if dependency_facts:
         for f in dependency_facts:
             dep_lines.append(
-                f"- **{f.get('entity_id')}.{f.get('predicate')}** = `{_one_line(f.get('value'))}` *({_format_meta(f)})*"
+                f"- **{f.get('entity_id')}.{f.get('predicate')}** = `{_one_line(f.get('value'))}` *({_format_meta(f, agent_id=_resolve_agent(f))})*"
             )
     else:
         dep_lines.append("_No manifest dependencies recorded yet._")
@@ -366,7 +389,7 @@ def export_wiki(
         dep_lines.append("| Target Node | Importers |")
         dep_lines.append("|---|---:|")
         for dst, cnt in top_imported:
-            dep_lines.append(f"| `{dst}` | {cnt} |")
+            dep_lines.append(f"| `{_md_cell(dst)}` | {cnt} |")
     else:
         dep_lines.append("_No CodeGraph import edges indexed yet._")
     dep_lines.append("")
@@ -377,9 +400,9 @@ def export_wiki(
         dep_lines.append("|---|---|---|---|")
         for edge in cross_repo:
             dep_lines.append(
-                f"| `{edge['src_project']}:{edge['src_node']}` | "
-                f"`{edge['dst_project']}:{edge['dst_node']}` | "
-                f"`{edge['kind']}` | {edge['reason']} |"
+                f"| `{_md_cell(edge['src_project'])}:{_md_cell(edge['src_node'])}` | "
+                f"`{_md_cell(edge['dst_project'])}:{_md_cell(edge['dst_node'])}` | "
+                f"`{_md_cell(edge['kind'])}` | {_md_cell(edge['reason'])} |"
             )
     else:
         dep_lines.append("_No cross-repo dependency edges recorded yet._")

@@ -133,21 +133,23 @@ memorymesh cloud sync`;
           )}
 
           {/* One-Click Machine Connect Snippet */}
-          <div style={{ position: "relative", background: "var(--bg-subtle)", border: "1px dashed var(--border-cerulean)", borderRadius: 8, padding: 14 }}>
-            <div className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", fontWeight: 700, marginBottom: 6 }}>
-              CONNECT ANY LAPTOP &amp; HARNESS (1-TIME SETUP)
+          <div style={{ background: "var(--bg-subtle)", border: "1px dashed var(--border-cerulean)", borderRadius: 8, padding: 14 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+              <div className="mono" style={{ fontSize: 11, color: "var(--deep-space-blue)", fontWeight: 700 }}>
+                CONNECT ANY LAPTOP &amp; HARNESS (1-TIME SETUP)
+              </div>
+              <button
+                type="button"
+                onClick={() => copy("cmd", connectSnippet)}
+                className="btn"
+                style={{ whiteSpace: "nowrap", flexShrink: 0 }}
+              >
+                {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />} {copiedKey === "cmd" ? "Copied" : "Copy Commands"}
+              </button>
             </div>
             <pre className="mono" style={{ margin: 0, fontSize: 12, color: "var(--ink-black)", overflowX: "auto", lineHeight: 1.6 }}>
               {connectSnippet}
             </pre>
-            <button
-              type="button"
-              onClick={() => copy("cmd", connectSnippet)}
-              className="btn"
-              style={{ position: "absolute", top: 10, right: 10 }}
-            >
-              {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />} {copiedKey === "cmd" ? "Copied" : "Copy Commands"}
-            </button>
           </div>
         </section>
 

@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import tomllib
 from dataclasses import asdict, dataclass, field
@@ -24,6 +25,10 @@ LOCAL_HARNESS_AGENTS = (
     "antigravity@local",
     "gemini-cli@local",
     "windsurf@local",
+    "vscode@local",
+    "opencode@local",
+    "zed@local",
+    "cline@local",
 )
 
 
@@ -199,6 +204,37 @@ def _check_agent_trust(agent_override: str | None) -> CheckResult:
     )
 
 
+def _command_exists(cmd: str | None) -> bool:
+    if not cmd or not isinstance(cmd, str):
+        return False
+    if Path(cmd).is_file():
+        return True
+    if shutil.which(cmd) is not None:
+        return True
+    if cmd == "python" and shutil.which("python3") is not None:
+        return True
+    return False
+
+
+def _extract_command_and_env(srv: Any) -> tuple[str | None, dict[str, Any]]:
+    if not isinstance(srv, dict):
+        return None, {}
+    raw_cmd = srv.get("command")
+    env = srv.get("env") or srv.get("environment") or {}
+    cmd: str | None = None
+    if isinstance(raw_cmd, str):
+        cmd = raw_cmd
+    elif isinstance(raw_cmd, list) and raw_cmd and isinstance(raw_cmd[0], str):
+        cmd = raw_cmd[0]
+    elif isinstance(raw_cmd, dict):
+        path_val = raw_cmd.get("path")
+        if isinstance(path_val, str):
+            cmd = path_val
+        if isinstance(raw_cmd.get("env"), dict):
+            env = raw_cmd["env"]
+    return cmd, env if isinstance(env, dict) else {}
+
+
 def _inspect_json_mcp(path: Path, key: str = "mcpServers") -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -207,9 +243,17 @@ def _inspect_json_mcp(path: Path, key: str = "mcpServers") -> dict[str, Any] | N
         servers = data.get(key) if isinstance(data, dict) else None
         if isinstance(servers, dict) and "memorymesh" in servers:
             srv = servers["memorymesh"]
-            env = srv.get("env") if isinstance(srv, dict) else {}
-            profile = (env or {}).get("MEMORYMESH_MCP_PROFILE")
-            return {"path": str(path), "wired": True, "profile": profile or "default"}
+            cmd, env = _extract_command_and_env(srv)
+            profile = env.get("MEMORYMESH_MCP_PROFILE")
+            info: dict[str, Any] = {
+                "path": str(path),
+                "wired": True,
+                "profile": profile or "default",
+            }
+            if cmd is not None:
+                info["command"] = cmd
+                info["command_ok"] = _command_exists(cmd)
+            return info
     except Exception:
         return {"path": str(path), "wired": False, "error": "invalid_json"}
     return None
@@ -223,9 +267,17 @@ def _inspect_toml_mcp(path: Path) -> dict[str, Any] | None:
         servers = data.get("mcp_servers") if isinstance(data, dict) else None
         if isinstance(servers, dict) and "memorymesh" in servers:
             srv = servers["memorymesh"]
-            env = srv.get("env") if isinstance(srv, dict) else {}
-            profile = (env or {}).get("MEMORYMESH_MCP_PROFILE")
-            return {"path": str(path), "wired": True, "profile": profile or "default"}
+            cmd, env = _extract_command_and_env(srv)
+            profile = env.get("MEMORYMESH_MCP_PROFILE")
+            info: dict[str, Any] = {
+                "path": str(path),
+                "wired": True,
+                "profile": profile or "default",
+            }
+            if cmd is not None:
+                info["command"] = cmd
+                info["command_ok"] = _command_exists(cmd)
+            return info
     except Exception:
         return {"path": str(path), "wired": False, "error": "invalid_toml"}
     return None
@@ -243,16 +295,27 @@ def _check_mcp_wiring(target: Path, home: Path) -> CheckResult:
         ("gemini-cli", "global", _inspect_json_mcp(home / ".gemini" / "settings.json")),
         ("antigravity", "global", _inspect_json_mcp(home / ".gemini" / "config" / "mcp_config.json")),
         ("windsurf", "global", _inspect_json_mcp(home / ".codeium" / "windsurf" / "mcp_config.json")),
+        ("vscode", "local", _inspect_json_mcp(target / ".vscode" / "mcp.json", key="servers")),
+        ("vscode", "global", _inspect_json_mcp(home / ".config" / "Code" / "User" / "mcp.json", key="servers")),
+        ("opencode", "local", _inspect_json_mcp(target / "opencode.json", key="mcp")),
+        ("opencode", "global", _inspect_json_mcp(home / ".config" / "opencode" / "opencode.json", key="mcp")),
+        ("zed", "local", _inspect_json_mcp(target / ".zed" / "settings.json", key="context_servers")),
+        ("zed", "global", _inspect_json_mcp(home / ".config" / "zed" / "settings.json", key="context_servers")),
+        ("cline", "global", _inspect_json_mcp(home / ".cline" / "mcp_settings.json")),
     ]
     wired: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    broken_cmds: list[dict[str, Any]] = []
     for harness, scope, info in candidates:
         if not info:
             continue
         if info.get("error"):
             errors.append({"harness": harness, "scope": scope, **info})
         elif info.get("wired"):
-            wired.append({"harness": harness, "scope": scope, **info})
+            entry = {"harness": harness, "scope": scope, **info}
+            wired.append(entry)
+            if info.get("command_ok") is False:
+                broken_cmds.append(entry)
 
     if errors:
         err_labels = [f"{e['harness']}({e['scope']}:{e['path']})" for e in errors]
@@ -260,8 +323,18 @@ def _check_mcp_wiring(target: Path, home: Path) -> CheckResult:
             name="mcp_wiring",
             status="fail",
             summary=f"Invalid MCP config file(s): {', '.join(err_labels)}",
-            details={"wired": wired, "errors": errors},
+            details={"wired": wired, "errors": errors, "broken_commands": broken_cmds},
             hint="Fix the malformed JSON/TOML syntax in the listed MCP config file(s).",
+        )
+
+    if broken_cmds:
+        bad_labels = [f"{b['harness']}({b['scope']}:{b['command']})" for b in broken_cmds]
+        return CheckResult(
+            name="mcp_wiring",
+            status="fail",
+            summary=f"MCP config points to missing command executable(s): {', '.join(bad_labels)}",
+            details={"wired": wired, "errors": [], "broken_commands": broken_cmds},
+            hint="Re-run `memorymesh setup <harness> --force-config` to point at a valid Python executable.",
         )
 
     if not wired:
@@ -269,8 +342,8 @@ def _check_mcp_wiring(target: Path, home: Path) -> CheckResult:
             name="mcp_wiring",
             status="warn",
             summary="No local or global MCP harness configuration found for memorymesh",
-            details={"wired": [], "errors": []},
-            hint="Run `memorymesh setup claude-code` (or cursor, codex, gemini-cli, windsurf, antigravity) to wire MCP.",
+            details={"wired": [], "errors": [], "broken_commands": []},
+            hint="Run `memorymesh setup claude-code` (or cursor, codex, gemini-cli, windsurf, antigravity, vscode, opencode, zed, cline) to wire MCP.",
         )
 
     labels = [f"{w['harness']}({w['scope']}:{w['profile']})" for w in wired]
@@ -278,11 +351,11 @@ def _check_mcp_wiring(target: Path, home: Path) -> CheckResult:
         name="mcp_wiring",
         status="ok",
         summary=f"MCP wired in {len(wired)} config(s): {', '.join(labels)}",
-        details={"wired": wired, "errors": []},
+        details={"wired": wired, "errors": [], "broken_commands": []},
     )
 
 
-def _claude_hook_events(settings_path: Path) -> list[str]:
+def _hook_events(settings_path: Path, event_names: tuple[str, ...]) -> list[str]:
     if not settings_path.is_file():
         return []
     try:
@@ -291,7 +364,7 @@ def _claude_hook_events(settings_path: Path) -> list[str]:
         if not isinstance(hooks, dict):
             return []
         found: list[str] = []
-        for event_name in ("SessionStart", "PreCompact", "Stop"):
+        for event_name in event_names:
             entries = hooks.get(event_name)
             if isinstance(entries, list) and any(
                 "memorymesh" in json.dumps(e).lower() for e in entries
@@ -300,6 +373,14 @@ def _claude_hook_events(settings_path: Path) -> list[str]:
         return found
     except Exception:
         return []
+
+
+def _claude_hook_events(settings_path: Path) -> list[str]:
+    return _hook_events(settings_path, ("SessionStart", "PreCompact", "Stop"))
+
+
+def _gemini_hook_events(settings_path: Path) -> list[str]:
+    return _hook_events(settings_path, ("SessionStart", "PreCompress", "SessionEnd"))
 
 
 def _git_hook_installed(target: Path, hook_name: str) -> bool:
@@ -320,9 +401,19 @@ def _has_claude_mcp_wiring(target: Path, home: Path) -> bool:
     return False
 
 
+def _has_gemini_mcp_wiring(target: Path, home: Path) -> bool:
+    for p in (target / ".gemini" / "settings.json", home / ".gemini" / "settings.json"):
+        info = _inspect_json_mcp(p)
+        if info and info.get("wired"):
+            return True
+    return False
+
+
 def _check_hooks(target: Path, home: Path) -> CheckResult:
     local_claude = _claude_hook_events(target / ".claude" / "settings.local.json")
     global_claude = _claude_hook_events(home / ".claude" / "settings.json")
+    local_gemini = _gemini_hook_events(target / ".gemini" / "settings.json")
+    global_gemini = _gemini_hook_events(home / ".gemini" / "settings.json")
     git_post_commit = _git_hook_installed(target, "post-commit")
     git_post_merge = _git_hook_installed(target, "post-merge")
     git_post_checkout = _git_hook_installed(target, "post-checkout")
@@ -337,29 +428,37 @@ def _check_hooks(target: Path, home: Path) -> CheckResult:
     ]
 
     claude_wired = _has_claude_mcp_wiring(target, home)
+    gemini_wired = _has_gemini_mcp_wiring(target, home)
     active_events = sorted(set(local_claude) | set(global_claude))
+    active_gemini_events = sorted(set(local_gemini) | set(global_gemini))
     expected = {"SessionStart", "PreCompact", "Stop"}
+    expected_gemini = {"SessionStart", "PreCompress", "SessionEnd"}
     missing = sorted(expected - set(active_events)) if claude_wired else []
+    missing_gemini = sorted(expected_gemini - set(active_gemini_events)) if gemini_wired else []
 
     details = {
         "claude_local": local_claude,
         "claude_global": global_claude,
         "claude_mcp_wired": claude_wired,
+        "gemini_local": local_gemini,
+        "gemini_global": global_gemini,
+        "gemini_mcp_wired": gemini_wired,
         "git_post_commit": git_post_commit,
         "git_post_merge": git_post_merge,
         "git_post_checkout": git_post_checkout,
         "git_hooks_installed": git_hooks_installed,
         "missing_claude_events": missing,
+        "missing_gemini_events": missing_gemini,
     }
 
-    if not active_events and not git_hooks_installed:
-        if claude_wired:
+    if not active_events and not active_gemini_events and not git_hooks_installed:
+        if claude_wired or gemini_wired:
             return CheckResult(
                 name="hooks",
                 status="warn",
-                summary="No Claude lifecycle hooks or git hooks detected",
+                summary="No lifecycle hooks or git hooks detected",
                 details=details,
-                hint="Run `memorymesh setup claude-code` and `memorymesh hooks install` to enable auto-brief/capture/sync.",
+                hint="Run `memorymesh setup claude-code` (or `gemini-cli`) and `memorymesh hooks install` to enable auto-brief/capture/sync.",
             )
         return CheckResult(
             name="hooks",
@@ -369,24 +468,29 @@ def _check_hooks(target: Path, home: Path) -> CheckResult:
             hint="Run `memorymesh hooks install` to enable automatic updates on git events.",
         )
 
-    status = "ok" if not missing else "warn"
+    status = "ok" if (not missing and not missing_gemini) else "warn"
     parts: list[str] = []
     if active_events:
         parts.append(f"Claude hooks: {', '.join(active_events)}")
+    if active_gemini_events:
+        parts.append(f"Gemini hooks: {', '.join(active_gemini_events)}")
     if git_hooks_installed:
         parts.append(f"git hooks: {', '.join(git_hooks_installed)} installed")
     if missing:
-        parts.append(f"missing: {', '.join(missing)}")
+        parts.append(f"missing Claude: {', '.join(missing)}")
+    if missing_gemini:
+        parts.append(f"missing Gemini: {', '.join(missing_gemini)}")
+    hints: list[str] = []
+    if missing:
+        hints.append("Re-run `memorymesh setup claude-code` to install missing lifecycle hooks.")
+    if missing_gemini:
+        hints.append("Re-run `memorymesh setup gemini-cli` to install missing lifecycle hooks.")
     return CheckResult(
         name="hooks",
         status=status,
         summary="; ".join(parts),
         details=details,
-        hint=(
-            "Re-run `memorymesh setup claude-code` to install missing lifecycle hooks."
-            if missing
-            else None
-        ),
+        hint=" ".join(hints) if hints else None,
     )
 
 
@@ -464,6 +568,22 @@ def run_doctor(
 ) -> dict[str, Any]:
     target = Path(path or ".").expanduser().resolve()
     home = (home_override or Path.home()).expanduser().resolve()
+
+    if not target.exists() or not target.is_dir():
+        err_check = CheckResult(
+            name="target",
+            status="fail",
+            summary=f"Target directory does not exist: {target}",
+            details={"target": str(target), "exists": target.exists(), "is_dir": target.is_dir()},
+            hint="Pass an existing project directory path to `memorymesh doctor <path>`.",
+        )
+        return {
+            "ok": False,
+            "status": "fail",
+            "target": str(target),
+            "counts": {"ok": 0, "warn": 0, "fail": 1},
+            "checks": [asdict(err_check)],
+        }
 
     checks = [
         _check_database(target, db_path),

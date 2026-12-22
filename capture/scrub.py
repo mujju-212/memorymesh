@@ -61,7 +61,7 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"(?i)([\"']?(?:[a-z0-9_-]*?(?:password|passwd|client[_-]?secret|secret(?:[_-]?key)?|api[_-]?key|token))[\"']?)"
-            r"\s*[:=]\s*(?:['\"](?!\[REDACTED)[^\s'\"]{6,}['\"]|(?!\[REDACTED)[^\s'\",}]{5,}[^\s'\",}.;)])"
+            r"\s*[:=]\s*(?:['\"](?!\[REDACTED)[^\s'\"]{4,}['\"]|(?!\[REDACTED)[^\s'\",}]{3,}[^\s'\",}.;)])"
         ),
         r"\1=[REDACTED]",
     ),

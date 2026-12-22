@@ -227,7 +227,7 @@ def test_mcp_project_isolation_and_fts_sql_pushdown(tmp_path: Path, monkeypatch)
             asyncio.run(server.call_tool("recall", {"path": str(proj_a), "query": "deadline"}))
         )
         entities_a = {b["entity"] for b in rec_a["primary_beliefs"]}
-        assert "project:alpha/api-gateway" in entities_a
+        assert "project:alpha/gateway" in entities_a
         assert not any(e.startswith("project:beta/") for e in entities_a)
 
         # Phase 5 MCP impact + verify_project tools work cleanly

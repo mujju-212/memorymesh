@@ -94,6 +94,14 @@ def _init_payload(loc, res, notes) -> dict:
 
 
 def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] | frozenset[str] | None = None) -> list:
+    def _notify_workspace(loc) -> None:
+        if on_workspace is None:
+            return
+        try:
+            on_workspace(loc.ws.root, loc.project_dir)
+        except TypeError:
+            on_workspace(loc.ws.root)
+
     def get_context(
         query: Optional[str] = None,
         budget_tokens: int = 2000,
@@ -109,8 +117,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
             if scope not in SCOPES:
                 return f"MemoryMesh: scope must be one of {list(SCOPES)}"
             loc = locate(path=path, project_id=project)
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             if refresh:
                 ops.update_project(loc)
             return build_context(
@@ -191,8 +198,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
         """Scan state of the project: last scan, staleness vs git HEAD, pending count."""
         try:
             loc = locate(path=path, project_id=project)
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             return {"ok": True, **ops.project_status(loc), **code_staleness_info()}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -226,8 +232,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
                 loc, notes = r.loc, r.notes
             else:
                 loc, notes = locate(path=path, project_id=project), []
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             return _init_payload(loc, ops.init_project(loc, force=force, git_history=git_history, include_codebase=include_codebase), notes)
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -243,8 +248,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
         """Re-scan changed files; new values supersede old, removed facts end. plan=true previews only."""
         try:
             loc = locate(path=path, project_id=project)
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             res = ops.update_project(
                 loc,
                 plan=plan,
@@ -271,8 +275,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
         refs to acknowledge them; use ack=['enrichment'] when first-time doc reading is done."""
         try:
             loc = locate(path=path, project_id=project)
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             return ops.pending(loc, ack)
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -289,8 +292,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
 
         try:
             loc = locate(path=path, project_id=project)
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             mm = MemoryMesh(db_path=str(loc.db_path))
             try:
                 facts = mm.store.list_facts()
@@ -341,8 +343,7 @@ def register_workspace_tools(mcp, on_workspace=None, *, allowed_tools: set[str] 
 
         try:
             loc = locate(path=path, project_id=project)
-            if on_workspace is not None:
-                on_workspace(loc.ws.root)
+            _notify_workspace(loc)
             row = loc.registry().get(loc.project_id)
             proj_cfg = load_project(loc.project_dir, loc.ws.root)
             ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE

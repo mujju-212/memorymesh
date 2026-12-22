@@ -400,10 +400,15 @@ def update_project(
             eng = getattr(active_gw, "mesh", None) or getattr(active_gw, "engine", None)
             if eng is not None and hasattr(eng, "update_codebase"):
                 try:
-                    if eng.store.list_code_manifest(include_deleted=False):
-                        report.codebase_summary = eng.update_codebase(root, include_docs=True)
+                    prefix = f"{project_id}::"
+                    has_proj_manifest = any(
+                        str(r.get("rel_path") or "").startswith(prefix)
+                        for r in eng.store.list_code_manifest(include_deleted=False)
+                    )
+                    if has_proj_manifest:
+                        report.codebase_summary = eng.update_codebase(root, include_docs=True, project_id=project_id)
                     else:
-                        report.codebase_summary = eng.init_codebase(root, include_docs=True)
+                        report.codebase_summary = eng.init_codebase(root, include_docs=True, project_id=project_id)
                 except Exception as exc:
                     report.codebase_summary = {"error": f"{type(exc).__name__}: {exc}"}
 

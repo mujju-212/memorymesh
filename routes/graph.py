@@ -561,6 +561,16 @@ def build_graph_router(ctx: WebContext) -> APIRouter:
                 return ps.owner_id
             return None
 
+        def _fact_belongs_to_project(ent_id: str, pid: str) -> bool:
+            if not pid:
+                return False
+            return (
+                ent_id == f"project:{pid}"
+                or ent_id.startswith(f"project:{pid}/")
+                or ent_id == pid
+                or ent_id.startswith(f"{pid}/")
+            )
+
         pages_by_entity: dict[str, dict[str, Any]] = {}
         collapsed_configs_by_proj: dict[str, list[dict[str, Any]]] = {}
         collapsed_config_seen: dict[str, set[tuple[str, str]]] = {}
@@ -866,7 +876,10 @@ def build_graph_router(ctx: WebContext) -> APIRouter:
                             in_links.setdefault(d_sub, {})[s_sub] = in_links.get(d_sub, {}).get(s_sub, 0) + 1
 
                     # Map project-scoped memory beliefs for cross-linking into overview & subsystems
-                    proj_mem_pages = [p for p in memory_pages if p.get("project_id") == pid_code]
+                    proj_mem_pages = [
+                        p for p in memory_pages
+                        if p.get("project_id") == pid_code or _fact_belongs_to_project(str(p.get("entity_id") or ""), pid_code)
+                    ]
                     proj_all_facts = [af for p in proj_mem_pages for af in p.get("active_facts", [])]
                     total_files = sum(len(v) for v in subsys_files.values())
                     total_syms = sum(len(v) for v in subsys_syms.values())
@@ -1209,7 +1222,10 @@ def build_graph_router(ctx: WebContext) -> APIRouter:
                 af for af in (proj_root_page["active_facts"] if proj_root_page else [])
                 if str(af.get("fact_id") or "") not in cfg_fact_ids
             ]
-            proj_mem_pages = [p for p in memory_pages if p.get("project_id") == pid_code]
+            proj_mem_pages = [
+                p for p in memory_pages
+                if p.get("project_id") == pid_code or _fact_belongs_to_project(str(p.get("entity_id") or ""), pid_code)
+            ]
             proj_all_facts = [af for p in proj_mem_pages for af in p.get("active_facts", [])]
             lang_summary = ", ".join(f"{k} ({v})" for k, v in sorted(lang_counts.items(), key=lambda kv: -kv[1])[:6])
             ov_narrative = (

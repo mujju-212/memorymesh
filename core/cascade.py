@@ -16,16 +16,39 @@ from memorymesh.core.predicates import PredicateRegistry
 
 def _condition_holds_on_fact(fact: DerivedFact, cond: dict[str, Any], value_type: str) -> bool:
     try:
-        op_norm = _normalize_op(cond["op"])
-        if fact.polarity:
-            return eval_condition(fact.value, cond["op"], cond["value"], value_type)
-        if value_type == "bool":
-            return not eval_condition(fact.value, cond["op"], cond["value"], value_type)
-        # Non-bool negated fact (entity.pred != fact.value) only speaks to fact.value:
-        if op_norm == "ne":
-            return compare_values(fact.value, cond["value"], value_type) == "EQUIVALENT"
-        # eq, in, lt, le, gt, ge cannot be proven from != fact.value
-        return False
+        from memorymesh.core.normalize import normalize_value
+
+        op_raw = str(cond["op"]).strip().lower()
+        op_norm = _normalize_op(op_raw)
+        if op_raw == "not_in":
+            op_norm = "not_in"
+        try:
+            if fact.polarity:
+                if op_norm == "not_in":
+                    items = cond["value"] if isinstance(cond["value"], (list, tuple, set)) else [str(cond["value"])]
+                    return not any(eval_condition(fact.value, "eq", item, value_type) for item in items)
+                return eval_condition(fact.value, cond["op"], cond["value"], value_type)
+            if value_type == "bool":
+                return not eval_condition(fact.value, cond["op"], cond["value"], value_type)
+            # Non-bool negated fact (entity.pred != fact.value) only speaks to fact.value:
+            if op_norm == "ne":
+                return compare_values(fact.value, cond["value"], value_type) == "EQUIVALENT"
+            # eq, in, lt, le, gt, ge cannot be proven from != fact.value
+            return False
+        except ValueError:
+            # Fallback for non-semver strings (e.g. "15-alpine", "sqlalchemy-1.4")
+            if not fact.polarity:
+                return False
+            a_s = normalize_value(fact.value, "string")
+            if op_norm == "eq":
+                return a_s == normalize_value(cond["value"], "string")
+            if op_norm == "ne":
+                return a_s != normalize_value(cond["value"], "string")
+            if op_norm in {"in", "not_in"}:
+                items = cond["value"] if isinstance(cond["value"], (list, tuple, set)) else [str(cond["value"])]
+                matched = any(a_s == normalize_value(item, "string") for item in items)
+                return matched if op_norm == "in" else not matched
+            return False
     except (ValueError, KeyError):
         return False
 

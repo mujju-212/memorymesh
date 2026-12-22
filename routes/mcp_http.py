@@ -19,6 +19,7 @@ import base64
 import hashlib
 import hmac
 import html
+import inspect
 import json
 import os
 import secrets
@@ -37,7 +38,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.events import EventType, EvidenceBasis, ExtractionLabel, Role, SourceClass
-from memorymesh.mcp_server.server import CORE_MCP_TOOLS, SERVER_INSTRUCTIONS, _normalize_predicate
+from memorymesh.mcp_server.server import (
+    CORE_MCP_TOOLS,
+    SERVER_INSTRUCTIONS,
+    _UNREGISTERED_ALLOWED_CLASSES,
+    _normalize_predicate,
+)
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_SERVER_NAME = "memorymesh"
@@ -58,6 +64,7 @@ _PATH_TOOLS: frozenset[str] = frozenset({
     "update_project",
     "project_status",
     "project_pending",
+    "ingest_transcript",
 })
 _CLOUD_BLOCKED_FS_TOOLS: frozenset[str] = frozenset({
     "impact",
@@ -66,6 +73,7 @@ _CLOUD_BLOCKED_FS_TOOLS: frozenset[str] = frozenset({
     "update_project",
     "project_status",
     "project_pending",
+    "ingest_transcript",
 })
 
 
@@ -193,6 +201,7 @@ class _OAuthState:
     auth_codes: dict[str, dict[str, Any]] = field(default_factory=dict)
     access_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
     sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    deleted_sessions: set[str] = field(default_factory=set)
     csrf_secret: bytes = field(default_factory=_default_csrf_secret)
     kv: _UpstashOAuthKV = field(default_factory=_UpstashOAuthKV)
 
@@ -211,6 +220,8 @@ class _OAuthState:
             oldest_s = sorted(self.sessions.items(), key=lambda kv: kv[1].get("created_at", 0.0))
             for k, _ in oldest_s[: len(self.sessions) - _MAX_STORE_ENTRIES]:
                 self.sessions.pop(k, None)
+        if len(self.deleted_sessions) > _MAX_STORE_ENTRIES:
+            self.deleted_sessions.clear()
 
     def put_client(self, client_id: str, record: dict[str, Any], now: float) -> None:
         with self.lock:
@@ -264,12 +275,43 @@ class _OAuthState:
     def put_session(self, session_id: str, record: dict[str, Any], now: float) -> None:
         with self.lock:
             self._prune_unlocked(now)
+            self.deleted_sessions.discard(session_id)
             self.sessions[session_id] = record
         self.kv.set_json(f"mm:oauth:sess:{session_id}", record, _SESSION_TTL_SEC)
+
+    def get_session(self, session_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            if session_id in self.deleted_sessions:
+                return None
+            rec = self.sessions.get(session_id)
+        if rec is not None:
+            return rec
+        remote = self.kv.get_json(f"mm:oauth:sess:{session_id}")
+        if remote is not None:
+            with self.lock:
+                self.sessions[session_id] = remote
+        return remote
+
+    def is_session_invalid(self, session_id: str) -> bool:
+        with self.lock:
+            if session_id in self.deleted_sessions:
+                return True
+            tracking_active = bool(self.sessions) or bool(self.deleted_sessions)
+            if not tracking_active:
+                return False
+            if session_id in self.sessions:
+                return False
+        remote = self.kv.get_json(f"mm:oauth:sess:{session_id}")
+        if remote is not None:
+            with self.lock:
+                self.sessions[session_id] = remote
+            return False
+        return True
 
     def delete_session(self, session_id: str) -> None:
         with self.lock:
             self.sessions.pop(session_id, None)
+            self.deleted_sessions.add(session_id)
         self.kv.delete(f"mm:oauth:sess:{session_id}")
 
 
@@ -432,6 +474,7 @@ _ALL_MCP_TOOL_DEFS: list[dict[str, Any]] = [
             "valid_to": {"type": "string"},
             "event_type": {"type": "string", "default": "STATE"},
             "confidence_label": {"type": "string", "default": "EXTRACTED"},
+            "depends_on": {"type": "array", "items": {"type": "object"}},
             "polarity": {"type": "boolean", "default": True},
             "path": {"type": "string"},
             "project": {"type": "string"},
@@ -477,7 +520,11 @@ _ALL_MCP_TOOL_DEFS: list[dict[str, Any]] = [
     _tool_schema(
         "list_disputes",
         "List open disputes and items in the human review queue.",
-        {"path": {"type": "string"}},
+        {
+            "path": {"type": "string"},
+            "project": {"type": "string"},
+            "scope": {"type": "string"},
+        },
     ),
     _tool_schema(
         "retract_claim",
@@ -588,6 +635,7 @@ _ALL_MCP_TOOL_DEFS: list[dict[str, Any]] = [
             "subject": {"type": "string"},
             "project": {"type": "string"},
             "path": {"type": "string"},
+            "scope": {"type": "string"},
         },
         required=["draft_text"],
     ),
@@ -614,6 +662,20 @@ _ALL_MCP_TOOL_DEFS: list[dict[str, Any]] = [
             "path": {"type": "string"},
         },
         required=["canonical_entity", "alias"],
+    ),
+    _tool_schema(
+        "sync",
+        "Push local events to and pull remote events from the MemoryMesh hub.",
+        {"path": {"type": "string"}},
+    ),
+    _tool_schema(
+        "ingest_transcript",
+        "Ingest a JSON/JSONL session transcript file into MemoryMesh.",
+        {
+            "path": {"type": "string"},
+            "workspace_path": {"type": "string"},
+        },
+        required=["path"],
     ),
     _tool_schema(
         "project_status",
@@ -644,6 +706,7 @@ _WRITE_TOOLS: frozenset[str] = frozenset({
     "resolve_dispute",
     "promote_predicate",
     "register_alias",
+    "ingest_transcript",
     "init_project",
     "update_project",
 })
@@ -660,17 +723,27 @@ def _dispatch_tool(
     is_auth_required: bool = False,
 ) -> Any:
     from memorymesh.capture.scrub import scrub_secrets
+    from memorymesh.registry import ProjectRegistry
     from memorymesh.scan.injection import detect_injections
     from memorymesh.scan.runner import load_scrubber
+    from memorymesh.scope import LEVELS, ScopeContext, normalize_scope, parse_subject, qualify_subject
+    from memorymesh.workspace import Workspace, current_project, find_workspace, resolve_runtime_db_path
 
-    if name in _PATH_TOOLS:
-        if cloud_mode and name in _CLOUD_BLOCKED_FS_TOOLS:
-            raise PermissionError(
-                f"Local filesystem tool '{name}' is not available in Cloud mode"
-            )
-        if not (cloud_mode and name == "get_context"):
+    if cloud_mode and name in _CLOUD_BLOCKED_FS_TOOLS:
+        raise PermissionError(
+            f"Local filesystem tool '{name}' is not available in Cloud mode"
+        )
+    # Validate path / workspace_path whenever supplied on ANY tool (unless cloud get_context fallback)
+    if not (cloud_mode and name == "get_context"):
+        if args.get("path") is not None:
             _validate_tool_path(
                 args.get("path"),
+                db_path=db_path,
+                is_auth_required=is_auth_required,
+            )
+        if args.get("workspace_path") is not None:
+            _validate_tool_path(
+                args.get("workspace_path"),
                 db_path=db_path,
                 is_auth_required=is_auth_required,
             )
@@ -678,7 +751,146 @@ def _dispatch_tool(
     def _clean(text: str) -> str:
         return scrub_secrets(load_scrubber()(text))
 
+    def _open_or_reuse(target_db_str: str) -> tuple[MemoryMesh, bool]:
+        cur_db = getattr(mm, "_db_path_str", None)
+        if cur_db and cur_db != ":memory:":
+            try:
+                if Path(target_db_str).resolve() == Path(cur_db).resolve():
+                    return mm, False
+            except OSError:
+                pass
+        return MemoryMesh(db_path=str(Path(target_db_str).resolve())), True
+
+    def _resolve_target(
+        path_arg: str | None = None,
+        *,
+        require_ws_if_missing: bool = False,
+    ) -> tuple[MemoryMesh, Workspace | None, Path | None, bool]:
+        if cloud_mode:
+            return mm, None, None, False
+        if path_arg is not None and str(path_arg).strip():
+            start = Path(str(path_arg)).expanduser().resolve()
+            if start.is_file():
+                start = start.parent
+            ws = find_workspace(start)
+            if ws is None:
+                raise FileNotFoundError(
+                    f"no MemoryMesh workspace at or above {start}; "
+                    f"call init_project(path={str(start)!r}, create_workspace=True) first"
+                )
+            t_db = resolve_runtime_db_path(None, ws, os.environ)
+            t_mm, owns = _open_or_reuse(str(t_db))
+            return t_mm, ws, start, owns
+
+        # Check if the configured mm/db_path already lives inside a workspace
+        cur_db = getattr(mm, "_db_path_str", None) or (str(db_path) if db_path is not None else None)
+        if cur_db and cur_db != ":memory:":
+            p_db = Path(cur_db).resolve()
+            if p_db.parent.name == ".memorymesh":
+                ws = find_workspace(p_db.parent.parent)
+                if ws is not None:
+                    return mm, ws, ws.root, False
+
+        if require_ws_if_missing:
+            cur_root = Path(os.environ.get("MEMORYMESH_ROOT") or os.getcwd()).expanduser().resolve()
+            if cur_root.is_file():
+                cur_root = cur_root.parent
+            ws = find_workspace(cur_root)
+            if ws is not None:
+                t_db = resolve_runtime_db_path(None, ws, os.environ)
+                t_mm, owns = _open_or_reuse(str(t_db))
+                return t_mm, ws, cur_root, owns
+            raise FileNotFoundError(
+                "no MemoryMesh workspace found for project/scope routing; pass `path` or run init_project"
+            )
+        return mm, None, None, False
+
+    def _resolve_project_id(
+        ws: Workspace,
+        target_mm: MemoryMesh,
+        start_dir: Path | None,
+        project: str | None,
+    ) -> str | None:
+        entries = ProjectRegistry(str(target_mm.store.db_path)).list_projects()
+        if project:
+            if not any(e.project_id == project for e in entries):
+                known = ", ".join(e.project_id for e in entries) or "none"
+                raise ValueError(f"unknown project {project!r} (known: {known})")
+            return project
+        cur = current_project(ws, start_dir, entries) if start_dir is not None else None
+        if cur is not None:
+            return cur.project_id
+        if len(entries) == 1:
+            return entries[0].project_id
+        return None
+
+    def _resolve_scope(
+        ws: Workspace | None,
+        target_mm: MemoryMesh,
+        start_dir: Path | None,
+        project: str | None,
+        scope: str | None,
+    ) -> ScopeContext | None:
+        if scope is not None:
+            normalize_scope(scope)
+        if ws is None:
+            return None
+        proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+        eff_scope = scope or ("project" if proj_id else "all")
+        if eff_scope == "project" and not proj_id:
+            raise ValueError(
+                "scope='project' needs a project: pass `path` inside a project directory or explicit `project`"
+            )
+        return ScopeContext(workspace_id=ws.workspace_id, project_id=proj_id, scope=eff_scope)
+
+    def _qualify_subject(
+        subject: str,
+        ws: Workspace | None,
+        target_mm: MemoryMesh,
+        start_dir: Path | None,
+        *,
+        project: str | None,
+        level: str | None,
+    ) -> str:
+        if level is not None and level not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}, got {level!r}")
+        if ws is None:
+            return subject
+        if parse_subject(subject) is not None:
+            return subject.strip()
+        lvl = level or "project"
+        proj_id: str | None = None
+        if lvl == "project":
+            proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+            if proj_id is None:
+                raise ValueError(
+                    "not inside a registered project for bare subject; pass `path` inside a project, "
+                    "`project`, `level='workspace'`, or qualify as `project:<id>/<subject>`"
+                )
+        return qualify_subject(
+            subject,
+            level=lvl,
+            workspace_id=ws.workspace_id,
+            project_id=proj_id,
+            canonicalize=lambda s: target_mm._entity_resolver.resolve(s).entity_id,
+        )
+
+    def _refresh_summary(target_mm: MemoryMesh, proj_id: str | None = None) -> None:
+        try:
+            from memorymesh.context.summary import write_summary_file
+
+            db_p = getattr(target_mm, "_db_path_str", None)
+            if db_p and db_p != ":memory:" and Path(db_p).parent.name == ".memorymesh":
+                write_summary_file(target_mm, Path(db_p).parent.parent, project_id=proj_id, create_dir=False)
+        except Exception:
+            pass
+
     if name == "remember":
+        level = args.get("level")
+        if level is not None and level not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}, got {level!r}")
+        project = args.get("project")
+        path_arg = args.get("path")
         subject = str(args["subject"])
         raw_pred = str(args["predicate"])
         predicate = _normalize_predicate(raw_pred)
@@ -690,43 +902,77 @@ def _dispatch_tool(
         ev_type = EventType(str(args.get("event_type") or "STATE"))
         ext_label = ExtractionLabel(str(args.get("confidence_label") or "EXTRACTED"))
         ev_basis = EvidenceBasis(str(args.get("evidence_basis") or "OBSERVED"))
-        role = (
-            Role.WEB
-            if sc == SourceClass.EXTERNAL_UNTRUSTED
-            else (
-                Role.TOOL_OUTPUT
-                if sc in {SourceClass.SYSTEM_OF_RECORD, SourceClass.VERIFIED_TOOL}
-                else Role.USER
+
+        require_ws = bool(not cloud_mode and (project is not None or level is not None))
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            is_registered = agent_id in target_mm.trust_engine._agents_cfg
+            if not is_registered and sc not in _UNREGISTERED_ALLOWED_CLASSES:
+                return {
+                    "error": "source_class_not_allowed",
+                    "agent_id": agent_id,
+                    "source_class": sc.value,
+                    "detail": "Unregistered agent_id cannot write authoritative or verified source classes",
+                }
+            if not target_mm.trust_engine.is_source_class_allowed(agent_id, sc):
+                return {
+                    "error": "source_class_not_allowed",
+                    "agent_id": agent_id,
+                    "source_class": sc.value,
+                }
+            rejected_count = target_mm.store.count_rejected_by_agent(agent_id)
+            if rejected_count >= target_mm.cfg.max_rejected_per_agent:
+                return {"error": "rate_limit_exceeded", "rejected_count": rejected_count}
+
+            qualified_subject = (
+                _qualify_subject(
+                    subject,
+                    ws,
+                    target_mm,
+                    start_dir,
+                    project=project,
+                    level=level,
+                )
+                if ws is not None and (path_arg is not None or require_ws)
+                else subject
             )
-        )
-        return mm.remember(
-            subject=subject,
-            predicate=predicate,
-            value=_clean(value),
-            quote=_clean(raw_quote),
-            source_id=str(args.get("source_id") or agent_id),
-            source_class=sc,
-            agent_id=agent_id,
-            role=role,
-            context=args.get("context"),
-            valid_from=args.get("valid_from"),
-            valid_to=args.get("valid_to"),
-            valid_from_explicit=(args.get("valid_from") is not None),
-            event_type=ev_type,
-            extraction_label=ext_label,
-            evidence_basis=ev_basis,
-            polarity=bool(args.get("polarity", True)),
-        )
+            role = (
+                Role.WEB
+                if sc == SourceClass.EXTERNAL_UNTRUSTED
+                else (
+                    Role.TOOL_OUTPUT
+                    if sc in {SourceClass.SYSTEM_OF_RECORD, SourceClass.VERIFIED_TOOL}
+                    else Role.USER
+                )
+            )
+            return target_mm.remember(
+                subject=qualified_subject,
+                predicate=predicate,
+                value=_clean(value),
+                quote=_clean(raw_quote),
+                source_id=str(args.get("source_id") or agent_id),
+                source_class=sc,
+                agent_id=agent_id,
+                role=role,
+                context=args.get("context"),
+                valid_from=args.get("valid_from"),
+                valid_to=args.get("valid_to"),
+                valid_from_explicit=(args.get("valid_from") is not None),
+                event_type=ev_type,
+                extraction_label=ext_label,
+                evidence_basis=ev_basis,
+                depends_on=args.get("depends_on"),
+                polarity=bool(args.get("polarity", True)),
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "remember_note":
         text = str(args.get("note") or "").strip()
         if not text:
             raise ValueError("note must be non-empty")
         clean_note = _clean(text)
-        eff_subject = str(args.get("subject") or "").strip() or (
-            f"project:{args['project']}" if args.get("project") else "general"
-        )
-        eff_pred = _normalize_predicate(str(args.get("predicate") or "decision_note"))
         eff_ctx = dict(args["context"]) if isinstance(args.get("context"), dict) else None
         ttl_days = args.get("ttl_days")
         if ttl_days is not None:
@@ -734,146 +980,428 @@ def _dispatch_tool(
                 raise ValueError("ttl_days must be a positive integer")
             from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 
-            expires_at = (_dt.now(_tz.utc) + _td(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                expires_at = (_dt.now(_tz.utc) + _td(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except OverflowError as exc:
+                raise ValueError("ttl_days exceeds supported date range") from exc
             eff_ctx = dict(eff_ctx or {})
             eff_ctx["expires_at"] = expires_at
-        res = _dispatch_tool(
-            mm,
-            "remember",
-            {
-                "subject": eff_subject,
-                "predicate": eff_pred,
-                "value": clean_note,
-                "quote": clean_note,
-                "source_class": args.get("source_class", "AUTHORITATIVE_USER"),
-                "context": eff_ctx,
-                "event_type": args.get("event_type", "STATE"),
-            },
-            agent_id=agent_id,
-        )
-        if isinstance(res, dict) and "error" in res:
-            return res
-        return {"mode": "note", "saved": 1, "scrubbed_note": clean_note, "result": res}
+
+        path_arg = args.get("path")
+        project = args.get("project")
+        level = args.get("level")
+        raw_subject = str(args.get("subject") or "").strip()
+        raw_pred = args.get("predicate")
+        source_class = args.get("source_class", "AUTHORITATIVE_USER")
+        event_type = args.get("event_type", "STATE")
+
+        require_ws = bool(not cloud_mode and (project is not None or level is not None))
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            proj_id: str | None = None
+            eff_subject = raw_subject
+            if not eff_subject:
+                if ws is not None:
+                    try:
+                        proj_id = _resolve_project_id(ws, target_mm, start_dir, project)
+                    except Exception:
+                        proj_id = None
+                if proj_id:
+                    eff_subject = f"project:{proj_id}"
+                elif project:
+                    eff_subject = f"project:{project}"
+                elif ws is not None:
+                    eff_subject = f"workspace:{ws.workspace_id}"
+                else:
+                    eff_subject = "general"
+
+            if raw_pred is None:
+                from datetime import datetime, timezone
+                from memorymesh.capture.rule_extractor import extract_claims_rule_based
+
+                extracted = extract_claims_rule_based(
+                    clean_note,
+                    occurred_at=datetime.now(timezone.utc),
+                    role=Role.USER,
+                    known_subjects=[eff_subject] if eff_subject else None,
+                )
+                if extracted:
+                    results = []
+                    for c in extracted[:5]:
+                        c_subj = raw_subject if raw_subject else (c.get("subject") or eff_subject)
+                        c_pred = _normalize_predicate(str(c.get("predicate") or "decision_note"))
+                        c_val = str(c.get("value") or clean_note)
+                        c_ctx = {**(c.get("context") or {}), **(eff_ctx or {})} or None
+                        c_ev = c.get("event_type") or event_type
+                        r = _dispatch_tool(
+                            target_mm,
+                            "remember",
+                            {
+                                "subject": c_subj,
+                                "predicate": c_pred,
+                                "value": c_val,
+                                "quote": clean_note,
+                                "source_class": source_class,
+                                "context": c_ctx,
+                                "event_type": c_ev if isinstance(c_ev, str) else c_ev.value,
+                                "path": path_arg,
+                                "project": project,
+                                "level": level,
+                            },
+                            agent_id=agent_id,
+                            cloud_mode=cloud_mode,
+                            db_path=db_path,
+                            is_auth_required=is_auth_required,
+                        )
+                        results.append(r)
+                    saved = sum(1 for r in results if not (isinstance(r, dict) and "error" in r))
+                    errors = [r for r in results if isinstance(r, dict) and "error" in r]
+                    if saved > 0:
+                        _refresh_summary(target_mm, proj_id)
+                    return {
+                        "mode": "extracted",
+                        "saved": saved,
+                        "failed": len(errors),
+                        "errors": errors,
+                        "scrubbed_note": clean_note,
+                        "results": results,
+                    }
+
+            res = _dispatch_tool(
+                target_mm,
+                "remember",
+                {
+                    "subject": eff_subject,
+                    "predicate": _normalize_predicate(str(raw_pred or "decision_note")),
+                    "value": clean_note,
+                    "quote": clean_note,
+                    "source_class": source_class,
+                    "context": eff_ctx,
+                    "event_type": event_type,
+                    "path": path_arg,
+                    "project": project,
+                    "level": level,
+                },
+                agent_id=agent_id,
+                cloud_mode=cloud_mode,
+                db_path=db_path,
+                is_auth_required=is_auth_required,
+            )
+            if isinstance(res, dict) and "error" in res:
+                return res
+            _refresh_summary(target_mm, proj_id)
+            return {"mode": "note", "saved": 1, "scrubbed_note": clean_note, "result": res}
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "recall":
-        return mm.recall(
-            subject=args.get("subject"),
-            predicate=args.get("predicate"),
-            query=args.get("query"),
-            intent=str(args.get("intent") or "current"),
-            as_of=args.get("as_of"),
-            known_at=args.get("known_at"),
-            context=args.get("context"),
-            include_rejected=bool(args.get("include_rejected", False)),
-            agent_id=agent_id,
-            context_mode=str(args.get("context_mode") or "applicable"),
-        )
+        path_arg = args.get("path")
+        project = args.get("project")
+        scope = args.get("scope")
+        require_ws = bool(not cloud_mode and (project is not None or scope is not None))
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            scope_ctx = (
+                _resolve_scope(ws, target_mm, start_dir, project, scope)
+                if ws is not None and (path_arg is not None or require_ws)
+                else None
+            )
+            return target_mm.recall(
+                subject=args.get("subject"),
+                predicate=args.get("predicate"),
+                query=args.get("query"),
+                intent=str(args.get("intent") or "current"),
+                as_of=args.get("as_of"),
+                known_at=args.get("known_at"),
+                context=args.get("context"),
+                include_rejected=bool(args.get("include_rejected", False)),
+                agent_id=agent_id,
+                context_mode=str(args.get("context_mode") or "applicable"),
+                scope_ctx=scope_ctx,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "history":
-        return mm.history(subject=str(args["subject"]), predicate=args.get("predicate"))
+        path_arg = args.get("path")
+        project = args.get("project")
+        scope = args.get("scope")
+        require_ws = bool(not cloud_mode and (project is not None or scope is not None))
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            scope_ctx = (
+                _resolve_scope(ws, target_mm, start_dir, project, scope)
+                if ws is not None and (path_arg is not None or require_ws)
+                else None
+            )
+            return target_mm.history(
+                subject=str(args["subject"]),
+                predicate=args.get("predicate"),
+                scope_ctx=scope_ctx,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "explain":
-        return mm.explain(fact_id=str(args["fact_id"]))
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.explain(fact_id=str(args["fact_id"]))
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "list_disputes":
-        return mm.list_disputes()
+        path_arg = args.get("path")
+        project = args.get("project")
+        scope = args.get("scope")
+        require_ws = bool(not cloud_mode and (project is not None or scope is not None))
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            scope_ctx = (
+                _resolve_scope(ws, target_mm, start_dir, project, scope)
+                if ws is not None and (path_arg is not None or require_ws)
+                else None
+            )
+            if scope_ctx is not None and "scope_ctx" in inspect.signature(target_mm.list_disputes).parameters:
+                return target_mm.list_disputes(scope_ctx=scope_ctx)
+            return target_mm.list_disputes()
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "retract_claim":
-        return mm.retract_claim(
-            claim_id=str(args["claim_id"]),
-            reason=str(args["reason"]),
-            retracted_by=agent_id,
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            res = target_mm.retract_claim(
+                claim_id=str(args["claim_id"]),
+                reason=str(args["reason"]),
+                retracted_by=agent_id,
+            )
+            _refresh_summary(target_mm)
+            return res
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "retract_episode":
-        return mm.retract_episode(
-            episode_id=str(args["episode_id"]),
-            reason=str(args["reason"]),
-            retracted_by=agent_id,
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.retract_episode(
+                episode_id=str(args["episode_id"]),
+                reason=str(args["reason"]),
+                retracted_by=agent_id,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "forget_episode":
-        return mm.forget_episode(
-            episode_id=str(args["episode_id"]),
-            reason=str(args["reason"]),
-            redacted_by=agent_id,
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.forget_episode(
+                episode_id=str(args["episode_id"]),
+                reason=str(args["reason"]),
+                redacted_by=agent_id,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "resolve_dispute":
-        return mm.resolve_dispute(
-            winner_claim_id=str(args["winner_claim_id"]),
-            loser_claim_ids=list(args["loser_claim_ids"]),
-            reason=str(args["reason"]),
-            resolver_agent_id=agent_id,
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.resolve_dispute(
+                winner_claim_id=str(args["winner_claim_id"]),
+                loser_claim_ids=list(args["loser_claim_ids"]),
+                reason=str(args["reason"]),
+                resolver_agent_id=agent_id,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "ask":
-        return mm.ask(question=str(args["question"]), agent_id=agent_id)
+        path_arg = args.get("path")
+        project = args.get("project")
+        scope = args.get("scope")
+        require_ws = bool(not cloud_mode and (project is not None or scope is not None))
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            scope_ctx = (
+                _resolve_scope(ws, target_mm, start_dir, project, scope)
+                if ws is not None and (path_arg is not None or require_ws)
+                else None
+            )
+            return target_mm.ask(
+                question=str(args["question"]),
+                agent_id=agent_id,
+                scope_ctx=scope_ctx,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "diff_beliefs":
-        return mm.diff(
-            from_time=str(args["from_time"]),
-            to_time=str(args["to_time"]),
-            subject=args.get("subject"),
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.diff(
+                from_time=str(args["from_time"]),
+                to_time=str(args["to_time"]),
+                subject=args.get("subject"),
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "export_graph":
-        content = mm.export_graph(
-            fmt=str(args.get("fmt") or "json"),
-            subject=args.get("subject"),
-            as_of=args.get("as_of"),
-            include_historical=bool(args.get("include_historical", False)),
-            layer=str(args.get("layer") or "all"),
-        )
-        return {"format": str(args.get("fmt") or "json"), "content": content}
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            content = target_mm.export_graph(
+                fmt=str(args.get("fmt") or "json"),
+                subject=args.get("subject"),
+                as_of=args.get("as_of"),
+                include_historical=bool(args.get("include_historical", False)),
+                layer=str(args.get("layer") or "all"),
+            )
+            return {"format": str(args.get("fmt") or "json"), "content": content}
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "graph_insights":
-        return mm.analyze_graph(
-            as_of=args.get("as_of"),
-            layer=str(args.get("layer") or "all"),
-            include_historical=bool(args.get("include_historical", False)),
-            subject=args.get("subject"),
-            hops=int(args.get("hops", 2)),
-            project_id=args.get("project"),
-        )
+        target_mm, ws, start_dir, owns = _resolve_target(args.get("path"))
+        try:
+            proj_id: str | None = args.get("project")
+            if proj_id is None and ws is not None:
+                try:
+                    proj_id = _resolve_project_id(ws, target_mm, start_dir, None)
+                except Exception:
+                    proj_id = None
+            return target_mm.analyze_graph(
+                as_of=args.get("as_of"),
+                layer=str(args.get("layer") or "all"),
+                include_historical=bool(args.get("include_historical", False)),
+                subject=args.get("subject"),
+                hops=int(args.get("hops", 2)),
+                project_id=proj_id,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "verify_draft":
-        return mm.verify_draft(
-            draft_text=str(args["draft_text"]),
-            subject=args.get("subject"),
-            project=args.get("project"),
-        )
+        path_arg = args.get("path")
+        project = args.get("project")
+        scope = args.get("scope")
+        require_ws = bool(not cloud_mode and scope is not None)
+        target_mm, ws, start_dir, owns = _resolve_target(path_arg, require_ws_if_missing=require_ws)
+        try:
+            scope_ctx = (
+                _resolve_scope(ws, target_mm, start_dir, project, scope)
+                if ws is not None and (path_arg is not None or require_ws)
+                else None
+            )
+            eff_project = project or (scope_ctx.project_id if scope_ctx is not None else None)
+            if scope_ctx is not None and "scope_ctx" in inspect.signature(target_mm.verify_draft).parameters:
+                return target_mm.verify_draft(
+                    draft_text=str(args["draft_text"]),
+                    subject=args.get("subject"),
+                    project=eff_project,
+                    scope_ctx=scope_ctx,
+                )
+            return target_mm.verify_draft(
+                draft_text=str(args["draft_text"]),
+                subject=args.get("subject"),
+                project=eff_project,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "promote_predicate":
-        return mm.promote_predicate(
-            name=str(args["name"]),
-            cardinality=str(args.get("cardinality") or "single"),
-            value_type=str(args.get("value_type") or "string"),
-            aliases=args.get("aliases"),
-            half_life_days=args.get("half_life_days"),
-            admin_agent_id=agent_id,
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.promote_predicate(
+                name=str(args["name"]),
+                cardinality=str(args.get("cardinality") or "single"),
+                value_type=str(args.get("value_type") or "string"),
+                aliases=args.get("aliases"),
+                half_life_days=args.get("half_life_days"),
+                admin_agent_id=agent_id,
+            )
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "register_alias":
-        return mm.register_alias(
-            canonical_entity=str(args["canonical_entity"]),
-            alias=str(args["alias"]),
-            entity_type=str(args.get("entity_type") or "Unknown"),
-            admin_agent_id=agent_id,
-        )
+        target_mm, _, _, owns = _resolve_target(args.get("path"))
+        try:
+            return target_mm.register_alias(
+                canonical_entity=str(args["canonical_entity"]),
+                alias=str(args["alias"]),
+                entity_type=str(args.get("entity_type") or "Unknown"),
+                admin_agent_id=agent_id,
+            )
+        finally:
+            if owns:
+                target_mm.close()
+
+    if name == "sync":
+        from memorymesh.cli_cloud import read_hub_url
+
+        target_mm, ws, _, owns = _resolve_target(args.get("path"))
+        try:
+            hub = (
+                os.environ.get("MEMORYMESH_HUB_URL")
+                or (read_hub_url(ws.mm_dir) if ws is not None else None)
+            )
+            if not hub:
+                return {"status": "disabled", "reason": "MEMORYMESH_HUB_URL not set"}
+            from memorymesh.sync.client import SyncClient
+
+            token = os.environ.get("MEMORYMESH_HUB_TOKEN")
+            client = SyncClient(target_mm, hub_url=hub, agent_id=agent_id, token=token)
+            try:
+                return client.sync()
+            finally:
+                client.close()
+        finally:
+            if owns:
+                target_mm.close()
+
+    if name == "ingest_transcript":
+        from memorymesh.capture.extractor import ingest_transcript as _ingest_transcript
+
+        target_mm, _, _, owns = _resolve_target(args.get("workspace_path"))
+        try:
+            return _ingest_transcript(target_mm, str(args["path"]), agent_id=agent_id)
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "get_context":
+        from memorymesh.scope_sql import SCOPES
+
+        scope_val = str(args.get("scope") or "project")
+        if scope_val not in SCOPES:
+            return f"MemoryMesh: scope must be one of {list(SCOPES)}"
         if not cloud_mode:
             try:
                 from memorymesh.context import build_context
+                from memorymesh.harness import ops
                 from memorymesh.locate import locate
 
                 loc = locate(path=args.get("path"), project_id=args.get("project"))
+                if args.get("refresh"):
+                    ops.update_project(loc)
                 return build_context(
                     loc,
                     query=args.get("query"),
                     budget_tokens=int(args.get("budget_tokens", 2000)),
-                    scope=str(args.get("scope") or "project"),
+                    scope=scope_val,
                 ).text
             except PermissionError:
                 raise
@@ -902,11 +1430,43 @@ def _dispatch_tool(
         from memorymesh.locate import locate
 
         loc = locate(path=args.get("path"), project_id=args.get("project"))
-        cg = CodeGraphStore(loc.db_path)
-        facts = mm.store.list_facts()
-        facts_by_id = {f["fact_id"]: f for f in facts}
-        rep = cg.impact(loc.project_id, str(args["file_path"]), facts_by_id=facts_by_id)
-        return {"ok": True, **dataclasses.asdict(rep)}
+        target_mm, owns = _open_or_reuse(str(loc.db_path))
+        try:
+            facts = target_mm.store.list_facts()
+            facts_by_id = {f["fact_id"]: f for f in facts}
+            cg = CodeGraphStore(loc.db_path)
+            with target_mm.store.conn:
+                n_cnt = target_mm.store.conn.execute(
+                    "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=?", (loc.project_id,)
+                ).fetchone()[0]
+                py_cnt = target_mm.store.conn.execute(
+                    "SELECT COUNT(*) FROM ws_code_nodes WHERE project_id=? AND kind='file' AND lang IN ('python','typescript','javascript','go','rust')",
+                    (loc.project_id,),
+                ).fetchone()[0]
+                e_cnt = target_mm.store.conn.execute(
+                    "SELECT COUNT(*) FROM ws_code_edges WHERE project_id=? AND kind='imports'", (loc.project_id,)
+                ).fetchone()[0]
+            if n_cnt == 0 or (py_cnt > 1 and e_cnt == 0):
+                try:
+                    from memorymesh.workspace import DEFAULT_IGNORE, load_project
+
+                    proj_cfg = load_project(loc.project_dir, loc.ws.root)
+                    ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE
+                except Exception:
+                    from memorymesh.workspace import DEFAULT_IGNORE
+
+                    ignore = DEFAULT_IGNORE
+                cg.build_project(loc.project_id, loc.project_dir, ignore=ignore)
+                cg.link_claims(loc.project_id, facts)
+            try:
+                cg.build_cross_repo_edges(facts)
+            except Exception:
+                pass
+            rep = cg.impact(loc.project_id, str(args["file_path"]), facts_by_id=facts_by_id)
+            return {"ok": True, **dataclasses.asdict(rep)}
+        finally:
+            if owns:
+                target_mm.close()
 
     if name == "verify_project":
         from memorymesh.locate import locate
@@ -917,14 +1477,19 @@ def _dispatch_tool(
         row = loc.registry().get(loc.project_id)
         proj_cfg = load_project(loc.project_dir, loc.ws.root)
         ignore = proj_cfg.ignore if proj_cfg is not None else DEFAULT_IGNORE
-        rep = _verify_project(
-            loc.project_dir,
-            loc.project_id,
-            mm,
-            ignore=ignore,
-            last_commit=row.last_commit if row else None,
-        )
-        return {"ok": True, **rep.as_dict()}
+        target_mm, owns = _open_or_reuse(str(loc.db_path))
+        try:
+            rep = _verify_project(
+                loc.project_dir,
+                loc.project_id,
+                target_mm,
+                ignore=ignore,
+                last_commit=row.last_commit if row else None,
+            )
+            return {"ok": True, **rep.as_dict()}
+        finally:
+            if owns:
+                target_mm.close()
 
     if name in {"init_project", "update_project", "project_status", "project_pending"}:
         from memorymesh.harness import ops
@@ -1068,7 +1633,7 @@ def build_mcp_http_router(
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=hdrs) from exc
             return {
                 "id": str(user.get("id") or "cloud"),
-                "agent_id": x_agent_id or f"mcp-oauth@{user.get('id') or 'cloud'}",
+                "agent_id": x_agent_id or "mcp-http@local",
                 "via": user.get("via") or "cloud",
                 **user,
             }
@@ -1429,6 +1994,11 @@ def build_mcp_http_router(
 
     @router.delete("/mcp")
     def mcp_delete(request: Request) -> Response:
+        _authenticate_raw_header(
+            request.headers.get("authorization"),
+            request.headers.get("x-agent-id"),
+            request,
+        )
         session_id = request.headers.get("mcp-session-id")
         if session_id:
             state.delete_session(session_id)
@@ -1454,6 +2024,11 @@ def build_mcp_http_router(
         method = str(body["method"])
         req_id = body.get("id")
         params = body.get("params") if isinstance(body.get("params"), dict) else {}
+
+        if method != "initialize":
+            session_id_hdr = request.headers.get("mcp-session-id")
+            if session_id_hdr and state.is_session_invalid(session_id_hdr):
+                return _jsonrpc_error(req_id, -32001, "Session not found or terminated", status_code=404)
 
         # Notifications return 202 empty
         if method == "notifications/initialized" or (method.startswith("notifications/") and req_id is None):
@@ -1538,13 +2113,17 @@ def build_mcp_http_router(
                 if is_write and on_write is not None:
                     on_write(target_mm, identity, before_seq)
                 text = result if isinstance(result, str) else json.dumps(result, default=str)
+                is_err = (
+                    isinstance(result, dict)
+                    and result.get("error") in {"source_class_not_allowed", "rate_limit_exceeded"}
+                )
                 return JSONResponse(
                     {
                         "jsonrpc": "2.0",
                         "id": req_id,
                         "result": {
                             "content": [{"type": "text", "text": text}],
-                            "isError": False,
+                            "isError": is_err,
                         },
                     }
                 )

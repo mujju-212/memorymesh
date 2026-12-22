@@ -28,6 +28,4 @@ entities:
       - database-1
   api-gateway:
     type: Service
-    aliases:
-      - api
-      - gateway
+    aliases: []

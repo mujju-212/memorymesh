@@ -473,6 +473,46 @@
   }
 }
 
+.docs-shell {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 305px minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+}
+
+.docs-sidebar {
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  padding: 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 768px) {
+  .wiki-shell {
+    grid-template-columns: 1fr;
+    height: auto;
+    overflow: visible;
+  }
+  .wiki-tree,
+  .wiki-main {
+    overflow-y: visible;
+  }
+  .wiki-toc {
+    display: none;
+  }
+  .docs-shell {
+    grid-template-columns: 1fr;
+  }
+  .docs-sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+}
+
 .query-dock input {
   flex: 1 1 180px;
   min-width: 0;

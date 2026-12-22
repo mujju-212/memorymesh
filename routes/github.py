@@ -190,6 +190,10 @@ def build_github_router(ctx: WebContext) -> APIRouter:
                     except Exception:
                         pass
                 mm.store.conn.execute("DELETE FROM ws_meta WHERE key=?", (f"project_root:{project_id}",))
+                mm.store.conn.execute(
+                    "INSERT OR REPLACE INTO ws_meta(key, value) VALUES(?, ?)",
+                    (f"deleted_project:{project_id}", "1"),
+                )
                 mm.store.conn.execute("DELETE FROM ws_meta WHERE key=?", (f"mined:{project_id}",))
                 mm.store.conn.commit()
         except Exception:

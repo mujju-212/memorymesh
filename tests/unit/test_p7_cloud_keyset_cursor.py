@@ -124,19 +124,19 @@ def test_v1_pull_returns_composite_cursor_and_backward_compat() -> None:
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["count"] == 1
-    assert data["next_cursor"] == f"{ts1}|{ev1['event_id']}"
+    assert data["next_cursor"] == f"{ts1[:-1]}.000000Z|{ev1['event_id']}"
 
     # Digit-only since=0 performs full pull
     r_zero = client.get("/v1/pull", params={"since": "0"}, headers=hdrs)
     assert r_zero.status_code == 200
     assert r_zero.json()["count"] == 1
-    assert r_zero.json()["next_cursor"] == f"{ts1}|{ev1['event_id']}"
+    assert r_zero.json()["next_cursor"] == f"{ts1[:-1]}.000000Z|{ev1['event_id']}"
 
     # Legacy ISO-only cursor falls back to since_iso with no since_event_id
     r_iso = client.get("/v1/pull", params={"since": ts1}, headers=hdrs)
     assert r_iso.status_code == 200
     assert r_iso.json()["count"] == 1
-    assert store.fetch_events_calls[-1]["since_iso"] == ts1
+    assert store.fetch_events_calls[-1]["since_iso"] == f"{ts1[:-1]}.000000Z"
     assert store.fetch_events_calls[-1]["since_event_id"] is None
 
 
@@ -167,8 +167,8 @@ def test_v1_pull_same_timestamp_tiebreaker_and_zero_tombstone_calls(monkeypatch)
     assert r1.status_code == 200
     d1 = r1.json()
     assert [e["event_id"] for e in d1["events"]] == [larger["event_id"]]
-    assert d1["next_cursor"] == f"{ts}|{larger['event_id']}"
-    assert store.fetch_events_calls[-1]["since_iso"] == ts
+    assert d1["next_cursor"] == f"{ts[:-1]}.000000Z|{larger['event_id']}"
+    assert store.fetch_events_calls[-1]["since_iso"] == f"{ts[:-1]}.000000Z"
     assert store.fetch_events_calls[-1]["since_event_id"] == smaller["event_id"]
 
     tombstone_wrapper_calls = 0
@@ -191,7 +191,7 @@ def test_v1_pull_same_timestamp_tiebreaker_and_zero_tombstone_calls(monkeypatch)
     assert r3.status_code == 200
     d3 = r3.json()
     assert [e["event_id"] for e in d3["events"]] == [larger["event_id"]]
-    assert d3["next_cursor"] == f"{ts}|{larger['event_id']}"
+    assert d3["next_cursor"] == f"{ts[:-1]}.000000Z|{larger['event_id']}"
 
     tombstone_wrapper_calls = 0
     legacy.tombstone_calls = 0
@@ -230,13 +230,13 @@ def test_supabase_store_fetch_events_emits_keyset_or_filter(monkeypatch) -> None
     eid = "evt_abc123"
     store.fetch_events("user-1", since_iso=ts, since_event_id=eid)
     assert len(seen_params) == 1
-    assert seen_params[0]["or"] == f"(recorded_at.gt.{ts},and(recorded_at.eq.{ts},event_id.gt.{eid}))"
+    assert seen_params[0]["or"] == f"(recorded_at.gt.{ts[:-1]}.000000Z,and(recorded_at.eq.{ts[:-1]}.000000Z,event_id.gt.{eid}))"
     assert "recorded_at" not in seen_params[0]
 
     # Legacy ISO-only cursor keeps recorded_at=gte.<ts>
     store.fetch_events("user-1", since_iso=ts)
     assert len(seen_params) == 2
-    assert seen_params[1]["recorded_at"] == f"gte.{ts}"
+    assert seen_params[1]["recorded_at"] == f"gte.{ts[:-1]}.000000Z"
     assert "or" not in seen_params[1]
 
 
@@ -269,14 +269,14 @@ def test_sync_client_pull_twice_preserves_composite_cursor_and_stops_refetching(
             assert res1["pulled_total"] == 2
             assert res1["new_events"] == 2
             assert seen_since[0] == "0"
-            assert sc._last_pulled_cursor() == expected_cursor
+            assert sc._last_pulled_cursor() == expected_cursor.replace("Z|", ".000000Z|")
 
             store.tombstone_calls = 0
             res2 = sc.pull()
-            assert seen_since[1] == expected_cursor
+            assert seen_since[1] == expected_cursor.replace("Z|", ".000000Z|")
             assert res2["pulled_total"] == 0
             assert res2["new_events"] == 0
-            assert sc._last_pulled_cursor() == expected_cursor
+            assert sc._last_pulled_cursor() == expected_cursor.replace("Z|", ".000000Z|")
             assert store.tombstone_calls == 0
     finally:
         mm.close()

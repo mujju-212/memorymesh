@@ -76,10 +76,10 @@ const HOW_IT_WORKS = [
 const COMPARISON_ROWS = [
   {
     cap: "Conflict resolution & dispute queue",
-    mm: { icon: "✓", kind: "yes", text: "100% exact · 0% stale-leak (42-case eval¹)" },
+    mm: { icon: "✓", kind: "yes", text: "Deterministic · 0% stale-leak (synthetic suite¹)" },
     graphify: { icon: "◐", kind: "part", text: "Repo memory notes; no dispute ladder" },
-    rag: { icon: "✕", kind: "no", text: "76.6% exact · 43.8% stale-leak¹" },
-    append: { icon: "✕", kind: "no", text: "11.9% exact · 92.8% stale-leak¹" },
+    rag: { icon: "✕", kind: "no", text: "76.6% exact · 43.8% stale-leak (42-case¹)" },
+    append: { icon: "✕", kind: "no", text: "11.9% exact · 92.8% stale-leak (320-case¹)" },
   },
   {
     cap: "Bi-temporal time travel (as_of / diff)",
@@ -619,7 +619,7 @@ export function LandingPage({ overview, apiOnline, onEnterExplorer, onOpenDocs }
           </div>
 
           <p className="mm-cmp-footnote">
-            <span className="mono">¹</span> 42-case synthetic temporal superseding suite (<a href="https://github.com/mujju-212/memorymesh/tree/main/eval" target="_blank" rel="noreferrer" className="mm-fn-link">eval/ on GitHub ↗</a>): exact current-fact accuracy vs. rate of queries leaking ≥1 superseded fact against a top-k dense Vector RAG baseline (non-exclusive).
+            <span className="mono">¹</span> Internal synthetic suites (<a href="https://github.com/mujju-212/memorymesh/tree/main/eval" target="_blank" rel="noreferrer" className="mm-fn-link">eval/ on GitHub ↗</a>): 320 generated + 64 held-out deterministic policy cases (and 42-case temporal superseding comparison vs. top-k dense Vector RAG baseline). Real-world accuracy depends on extractor precision and source quality.
             <span className={showAllMobileCmp ? "mm-fn2-block" : "mm-fn2-desktop mm-fn2-block"}>
               <span className="mono">²</span> QuickCart polyglot benchmark repo (<button type="button" className="mm-fn-link mm-fn-btn" onClick={onOpenDocs}>Architecture &amp; eval docs ↗</button>).
             </span>

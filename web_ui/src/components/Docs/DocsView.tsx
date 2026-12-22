@@ -196,7 +196,7 @@ memorymesh watch --path .               # Background watcher keeping memory & Co
     id: "five-pillars",
     num: "03",
     title: "Conflict Engine, Multi-Hop & Context",
-    badge: "413 TESTS · VERIFIED",
+    badge: "720+ TESTS · VERIFIED",
     summary:
       "Deep dive into all 5 unified pillars: Provenance Tracker, Bi-Temporal Reasoning, Two-Layer Contradiction Engine + Draft Verifier, 2-to-3-Hop Traversal, and Context-Aware Retrieval.",
     blocks: [
@@ -784,18 +784,9 @@ export function DocsView({ onBackLanding, onEnterExplorer }: DocsViewProps) {
       </header>
 
       {/* 2-Column Docs Shell */}
-      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "305px minmax(0, 1fr)", minHeight: 0 }}>
+      <div className="docs-shell">
         {/* Left Sidebar */}
-        <aside
-          style={{
-            borderRight: "1px solid var(--border-subtle)",
-            background: "var(--bg-subtle)",
-            padding: "18px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-          }}
-        >
+        <aside className="docs-sidebar">
           <div style={{ position: "relative" }}>
             <Search
               size={13}

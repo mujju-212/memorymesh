@@ -179,7 +179,17 @@ class Ready:
 def _bootstrap(start: Path, err: Exception, r: Ready) -> Located | None:
     root = git_toplevel(start) or start
     if isinstance(err, NoWorkspace):
-        res = run_cli(["workspace", "init"], cwd=root, timeout=30)
+        env_home = os.environ.get("MEMORYMESH_HOME", "").strip()
+        ws_dir = root
+        if env_home:
+            cand = Path(env_home).expanduser().resolve()
+            try:
+                root.resolve().relative_to(cand)
+                ws_dir = cand
+                ws_dir.mkdir(parents=True, exist_ok=True)
+            except ValueError:
+                ws_dir = root
+        res = run_cli(["workspace", "init"], cwd=ws_dir, timeout=30)
         r.actions.append("workspace init")
         if not res.ok:
             r.notes.append(f"workspace init failed ({res.code}): {res.tail()}")

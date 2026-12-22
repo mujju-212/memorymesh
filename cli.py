@@ -552,6 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--as-of", default=None)
     p.add_argument("--known-at", default=None)
     p.add_argument("--no-log", action="store_true", help="Do not write a recall_log entry (echo detection)")
+    p.add_argument("--json", action="store_true", help="JSON output (default; accepted for compatibility)")
     add_scope_arguments(p)
     p.set_defaults(func=cmd_recall)
 
@@ -579,7 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fact-id", required=True)
     p.set_defaults(func=cmd_explain)
 
-    p = sub.add_parser("list-disputes", help="List open disputes and the review queue")
+    p = sub.add_parser("list-disputes", aliases=["disputes"], help="List open disputes and the review queue")
     add_db(p)
     p.set_defaults(func=cmd_list_disputes)
 
@@ -638,7 +639,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ask", help="Ask a natural-language question against memory")
     add_db(p)
     p.add_argument("question", help="Plain-English question")
+    p.add_argument("--json", action="store_true", help="JSON output (default; accepted for compatibility)")
     p.set_defaults(func=cmd_ask)
+
+    p = sub.add_parser("impact", help="Show reverse importers, tests, and linked facts for a file")
+    add_db(p)
+    p.add_argument("file", help="Relative path to Python file")
+    p.add_argument("--project", dest="mm_project", default=None)
+    p.set_defaults(func=_cmd_top_impact)
+
+    p = sub.add_parser("mcp", help="Run the MemoryMesh MCP server (stdio/http)")
+    add_db(p)
+    p.add_argument("--profile", default=None, choices=["core", "full"], help="MCP tool profile (core or full)")
+    p.set_defaults(func=cmd_mcp)
 
     p = sub.add_parser("review-queue", help="List items pending schema/entity review")
     add_db(p)
@@ -705,6 +718,39 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
+def _cmd_top_impact(args: argparse.Namespace) -> int:
+    from memorymesh.cli_phase5 import cmd_graph_impact
+
+    return cmd_graph_impact(args)
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    prev_profile = os.environ.get("MEMORYMESH_MCP_PROFILE")
+    prev_db = os.environ.get("MEMORYMESH_DB")
+    set_profile = bool(getattr(args, "profile", None))
+    set_db = bool(getattr(args, "db", None))
+    if set_profile:
+        os.environ["MEMORYMESH_MCP_PROFILE"] = args.profile
+    if set_db:
+        os.environ["MEMORYMESH_DB"] = args.db
+    try:
+        from memorymesh.mcp_server.server import main as mcp_main
+
+        mcp_main()
+        return 0
+    finally:
+        if set_profile:
+            if prev_profile is None:
+                os.environ.pop("MEMORYMESH_MCP_PROFILE", None)
+            else:
+                os.environ["MEMORYMESH_MCP_PROFILE"] = prev_profile
+        if set_db:
+            if prev_db is None:
+                os.environ.pop("MEMORYMESH_DB", None)
+            else:
+                os.environ["MEMORYMESH_DB"] = prev_db
+
+
 def cmd_watch(args: argparse.Namespace) -> int:
     """Poll a connected project directory and automatically run incremental update + codegraph rebuild on file changes."""
     import time as _time
@@ -737,7 +783,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
             _time.sleep(args.interval)
             cur = _snapshot()
             if cur != prev:
-                changed = len(set(cur.items()) ^ set(prev.items()))
+                changed_paths = {p for p in set(cur) | set(prev) if cur.get(p) != prev.get(p)}
+                changed = len(changed_paths)
                 print(f"[watch] Detected {changed} file change(s) -> syncing memory & code graph...")
                 update_project(
                     loc.project_dir,

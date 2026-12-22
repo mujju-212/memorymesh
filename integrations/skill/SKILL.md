@@ -30,7 +30,7 @@ Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. 
 4. **Key moment / handoff**: `remember_note(note="<decision/convention>", ttl_days=None)` or `remember(subject, predicate, value, event_type="STATE"|"UPDATE"|"CORRECTION")`
 5. **Verify / maintain** (when asked or stale): `list_disputes()`, `verify_project()`, `update_project(plan=True)`, `init_project()`
 
-## Tool Reference (`core` — 12 tools)
+## Tool Reference (`core` — 13 tools)
 
 | Tool | Use when | Key parameters |
 | :--- | :--- | :--- |
@@ -39,6 +39,7 @@ Use the `core` MemoryMesh MCP tools to keep decisions grounded across sessions. 
 | `recall` | Structured lookup (`current`, historical, scoped) | `subject`, `predicate`, `query`, `intent="current"`, `as_of`, `known_at`, `context`, `include_rejected=False`, `context_mode="applicable"`, `path`, `project`, `scope` |
 | `remember_note` | Zero-friction natural-language decision/convention note | `note`, `subject`, `predicate`, `context`, `event_type="STATE"`, `source_class="AUTHORITATIVE_USER"`, `path`, `project`, `level`, `ttl_days=None` |
 | `remember` | Structured high-salience write (`quote` optional) | `subject`, `predicate`, `value`, `quote=None`, `evidence_basis="OBSERVED"`, `source_id=None`, `source_class="AUTHORITATIVE_USER"`, `context`, `valid_from`, `valid_to`, `event_type="STATE"` |
+| `retract_claim` | Retract a single claim/fact by ID (admin/authorized) | `claim_id`, `reason`, `path` |
 | `history` | Full evolution of a fact over time | `subject`, `predicate`, `path`, `project`, `scope` |
 | `explain` | Evidence, quote, and confidence for a fact | `fact_id`, `path` |
 | `list_disputes` | Inspect unresolved conflicting facts | `path` |

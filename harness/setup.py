@@ -570,13 +570,29 @@ def setup_harness(
             mcp_entry(python, root=pdir, agent_id="gemini-cli@local", profile=profile),
             overwrite,
         )
+        changed = status in ("added", "updated")
         out.append(f".gemini/settings.json: {status} (profile={profile})")
-        if status in ("added", "updated"):
-            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
-        elif status == "conflict":
+        if status == "conflict":
             out.append(
                 "  an existing 'memorymesh' MCP entry differs; kept it (use --force-config to replace)"
             )
+        if capture_hooks:
+            ss_cmd = command_line([python, "-m", HOOK_MARK, "session-start", "--bootstrap"])
+            pre_cmd = command_line([python, "-m", PRE_COMPACT_MARK])
+            stop_cmd = command_line([python, "-m", STOP_MARK])
+            data, gstatuses = merge_gemini_lifecycle_hooks(
+                data,
+                session_start_cmd=ss_cmd,
+                pre_compress_cmd=pre_cmd,
+                session_end_cmd=stop_cmd,
+                overwrite=overwrite,
+            )
+            for ev_name, ev_status in gstatuses.items():
+                out.append(f".gemini/settings.json ({ev_name} hook): {ev_status}")
+                if ev_status in ("added", "updated"):
+                    changed = True
+        if changed:
+            _write(mcp_path, json.dumps(data, indent=2) + "\n", dry_run, out)
         gemini_md = Path(rules_path) if rules_path else pdir / "GEMINI.md"
         gstatus = _upsert_agents_md(gemini_md, pdir, pid, dry_run=dry_run)
         out.append(f"{gemini_md.name}: {gstatus}")
@@ -842,6 +858,7 @@ def install_global_skill(
     capture_hooks: bool = True,
     full_tools: bool = False,
     disable_native_memory: bool = False,
+    portable: bool = False,
 ) -> tuple[int, list[str]]:
     """Initialize central ~/.memorymesh/, install Global SKILL.md, and wire shared global MCP config."""
     from memorymesh.workspace import ensure_global_workspace, global_home_dir
@@ -856,19 +873,20 @@ def install_global_skill(
         return 2, [f"error: unsupported harness {harness!r} for global setup"]
 
     profile = "full" if full_tools else "core"
+    python_cmd = "python" if portable else sys.executable
     mm_home = global_home_dir()
     central_db = mm_home / "memory.db"
     if harness == "vscode":
-        entry = vscode_mcp_entry(sys.executable, agent_id="vscode@local", profile=profile)
+        entry = vscode_mcp_entry(python_cmd, agent_id="vscode@local", profile=profile)
         entry.setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
     elif harness == "opencode":
-        entry = opencode_mcp_entry(sys.executable, agent_id="opencode@local", profile=profile)
+        entry = opencode_mcp_entry(python_cmd, agent_id="opencode@local", profile=profile)
         entry.setdefault("environment", {})["MEMORYMESH_HOME"] = str(mm_home)
     elif harness == "zed":
-        entry = zed_mcp_entry(sys.executable, agent_id="zed@local", profile=profile)
+        entry = zed_mcp_entry(python_cmd, agent_id="zed@local", profile=profile)
         entry.setdefault("command", {}).setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
     else:
-        entry = mcp_entry(sys.executable, agent_id=f"{harness}@local", profile=profile)
+        entry = mcp_entry(python_cmd, agent_id=f"{harness}@local", profile=profile)
         entry.setdefault("env", {})["MEMORYMESH_HOME"] = str(mm_home)
 
     content = src.read_text(encoding="utf-8")

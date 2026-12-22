@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import re
 import sqlite3
@@ -83,6 +84,12 @@ def _normalize_predicate(raw: str) -> str:
     return cleaned or raw
 MCP_PROFILES: frozenset[str] = frozenset({"core", "full"})
 
+_UNREGISTERED_ALLOWED_CLASSES: frozenset[SourceClass] = frozenset({
+    SourceClass.UNVERIFIED_CHAT,
+    SourceClass.AGENT_INFERRED,
+    SourceClass.EXTERNAL_UNTRUSTED,
+})
+
 
 def create_mcp_server(
     db_path: str | None = None,
@@ -103,6 +110,7 @@ def create_mcp_server(
     mm = MemoryMesh(db_path=resolved_db)
     db_cache: dict[str, MemoryMesh] = {}
     active_ws_root: list[Path | None] = [None]
+    active_project_dir: list[Path | None] = [None]
 
     orig_close = mm.close
 
@@ -118,9 +126,14 @@ def create_mcp_server(
 
     mm.close = _close_all  # type: ignore[method-assign]
 
-    def _on_workspace(root_path: Path) -> None:
+    def _on_workspace(root_path: Path, project_dir: Path | None = None) -> None:
         if not explicit_db:
-            active_ws_root[0] = Path(root_path).resolve()
+            resolved_root = Path(root_path).resolve()
+            if active_ws_root[0] != resolved_root:
+                active_ws_root[0] = resolved_root
+                active_project_dir[0] = Path(project_dir).resolve() if project_dir is not None else None
+            elif project_dir is not None:
+                active_project_dir[0] = Path(project_dir).resolve()
 
     def _open_mm(target_db: str) -> MemoryMesh:
         if resolved_db != ":memory:":
@@ -151,7 +164,7 @@ def create_mcp_server(
                     f"no MemoryMesh workspace at or above {start}; "
                     f"call init_project(path={str(start)!r}, create_workspace=True) first"
                 )
-            _on_workspace(ws.root)
+            _on_workspace(ws.root, start if start != ws.root else None)
             target_db = resolve_runtime_db_path(None, ws, os.environ)
             return _open_mm(target_db), ws, start
 
@@ -163,14 +176,22 @@ def create_mcp_server(
             cur_root = cur_root.parent
         ws = find_workspace(cur_root)
         if ws is not None:
-            _on_workspace(ws.root)
+            if cur_root != ws.root.resolve():
+                _on_workspace(ws.root, cur_root)
+                eff_dir: Path | None = cur_root
+            elif active_ws_root[0] == ws.root.resolve() and active_project_dir[0] is not None:
+                eff_dir = active_project_dir[0]
+            else:
+                _on_workspace(ws.root, None)
+                eff_dir = cur_root
             target_mm = mm if explicit_db else _open_mm(resolve_runtime_db_path(None, ws, os.environ))
-            return target_mm, ws, cur_root
+            return target_mm, ws, eff_dir
 
         if not explicit_db and active_ws_root[0] is not None:
             ws = find_workspace(active_ws_root[0])
             if ws is not None:
-                return _open_mm(resolve_runtime_db_path(None, ws, os.environ)), ws, ws.root
+                sticky_dir = active_project_dir[0] if active_project_dir[0] is not None else ws.root
+                return _open_mm(resolve_runtime_db_path(None, ws, os.environ)), ws, sticky_dir
 
         if require_ws_if_missing:
             raise FileNotFoundError(
@@ -259,12 +280,6 @@ def create_mcp_server(
             name="memorymesh",
             instructions=SERVER_INSTRUCTIONS,
         )
-
-    _UNREGISTERED_ALLOWED_CLASSES = {
-        SourceClass.UNVERIFIED_CHAT,
-        SourceClass.AGENT_INFERRED,
-        SourceClass.EXTERNAL_UNTRUSTED,
-    }
 
     _orig_server_tool = server.tool
 
@@ -577,8 +592,20 @@ def create_mcp_server(
 
     @server.tool(description="List open disputes and items in the human review queue.")
     @_structured_errors
-    def list_disputes(path: str | None = None) -> dict[str, Any]:
-        target_mm, _, _ = _resolve_target(path)
+    def list_disputes(
+        path: str | None = None,
+        project: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        require_ws = bool(project is not None or scope is not None)
+        target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+        scope_ctx = (
+            _resolve_scope(ws, target_mm, start_dir, project, scope)
+            if (ws is not None and (not explicit_db or path is not None or require_ws))
+            else None
+        )
+        if scope_ctx is not None and "scope_ctx" in inspect.signature(target_mm.list_disputes).parameters:
+            return target_mm.list_disputes(scope_ctx=scope_ctx)
         return target_mm.list_disputes()
 
     @server.tool(description="Admin-only: resolve an open dispute by selecting winner and loser claims.")
@@ -741,9 +768,24 @@ def create_mcp_server(
         subject: str | None = None,
         project: str | None = None,
         path: str | None = None,
+        scope: str | None = None,
     ) -> dict[str, Any]:
-        target_mm, _, _ = _resolve_target(path)
-        return target_mm.verify_draft(draft_text=draft_text, subject=subject, project=project)
+        require_ws = bool(project is not None or scope is not None)
+        target_mm, ws, start_dir = _resolve_target(path, require_ws_if_missing=require_ws)
+        scope_ctx = (
+            _resolve_scope(ws, target_mm, start_dir, project, scope)
+            if (ws is not None and (not explicit_db or path is not None or require_ws))
+            else None
+        )
+        eff_project = project or (scope_ctx.project_id if scope_ctx is not None else None)
+        if scope_ctx is not None and "scope_ctx" in inspect.signature(target_mm.verify_draft).parameters:
+            return target_mm.verify_draft(
+                draft_text=draft_text,
+                subject=subject,
+                project=eff_project,
+                scope_ctx=scope_ctx,
+            )
+        return target_mm.verify_draft(draft_text=draft_text, subject=subject, project=eff_project)
 
     @server.tool(description="Admin-only: promote an unmapped predicate into the active schema.")
     @_structured_errors

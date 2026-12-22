@@ -48,10 +48,11 @@ def validate_id(value: str, what: str = "id") -> str:
 class Workspace:
     root: Path
     workspace_id: str
+    _mm_dir: Optional[Path] = None
 
     @property
     def mm_dir(self) -> Path:
-        return self.root / MM_DIRNAME
+        return self._mm_dir if self._mm_dir is not None else self.root / MM_DIRNAME
 
     @property
     def db_path(self) -> Path:
@@ -119,15 +120,44 @@ def _check_version(section: Mapping, path: Path) -> None:
 
 
 # --------------------------------------------------------------- workspace
-def _load_workspace(root: Path, cfg: Path) -> Workspace:
+def _load_workspace(root: Path, cfg: Path, mm_dir: Optional[Path] = None) -> Workspace:
     data = _read_toml(cfg, "workspace config")
     section = data.get("workspace")
     if not isinstance(section, dict) or not isinstance(section.get("id"), str):
         raise WorkspaceError(f"{cfg}: missing [workspace] id")
     _check_version(section, cfg)
-    return Workspace(root=root, workspace_id=validate_id(section["id"], "workspace id"))
+    return Workspace(
+        root=root,
+        workspace_id=validate_id(section["id"], "workspace id"),
+        _mm_dir=mm_dir,
+    )
 
 
+def _bootstrap_home_workspace(home_mm: Path) -> Workspace:
+    """Create workspace.toml, .gitignore, and initialize memory.db inside `home_mm`."""
+    home_mm.mkdir(parents=True, exist_ok=True)
+    cfg = home_mm / WORKSPACE_FILE
+    if not cfg.is_file():
+        _atomic_write(
+            cfg,
+            "\n".join(
+                ["[workspace]", f"id = {_q('global')}", f"format_version = {FORMAT_VERSION}", ""]
+            ),
+        )
+    gitignore = home_mm / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text("*.db\n*.db-wal\n*.db-shm\n", encoding="utf-8")
+    db_file = home_mm / DB_FILENAME
+    if not db_file.exists():
+        try:
+            from memorymesh.core.store import MemoryStore
+
+            s = MemoryStore(db_file)
+            s.close()
+        except Exception:
+            pass
+    mm_override = home_mm if home_mm.name != MM_DIRNAME else None
+    return _load_workspace(home_mm.parent, cfg, mm_dir=mm_override)
 
 
 def global_home_dir(env: Optional[Mapping[str, str]] = None) -> Path:
@@ -145,8 +175,7 @@ def global_home_dir(env: Optional[Mapping[str, str]] = None) -> Path:
 def ensure_global_workspace(env: Optional[Mapping[str, str]] = None) -> Workspace:
     """Ensure central ~/.memorymesh/workspace.toml and memory.db exist and return the Workspace."""
     home_mm = global_home_dir(env)
-    home_mm.mkdir(parents=True, exist_ok=True)
-    return init_workspace(home_mm.parent, workspace_id="global", exist_ok=True)
+    return _bootstrap_home_workspace(home_mm)
 
 
 def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
@@ -174,7 +203,8 @@ def find_workspace(start: Optional[Path] = None) -> Optional[Workspace]:
     # Fallback to central hidden home (~/.memorymesh/workspace.toml) when present
     home_cfg = eff_home_mm / WORKSPACE_FILE
     if home_cfg.is_file():
-        return _load_workspace(home_cfg.parent.parent, home_cfg)
+        mm_override = eff_home_mm if eff_home_mm.name != MM_DIRNAME else None
+        return _load_workspace(home_cfg.parent.parent, home_cfg, mm_dir=mm_override)
     return None
 
 

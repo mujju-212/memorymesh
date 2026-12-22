@@ -263,10 +263,15 @@ def _emit_and_commit(
     codebase_summary: Optional[dict[str, Any]] = None
     if include_codebase and engine is not None and hasattr(engine, "init_codebase"):
         try:
-            if engine.store.list_code_manifest(include_deleted=False):
-                codebase_summary = engine.update_codebase(target, include_docs=True)
+            prefix = f"{project_id}::"
+            has_proj_manifest = any(
+                str(r.get("rel_path") or "").startswith(prefix)
+                for r in engine.store.list_code_manifest(include_deleted=False)
+            )
+            if has_proj_manifest:
+                codebase_summary = engine.update_codebase(target, include_docs=True, project_id=project_id)
             else:
-                codebase_summary = engine.init_codebase(target, include_docs=True)
+                codebase_summary = engine.init_codebase(target, include_docs=True, project_id=project_id)
         except Exception as exc:
             codebase_summary = {"error": f"{type(exc).__name__}: {exc}"}
         if codebase_out is not None and isinstance(codebase_summary, dict):
@@ -366,6 +371,11 @@ def init_project(
             ws = init_workspace(target)
         else:
             ws = require_workspace(target)
+    elif opts.init_workspace_if_missing:
+        try:
+            target.relative_to(ws.root)
+        except ValueError:
+            ws = init_workspace(target, exist_ok=True)
 
     project = add_project(ws, target, name=opts.name, project_id=opts.project_id)
     db_path = resolve_runtime_db_path(opts.db_path, ws)

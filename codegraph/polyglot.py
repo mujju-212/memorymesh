@@ -282,16 +282,24 @@ def resolve_go_targets(
     return []
 
 
-def extract_rust_targets(rel: str, content: str, rel_set: set[str]) -> list[str]:
-    """Resolve Rust `mod foo;`, `use crate::...`, and `use super::...` to repo-relative .rs files."""
-    base_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
-    # Find crate src root (nearest ancestor containing src/ or parent of src/)
+def _find_rust_crate_src(rel: str, rel_set: set[str]) -> str:
+    """Find the crate `src/` directory using a `src` path segment or nearest ancestor Cargo.toml."""
     parts = rel.split("/")
     if "src" in parts:
         src_idx = parts.index("src")
-        crate_src = "/".join(parts[: src_idx + 1])
-    else:
-        crate_src = "src"
+        return "/".join(parts[: src_idx + 1])
+    for i in range(len(parts) - 1, -1, -1):
+        prefix = "/".join(parts[:i])
+        cargo_cand = f"{prefix}/Cargo.toml" if prefix else "Cargo.toml"
+        if cargo_cand in rel_set:
+            return f"{prefix}/src" if prefix else "src"
+    return "src"
+
+
+def extract_rust_targets(rel: str, content: str, rel_set: set[str]) -> list[str]:
+    """Resolve Rust `mod foo;`, `use crate::...`, and `use super::...` to repo-relative .rs files."""
+    base_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
+    crate_src = _find_rust_crate_src(rel, rel_set)
 
     targets: list[str] = []
     seen: set[str] = set()
@@ -437,12 +445,7 @@ def extract_rust_targets_with_lines(
 ) -> list[tuple[str, int]]:
     """Resolve Rust `mod foo;`, `use crate::...`, and `use super::...` to (relpath, line_no)."""
     base_dir = "" if "/" not in rel else rel.rsplit("/", 1)[0]
-    parts = rel.split("/")
-    if "src" in parts:
-        src_idx = parts.index("src")
-        crate_src = "/".join(parts[: src_idx + 1])
-    else:
-        crate_src = "src"
+    crate_src = _find_rust_crate_src(rel, rel_set)
 
     targets: list[tuple[str, int]] = []
     seen: set[str] = set()

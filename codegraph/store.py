@@ -369,11 +369,11 @@ _JS_METHOD_RE = re.compile(
 )
 _JS_CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "constructor", "return", "else", "try", "do", "new"}
 
-_GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]", re.M)
-_GO_TYPE_RE = re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]+\])?\s+(?:struct|interface)\b", re.M)
+_GO_FUNC_RE = re.compile(r"^func\s+(\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]", re.M)
+_GO_TYPE_RE = re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]+\])?\s+(struct|interface)\b", re.M)
 _RUST_FN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]", re.M)
-_RUST_TYPE_RE = re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
-_JAVA_CLASS_RE = re.compile(r"^\s*(?:public|private|protected)?\s*(?:abstract|final)?\s*(?:class|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
+_RUST_TYPE_RE = re.compile(r"^\s*(?:pub\s+)?(struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
+_JAVA_CLASS_RE = re.compile(r"^\s*(?:public|private|protected)?\s*(?:abstract|final)?\s*(class|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 _JAVA_METHOD_RE = re.compile(r"^\s*(?:public|private|protected)\s+(?:static\s+)?[A-Za-z0-9_<>,\[\]\s]+?\s+([a-z][A-Za-z0-9_]*)\s*\(", re.M)
 _SQL_TABLE_RE = re.compile(
     r"""CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+)?(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_.]*)[`"']?""",
@@ -635,7 +635,7 @@ def _index_polyglot_files(
             for m in _JS_ARROW_RE.finditer(content):
                 _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             for m in _JS_METHOD_RE.finditer(content):
-                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
+                _add_sym("method", m.group(1), _line_no_at(content, m.start()))
             is_test = is_polyglot_test_file(rel, lang)
             for spec in extract_js_imports(content):
                 hit = resolve_js_target(rel, spec, rel_set, ts_configs)
@@ -646,9 +646,9 @@ def _index_polyglot_files(
                         _add_edge(fnid, f"file:{hit}", "tests", ln)
         elif lang == "go":
             for m in _GO_TYPE_RE.finditer(content):
-                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
+                _add_sym(m.group(2), m.group(1), _line_no_at(content, m.start()))
             for m in _GO_FUNC_RE.finditer(content):
-                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
+                _add_sym("method" if m.group(1) else "function", m.group(2), _line_no_at(content, m.start()))
             is_test = is_polyglot_test_file(rel, lang)
             for spec in extract_go_imports(content):
                 ln = _find_line_no(content, spec)
@@ -664,7 +664,7 @@ def _index_polyglot_files(
                         _add_edge(fnid, f"file:{peer}", "tests", None)
         elif lang == "rust":
             for m in _RUST_TYPE_RE.finditer(content):
-                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
+                _add_sym(m.group(1), m.group(2), _line_no_at(content, m.start()))
             for m in _RUST_FN_RE.finditer(content):
                 _add_sym("function", m.group(1), _line_no_at(content, m.start()))
             is_test = is_polyglot_test_file(rel, lang)
@@ -675,9 +675,9 @@ def _index_polyglot_files(
                     _add_edge(fnid, f"file:{tgt}", "tests", ln)
         elif lang == "java":
             for m in _JAVA_CLASS_RE.finditer(content):
-                _add_sym("class", m.group(1), _line_no_at(content, m.start()))
+                _add_sym(m.group(1), m.group(2), _line_no_at(content, m.start()))
             for m in _JAVA_METHOD_RE.finditer(content):
-                _add_sym("function", m.group(1), _line_no_at(content, m.start()))
+                _add_sym("method", m.group(1), _line_no_at(content, m.start()))
         elif lang in {"c", "cpp"}:
             for m in re.finditer(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', content, re.M):
                 hit = _resolve_c_include(rel, m.group(1), rel_set)
@@ -744,12 +744,17 @@ class CodeGraphStore:
             ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
             ".go", ".rs", ".java", ".c", ".cpp", ".h", ".sql", ".md", ".pdf",
         }
+        _POLY_CONFIG_NAMES = {"tsconfig.json", "jsconfig.json", "go.mod"}
         root = Path(project_dir).resolve()
         commit_sha = _git_head_sha(root)
         all_rel_files = list_project_files(root, ignore)
         tracked_files = [
             p for p in all_rel_files
-            if p.endswith(".py") or Path(p).suffix.lower() in _POLY_EXTS
+            if (
+                p.endswith(".py")
+                or Path(p).suffix.lower() in _POLY_EXTS
+                or Path(p).name.lower() in _POLY_CONFIG_NAMES
+            )
         ]
 
         def _wrap_python_edges(
@@ -838,9 +843,15 @@ class CodeGraphStore:
             changed_py = [r for r in changed_files if r.endswith(".py")]
             added_py = [r for r in changed_py if r not in prior_hashes]
             deleted_py = [r for r in deleted_files if r.endswith(".py")]
-            changed_poly = [r for r in changed_files if not r.endswith(".py")]
+            changed_poly = [
+                r for r in changed_files
+                if not r.endswith(".py") and Path(r).name.lower() not in _POLY_CONFIG_NAMES
+            ]
             added_poly = [r for r in changed_poly if r not in prior_hashes]
-            deleted_poly = [r for r in deleted_files if not r.endswith(".py")]
+            deleted_poly = [
+                r for r in deleted_files
+                if not r.endswith(".py") and Path(r).name.lower() not in _POLY_CONFIG_NAMES
+            ]
 
             parsed: list[FileParseResult] = []
             py_prov: dict[str, tuple[dict[tuple[str, str, str], int], list[tuple[str, tuple[str, ...], int, int]]]] = {}
@@ -1487,6 +1498,9 @@ class CodeGraphStore:
             for e in edges
             if e["src"] in touching_nodes or e["dst"] in touching_nodes
         ]
+        _NON_CODE_XREPO_SUFFIXES = {".md", ".rst", ".txt", ".sql", ".pdf", ".png", ".jpg", ".svg", ".csv"}
+        target_is_code = Path(norm).suffix.lower() not in _NON_CODE_XREPO_SUFFIXES
+        project_node_id = f"project:{project_id}"
         cross_repo_dependents: list[dict] = [
             {
                 "project_id": str(r["src_project"]),
@@ -1496,6 +1510,11 @@ class CodeGraphStore:
                 "reason": str(r["reason"]),
             }
             for r in xrepo_rows
+            if (
+                str(r["dst_node"]) == target_nid
+                or str(r["dst_node"]) in target_nodes
+                or (str(r["dst_node"]) == project_node_id and target_is_code)
+            )
         ]
 
         def _strip(nid: str) -> str:

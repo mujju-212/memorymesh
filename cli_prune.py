@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -62,15 +62,27 @@ def run_prune(
         expired_facts: list[dict[str, Any]] = []
         expired_by_ep: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
 
+        expired_expires_at: dict[str, str] = {}
         for fact in active_facts:
             ep_id = fact.get("episode_id")
             active_by_ep[ep_id].append(fact)
             ctx_dict = fact.get("context") if isinstance(fact.get("context"), dict) else {}
             raw_exp = ctx_dict.get("expires_at") or fact.get("valid_to")
             parsed = _parse_valid_to(raw_exp)
+            if parsed is None and ctx_dict.get("ttl_days") is not None:
+                try:
+                    ttl_val = float(ctx_dict["ttl_days"])
+                    base_dt = _parse_valid_to(fact.get("valid_from") or fact.get("recorded_at"))
+                    if base_dt is not None:
+                        parsed = base_dt + timedelta(days=ttl_val)
+                except (TypeError, ValueError):
+                    parsed = None
             if parsed is not None and parsed <= cutoff:
                 expired_facts.append(fact)
                 expired_by_ep[ep_id].append(fact)
+                fid = fact.get("fact_id")
+                if fid is not None:
+                    expired_expires_at[str(fid)] = parsed.isoformat().replace("+00:00", "Z")
 
         pruned_count = 0
         skipped_mixed: list[dict[str, Any]] = []
@@ -114,7 +126,11 @@ def run_prune(
                     "entity_id": f.get("entity_id"),
                     "predicate": f.get("predicate"),
                     "value": f.get("value"),
-                    "expires_at": (f.get("context") or {}).get("expires_at") or f.get("valid_to"),
+                    "expires_at": (
+                        expired_expires_at.get(str(f.get("fact_id")))
+                        or (f.get("context") or {}).get("expires_at")
+                        or f.get("valid_to")
+                    ),
                 }
                 for f in expired_facts
             ],

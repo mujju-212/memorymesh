@@ -281,6 +281,13 @@ def build_sync_router(ctx: WebContext) -> APIRouter:
                     pl = {}
                 parsed_rows.append((r, kind, pl))
 
+        value_hashes = [
+            str(pl["value_sha256"])
+            for _, kind, pl in parsed_rows
+            if kind == "CLAIM" and pl.get("value_sha256")
+        ]
+        blob_values: dict[str, str] = mm.store.get_blobs_by_hashes(value_hashes) if value_hashes else {}
+
         events_out = []
         for r, kind, pl in parsed_rows:
             if project:
@@ -305,7 +312,14 @@ def build_sync_router(ctx: WebContext) -> APIRouter:
 
             ep_id = None
             if kind == "CLAIM":
-                summary = f"{pl.get('subject','?')}.{pl.get('predicate','?')} = {pl.get('value','?')} ({pl.get('event_type','STATE')})"
+                v_hash = pl.get("value_sha256")
+                if v_hash and str(v_hash) in blob_values:
+                    val = blob_values[str(v_hash)]
+                elif pl.get("value") is not None:
+                    val = pl.get("value")
+                else:
+                    val = "[erased]" if v_hash else "?"
+                summary = f"{pl.get('subject','?')}.{pl.get('predicate','?')} = {val} ({pl.get('event_type','STATE')})"
                 ep_id = pl.get("episode_id")
             elif kind == "EPISODE":
                 ep_id = pl.get("episode_id") or r["event_id"]

@@ -126,6 +126,56 @@ agents:
       - UNVERIFIED_CHAT
       - AGENT_INFERRED
       - EXTERNAL_UNTRUSTED
+  vscode@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  opencode@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  zed@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  cline@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
+  mcp-http@local:
+    max_trust: 0.80
+    can_resolve: false
+    allowed_source_classes:
+      - VERIFIED_TOOL
+      - AUTHORITATIVE_USER
+      - DOCUMENT
+      - UNVERIFIED_CHAT
+      - AGENT_INFERRED
+      - EXTERNAL_UNTRUSTED
   admin@local:
     max_trust: 1.00
     can_resolve: true
@@ -149,3 +199,13 @@ agents:
     can_resolve: false
     allowed_source_classes:
       - VERIFIED_TOOL
+  solo:
+    max_trust: 0.90
+    can_resolve: true
+    allowed_source_classes:
+      - AUTHORITATIVE_USER
+      - SYSTEM_OF_RECORD
+      - VERIFIED_TOOL
+      - DOCUMENT
+      - OBSERVATION
+      - EXTERNAL_UNTRUSTED

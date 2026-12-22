@@ -27,7 +27,7 @@ _NEGATIVE_RULE_RE = re.compile(
 )
 
 _SINGLE_TOK_RE = re.compile(
-    r"^[`'\"]?(@?[A-Za-z_][A-Za-z0-9_./-]*(?:\(\))?|\b[A-Za-z_][A-Za-z0-9_.]*\()[`'\"]?"
+    r"^[`'\"]?((?:@|/)?[A-Za-z_][A-Za-z0-9_./-]*(?:\(\))?|\b[A-Za-z_][A-Za-z0-9_.]*\()[`'\"]?"
 )
 _CLAUSE_STOP_RE = re.compile(
     r"\s+(?:in|for|because|since|unless|except|when|instead|outside|within|directly)\b",
@@ -43,7 +43,7 @@ def _is_doc_file(relpath: str) -> bool:
 
 def _is_comment_line(line_text: str) -> bool:
     stripped = line_text.lstrip()
-    return stripped.startswith(("#", "//", "/*", "*"))
+    return stripped.startswith(("#", "//", "/*", "*", "--", "<!--"))
 
 
 _TOKEN_STOPWORDS = {
@@ -448,7 +448,7 @@ def verify_diff(
                     matched_text = ltxt
                     break
             issue_kind = str(issue.get("kind") or "DRAFT_CONTRADICTION")
-            if issue_kind == "DRAFT_NEGATION_CLASH":
+            if issue_kind in {"DRAFT_NEGATION_CLASH", "DRAFT_PROHIBITED_RULE_VIOLATION"}:
                 if (matched_file and _is_doc_file(matched_file)) or _is_comment_line(matched_text):
                     continue
             fid = str(issue.get("active_fact_id") or issue.get("fact_id") or "")
@@ -543,6 +543,13 @@ def register_verify_diff_command(sub: argparse._SubParsersAction) -> None:
         default="text",
         choices=["text", "json", "markdown"],
         help="Output format (default: text)",
+    )
+    p.add_argument(
+        "--json",
+        dest="format",
+        action="store_const",
+        const="json",
+        help="Output as JSON (alias for --format json)",
     )
     p.add_argument("--strict", action="store_true", help="Fail (exit 1) on warnings as well as violations")
     p.add_argument("--project", default=None, help="Project ID for CodeGraph impact lookup")

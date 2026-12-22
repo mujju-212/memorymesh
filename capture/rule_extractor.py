@@ -50,11 +50,29 @@ _PATTERNS: list[tuple[re.Pattern[str], str, ExtractionLabel]] = [
         "python_version",
         ExtractionLabel.EXTRACTED,
     ),
-    # "db-1 port is 5432"
+    # "db-1 port is 5432" (require db-N subject or explicit db_port/database port label)
     (
         re.compile(
-            r"\b(?P<subj>Server\s+[A-Za-z0-9_-]+|db-\d+|api-gateway)\b.*?"
+            r"\b(?P<subj>db-\d+)\b.*?"
             r"\b(?:db_port|database port|port)\s*(?:is|:|=)?\s*(?P<val>\d{2,5})\b",
+            re.I,
+        ),
+        "db_port",
+        ExtractionLabel.EXTRACTED,
+    ),
+    (
+        re.compile(
+            r"\b(?P<subj>Server\s+[A-Za-z0-9_-]+|api-gateway)\b.*?"
+            r"(?:\b(?:db_port|database port)\s*(?:is|:|=)?\s*(?P<val>\d{2,5})\b)",
+            re.I,
+        ),
+        "db_port",
+        ExtractionLabel.EXTRACTED,
+    ),
+    (
+        re.compile(
+            r"\b(?P<subj>Server\s+[A-Za-z0-9_-]+)\b.*?"
+            r"\bport\s*(?:is|:|=)?\s*(?P<val>5432|5433|3306|6379|27017|1433|1521)\b",
             re.I,
         ),
         "db_port",
@@ -93,7 +111,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str, ExtractionLabel]] = [
 ]
 
 # General-purpose conversational patterns
-_ENTITY_TOKEN = r"[A-Z][A-Za-z0-9_.-]*(?:\s+[A-Z][A-Za-z0-9_.-]*){0,2}"
+_ENTITY_TOKEN = r"(?:[A-Z][A-Za-z0-9_.-]*(?:\s+[A-Z][A-Za-z0-9_.-]*){0,2}|[a-z][a-z0-9_.]*-[a-z0-9_.-]+)"
 _STOP_SUBJECTS = {
     "We", "I", "They", "He", "She", "It", "The", "This", "That", "There",
     "Production", "Staging", "Development", "Prod", "Dev", "Migration",
@@ -217,9 +235,10 @@ _DEADLINE_RE = re.compile(
     r"(?P<val>(?:[A-Z][a-z]+\s+\d{1,2}(?:,\s*\d{4})?|\d{4}-\d{2}-\d{2}))\b"
 )
 _TRANSITION_FROM_TO_RE = re.compile(
-    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+)\s+)?"
+    r"\b(?:(?P<subj>[A-Z][A-Za-z0-9_.-]+|[a-z][a-z0-9_.]*-[a-z0-9_.-]+)\s+)?"
     r"(?:upgraded|migrated|switched|moved|changed|updated)\s+"
-    r"(?:the\s+)?(?P<attr>python(?:\s+version)?|node(?:\s+version)?|database|db|backend|web\s+framework|framework|frontend(?:\s+framework)?|auth(?:entication)?|deploy(?:ment)?|hosting)\s+"
+    r"(?:the\s+)?(?:(?P<subj2>[a-z][a-z0-9_.]*-[a-z0-9_.-]+)\s+)?"
+    r"(?P<attr>python(?:\s+version)?|node(?:\s+version)?|database|db|backend|web\s+framework|framework|frontend(?:\s+framework)?|auth(?:entication)?|deploy(?:ment)?|hosting)\s+"
     r"from\s+v?(?P<old>[A-Za-z0-9_.+#-]+)\s+to\s+v?(?P<new>[A-Za-z0-9_.+#-]+)\b",
     re.I,
 )
@@ -940,7 +959,7 @@ def extract_claims_rule_based(
 
         # 4c. "upgraded/migrated <attr> from <old> to <new>" -> chronological STATE + UPDATE pair
         for m in _TRANSITION_FROM_TO_RE.finditer(sent):
-            raw_subj = m.group("subj")
+            raw_subj = m.group("subj2") or m.group("subj")
             subj = _clean_entity(raw_subj) if raw_subj and _is_valid_subject(_clean_entity(raw_subj)) else active_subject
             pred = _ATTR_TO_PRED.get(" ".join(m.group("attr").lower().split()))
             old_v = _clean_entity(m.group("old"))

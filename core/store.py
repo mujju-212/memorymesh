@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS facts (
 
 CREATE INDEX IF NOT EXISTS idx_facts_key ON facts(entity_id, predicate);
 CREATE INDEX IF NOT EXISTS idx_facts_status ON facts(status);
+CREATE INDEX IF NOT EXISTS idx_facts_episode ON facts(episode_id);
+CREATE INDEX IF NOT EXISTS idx_facts_status_recorded ON facts(status, recorded_at);
 
 CREATE TABLE IF NOT EXISTS fact_evidence (
   fact_id TEXT NOT NULL,

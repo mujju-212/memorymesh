@@ -29,7 +29,7 @@ memorymesh = "memorymesh.cli:main"
 mcp = ["mcp>=1.0"]
 search = ["fastembed>=0.3"]
 treesitter = ["tree-sitter>=0.23", "tree-sitter-language-pack>=0.6"]
-all = ["fastembed>=0.3", "mcp>=1.0"]
+all = ["fastembed>=0.3", "mcp>=1.0", "tree-sitter>=0.23", "tree-sitter-language-pack>=0.6"]
 dev = [
     "pytest>=8.0",
     "hypothesis>=6.100",

@@ -6,7 +6,7 @@ import re
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -215,6 +215,7 @@ class MemoryMesh:
         auto_replay: bool = True,
         enforce_source_class: bool = False,
         scrub: bool = True,
+        ttl_days: int | None = None,
     ) -> dict[str, Any]:
         """Submit a structured claim (creating an Episode if needed) and replay deterministically."""
         self._sync_runtime_schema_if_needed()
@@ -237,6 +238,11 @@ class MemoryMesh:
         )
         rec = ensure_utc(recorded_at) if recorded_at is not None else occ
         vf = ensure_utc(valid_from) if valid_from is not None else occ
+
+        if ttl_days is not None:
+            context = dict(context) if context is not None else {}
+            if not context.get("expires_at"):
+                context["expires_at"] = iso_utc(vf + timedelta(days=int(ttl_days)))
 
         with self.store._write_lock:
             self.store.conn.execute("BEGIN IMMEDIATE")
@@ -462,6 +468,7 @@ class MemoryMesh:
         subpaths: list[str] | None = None,
         force_rehash: bool = False,
         agent_id: str | None = None,
+        project_id: str | None = None,
     ) -> dict[str, Any]:
         """Initialize or backfill whole-codebase structural knowledge into bi-temporal memory."""
         from memorymesh.codebase.indexer import CodebaseIndexer
@@ -474,6 +481,7 @@ class MemoryMesh:
             use_default_excludes=use_default_excludes,
             use_graphify_polyglot=use_graphify_polyglot,
             agent_id=agent_id or "codebase-indexer@local",
+            project_id=project_id,
         )
         return indexer.init_or_update(
             root_path,
@@ -494,6 +502,7 @@ class MemoryMesh:
         use_graphify_polyglot: bool = True,
         subpaths: list[str] | None = None,
         agent_id: str | None = None,
+        project_id: str | None = None,
     ) -> dict[str, Any]:
         """Incrementally index changed/deleted codebase files, preserving bi-temporal history."""
         from memorymesh.codebase.indexer import CodebaseIndexer
@@ -506,6 +515,7 @@ class MemoryMesh:
             use_default_excludes=use_default_excludes,
             use_graphify_polyglot=use_graphify_polyglot,
             agent_id=agent_id or "codebase-indexer@local",
+            project_id=project_id,
         )
         return indexer.init_or_update(root_path, update_only=True, subpaths=subpaths).to_dict()
 
@@ -716,6 +726,7 @@ class MemoryMesh:
         self,
         context: dict[str, str] | None = None,
         context_mode: str = "applicable",
+        scope_ctx: Any = None,
     ) -> dict[str, Any]:
         self._sync_runtime_schema_if_needed()
         bundle = self.recall(
@@ -723,10 +734,37 @@ class MemoryMesh:
             context=context,
             context_mode=context_mode,
             log_recall=False,
+            scope_ctx=scope_ctx,
         )
+        review_queue = self.store.list_review_queue()
+        if scope_ctx is not None and getattr(scope_ctx, "scope", "all") != "all":
+            from memorymesh.scope import in_scope as _in_scope
+
+            filtered_rq = []
+            for item in review_queue:
+                cid = item.get("claim_id")
+                entity_id = None
+                if isinstance(item.get("detail"), dict):
+                    entity_id = item["detail"].get("entity_id") or item["detail"].get("subject")
+                if not entity_id and cid:
+                    fact = self.store.get_fact(str(cid))
+                    if fact is not None:
+                        entity_id = fact.get("entity_id")
+                    else:
+                        ev = self.store.get_event(str(cid))
+                        if ev is not None:
+                            entity_id = ev.payload.get("subject")
+                if not entity_id or _in_scope(
+                    str(entity_id),
+                    workspace_id=scope_ctx.workspace_id,
+                    project_id=scope_ctx.project_id,
+                    scope=scope_ctx.scope,
+                ):
+                    filtered_rq.append(item)
+            review_queue = filtered_rq
         return {
             "disputes": bundle["disputes"],
-            "review_queue": self.store.list_review_queue(),
+            "review_queue": review_queue,
         }
 
     def _partitions_for_claim_ids(self, claim_ids: list[str]) -> set[tuple[str, str]]:
@@ -756,6 +794,21 @@ class MemoryMesh:
                 partitions.add((ent_id, pred_name))
         return partitions
 
+    def _claim_exists(self, claim_id: str) -> bool:
+        ev = self.store.get_event(claim_id)
+        if ev is not None and ev.kind == EventKind.CLAIM:
+            return True
+        return self.store.get_fact(claim_id) is not None
+
+    def _episode_exists(self, episode_id: str) -> bool:
+        ev = self.store.get_event(episode_id)
+        if ev is not None and ev.kind == EventKind.EPISODE:
+            return True
+        for cev in self.store.get_events(kinds=[EventKind.CLAIM]):
+            if cev.payload.get("episode_id") == episode_id:
+                return True
+        return False
+
     def resolve_dispute(
         self,
         winner_claim_id: str,
@@ -766,6 +819,11 @@ class MemoryMesh:
     ) -> dict[str, Any]:
         if not self.trust_engine.can_resolve(resolver_agent_id):
             raise PermissionError(f"Agent {resolver_agent_id!r} is not authorized to resolve disputes")
+        if not self._claim_exists(winner_claim_id):
+            raise ValueError(f"Unknown claim_id: {winner_claim_id}")
+        for lid in loser_claim_ids:
+            if not self._claim_exists(lid):
+                raise ValueError(f"Unknown claim_id: {lid}")
         ts = ensure_utc(resolved_at) if resolved_at is not None else datetime.now(timezone.utc)
         payload = {
             "winner_claim_id": winner_claim_id,
@@ -813,6 +871,8 @@ class MemoryMesh:
     ) -> dict[str, Any]:
         if not self.trust_engine.can_resolve(retracted_by):
             raise PermissionError(f"Agent {retracted_by!r} is not authorized to retract episodes")
+        if not self._episode_exists(episode_id):
+            raise ValueError(f"Unknown episode_id: {episode_id}")
         ts = ensure_utc(retracted_at) if retracted_at is not None else datetime.now(timezone.utc)
         payload = {
             "target_kind": "EPISODE",
@@ -857,6 +917,8 @@ class MemoryMesh:
     ) -> dict[str, Any]:
         if not self.trust_engine.can_resolve(retracted_by):
             raise PermissionError(f"Agent {retracted_by!r} is not authorized to retract claims")
+        if not self._claim_exists(claim_id):
+            raise ValueError(f"Unknown claim_id: {claim_id}")
         ts = ensure_utc(retracted_at) if retracted_at is not None else datetime.now(timezone.utc)
         payload = {
             "target_kind": "CLAIM",
@@ -1295,6 +1357,8 @@ class MemoryMesh:
         draft_text: str,
         subject: str | None = None,
         project: str | None = None,
+        scope_ctx: Any = None,
+        now: datetime | str | None = None,
     ) -> dict[str, Any]:
         """Post-generation self-contradiction verifier: check an LLM draft against ACTIVE beliefs (Pillar 3)."""
         facts = self.store.list_facts()
@@ -1306,6 +1370,11 @@ class MemoryMesh:
                 if str(f.get("entity_id") or "").lower() == prefix
                 or str(f.get("entity_id") or "").lower().startswith(prefix + "/")
                 or str((f.get("context") or {}).get("project") or "").lower() == p_low
+            ]
+        elif scope_ctx is not None and getattr(scope_ctx, "scope", "all") != "all":
+            facts = [
+                f for f in facts
+                if scope_ctx.matches(str(f.get("entity_id") or ""))
             ]
         if subject:
             ent_id = self._entity_resolver.resolve(subject).entity_id
@@ -1328,7 +1397,7 @@ class MemoryMesh:
                 ):
                     filtered_facts.append(f)
             facts = filtered_facts
-        now_dt = datetime.now(timezone.utc)
+        now_dt = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
         active = [f for f in facts if f["status"] == "ACTIVE" and not is_fact_expired(f, now_dt)]
         hist = [f for f in facts if f["status"] in {"HISTORICAL", "SUPERSEDED", "RETRACTED"}]
         return verify_draft_against_memory(
@@ -1707,6 +1776,8 @@ class MemoryMesh:
             and not graph_paths
         ):
             res["abstain"] = True
+        elif res.get("primary_beliefs") and not res.get("abstain"):
+            res["notes"] = [n for n in res.get("notes", []) if n != "unknown, no verified memory"]
 
         # Pillar 3: Cross-predicate semantic contradictions on the queried entity (or matched entities)
         if parsed.get("subject"):

@@ -88,30 +88,30 @@ export function ActivityView({ project, refreshKey, editMode, onMutated }: Activ
         {loading && items.length === 0 ? (
           <div className="bracket-card" style={{ padding: 18, color: "var(--text-secondary)" }}>Loading event ledger…</div>
         ) : (
-        <div style={{ overflowX: "auto" }}>
-          <table className="data-table" style={{ tableLayout: "fixed", width: "100%", minWidth: 0 }}>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+          <table className="data-table" style={{ tableLayout: "auto", width: "100%", minWidth: 720 }}>
             <thead>
               <tr>
-                <th style={{ width: "16%" }}>Time (UTC)</th>
-                <th style={{ width: "18%" }}>Agent</th>
-                <th style={{ width: "12%" }}>Event</th>
-                <th style={{ width: "42%" }}>Summary</th>
-                <th style={{ width: "12%" }}>Rollback</th>
+                <th style={{ minWidth: 140, whiteSpace: "nowrap" }}>Time (UTC)</th>
+                <th style={{ minWidth: 150, whiteSpace: "nowrap" }}>Agent</th>
+                <th style={{ minWidth: 110, whiteSpace: "nowrap" }}>Event</th>
+                <th style={{ minWidth: 260 }}>Summary</th>
+                <th style={{ minWidth: 96, whiteSpace: "nowrap" }}>Rollback</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((ev) => (
                 <tr key={ev.event_id}>
-                  <td className="mono" style={{ fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
+                  <td className="mono" style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                     {ev.recorded_at.slice(0, 19).replace("T", " ")}
                   </td>
-                  <td className="mono" style={{ fontSize: 11.5, fontWeight: 600, color: "var(--deep-space-blue)", overflowWrap: "anywhere" }}>
+                  <td className="mono" style={{ fontSize: 11.5, fontWeight: 600, color: "var(--deep-space-blue)", whiteSpace: "nowrap" }}>
                     {ev.agent_id}
                   </td>
-                  <td>
+                  <td style={{ whiteSpace: "nowrap" }}>
                     <span className="pill-badge pill-neutral">{ev.kind}</span>
                   </td>
-                  <td style={{ fontSize: 12.5, overflowWrap: "anywhere", wordBreak: "break-word" }}>{ev.summary}</td>
+                  <td style={{ fontSize: 12.5, overflowWrap: "break-word", wordBreak: "break-word" }}>{ev.summary}</td>
                   <td>
                     {editMode && ev.episode_id && ev.kind === "EPISODE" && (
                       <button

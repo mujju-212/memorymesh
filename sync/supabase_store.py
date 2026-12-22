@@ -18,6 +18,28 @@ _ORIG_HTTPX_DELETE = httpx.delete
 _TOKEN_TOUCH_INTERVAL_SEC = 300.0
 
 
+def _norm_iso_utc(value: str | None) -> str | None:
+    """Normalize an ISO-8601 timestamp string to fixed-width UTC YYYY-MM-DDTHH:MM:SS.ffffffZ."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        from memorymesh.core.events import iso_utc
+
+        return iso_utc(raw)
+    except Exception:
+        try:
+            s = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+        except (ValueError, TypeError, OverflowError):
+            return raw
+
+
 def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
@@ -224,26 +246,40 @@ class SupabaseCloudStore:
         since_iso: str | None = None,
         since_event_id: str | None = None,
         page_size: int = 1000,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch all user events from Supabase PostgREST with offset pagination."""
+        """Fetch user events from Supabase PostgREST with optional total row cap.
+
+        When ``limit`` is provided, at most ``limit`` rows are fetched and returned
+        (allowing callers to pass ``page_limit + 1`` to compute exact ``has_more``).
+        """
         all_rows: list[dict[str, Any]] = []
         offset = 0
-        limit = max(1, int(page_size))
+        step = max(1, int(page_size))
+        target = max(1, int(limit)) if limit is not None else None
+        norm_since = _norm_iso_utc(since_iso)
         while True:
+            if target is not None:
+                remaining = target - len(all_rows)
+                if remaining <= 0:
+                    break
+                fetch_count = min(step, remaining)
+            else:
+                fetch_count = step
             params: dict[str, str] = {
                 "user_id": f"eq.{user_id}",
                 "select": "event_id,kind,payload,agent_id,recorded_at,origin",
                 "order": "recorded_at.asc,event_id.asc",
-                "limit": str(limit),
+                "limit": str(fetch_count),
                 "offset": str(offset),
             }
-            if since_iso and since_event_id:
+            if norm_since and since_event_id:
                 params["or"] = (
-                    f"(recorded_at.gt.{since_iso},"
-                    f"and(recorded_at.eq.{since_iso},event_id.gt.{since_event_id}))"
+                    f"(recorded_at.gt.{norm_since},"
+                    f"and(recorded_at.eq.{norm_since},event_id.gt.{since_event_id}))"
                 )
-            elif since_iso:
-                params["recorded_at"] = f"gte.{since_iso}"
+            elif norm_since:
+                params["recorded_at"] = f"gte.{norm_since}"
             r = self._req(
                 "get",
                 f"{self.url}/rest/v1/mm_events",
@@ -256,10 +292,12 @@ class SupabaseCloudStore:
             if not page:
                 break
             all_rows.extend(page)
-            if len(page) < limit:
+            if len(page) < fetch_count:
+                break
+            if target is not None and len(all_rows) >= target:
                 break
             offset += len(page)
-        return all_rows
+        return all_rows[:target] if target is not None else all_rows
 
     def upsert_events(self, user_id: str, events: list[dict[str, Any]], batch_size: int = 500) -> int:
         """Upsert events into Supabase PostgREST in bounded batches, ignoring duplicates."""
@@ -277,7 +315,7 @@ class SupabaseCloudStore:
                     "kind": str(ev["kind"]),
                     "payload": ev["payload"],
                     "agent_id": str(ev.get("agent_id") or "sync"),
-                    "recorded_at": str(ev["recorded_at"]),
+                    "recorded_at": _norm_iso_utc(str(ev["recorded_at"])) or str(ev["recorded_at"]),
                     "origin": str(ev.get("origin") or "cloud"),
                 }
                 for ev in chunk

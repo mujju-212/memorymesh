@@ -8,7 +8,9 @@ Never blocks the harness: always exits 0 on failure.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
 
 from memorymesh.capture.hooks.pre_compact import (
     read_hook_payload,
@@ -25,12 +27,13 @@ def main() -> int:
 
         _, ws, db_path = resolve_hook_context(payload)
         ws_mm_dir = getattr(ws, "mm_dir", None) if ws is not None else None
-        auto_sync(
-            db_path,
-            direction="push",
-            agent_id=os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@local"),
-            ws_mm_dir=ws_mm_dir,
-        )
+        with contextlib.redirect_stdout(sys.stderr):
+            auto_sync(
+                db_path,
+                direction="push",
+                agent_id=os.environ.get("MEMORYMESH_AGENT_ID", "claude-code@local"),
+                ws_mm_dir=ws_mm_dir,
+            )
     except (Exception, SystemExit):
         return 0
     return 0

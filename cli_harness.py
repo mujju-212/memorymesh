@@ -99,6 +99,7 @@ def cmd_setup(args) -> int:
     if getattr(args, "global_skill", False):
         code, lines = install_global_skill(
             harness,
+            portable=args.portable,
             dry_run=args.dry_run,
             overwrite=args.force_config,
             capture_hooks=not getattr(args, "no_capture_hooks", False),
